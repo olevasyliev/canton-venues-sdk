@@ -1,6 +1,6 @@
 # Canton Venues
 
-> Live, read-only market data for the trading venues on the Canton Network: the same trade compared across venues at four sizes after each venue's network fee, Canton prices against outside markets, cross-venue spreads, pools and perps. Open JSON API and an MCP server, no key, no sign-up, cross-origin enabled.
+> Live, read-only market data for the trading venues on the Canton Network: the same trade compared across venues at seven sizes, $100 to $500K, after each venue's network fee, Canton prices against outside markets, cross-venue spreads, pools and perps. Open JSON API and an MCP server, no key, no sign-up, cross-origin enabled.
 
 Venues read: Temple, Cantex, Tradecraft, OneSwap, Pool Party, Rocky (spot and perps), Kora, Ekiden (perps), Canborsa (perps). Snapshots refresh every five minutes. Nothing is signed or executed. Source: https://github.com/olevasyliev/canton-venues-sdk (open source).
 
@@ -10,7 +10,7 @@ Base URL: https://cantonvenues.com/api/v1/ (opening it returns this endpoint lis
 
 - [summary.json](https://cantonvenues.com/api/v1/summary.json): Canton Coin price and its 24h volume on each DEX (cc_24h), Cantex's own 24h platform figures (cantex_24h), ecosystem figures, how many tokens and venues are priced, and the pools marked not trading
 - [tokens.json](https://cantonvenues.com/api/v1/tokens.json): every token: price, liquidity, 24h volume, 24h change (none for a token that traded under $1K in 24h), 7d change, the venues it trades on, 7-day hourly sparkline
-- [execution.json](https://cantonvenues.com/api/v1/execution.json): best execution: every venue quoted at $100, $1K, $10K and $50K, both directions, each by its best route on its own markets (one swap or two), net of each venue's network fee (`network_fee` documents the fee per venue and whether it was measured or assumed); `market_mid` is the market price sizes are converted at, `not_trading` names pools left out
+- [execution.json](https://cantonvenues.com/api/v1/execution.json): best execution: every venue quoted at $100, $1K, $10K, $50K, $100K, $250K and $500K, both directions, each by its best route on its own markets (one swap or two), net of each venue's network fee (`network_fee` documents the fee per venue and whether it was measured or assumed); `market_mid` is the market price sizes are converted at, `not_trading` names pools left out
 - [premium.json](https://cantonvenues.com/api/v1/premium.json): each asset's Canton price against its outside reference (CoinGecko; gold and silver spot from Ekiden's index while the spot market trades) or its $1 peg, overall and per venue; a token that traded under $1K in 24h shows no figure
 - [scan.json](https://cantonvenues.com/api/v1/scan.json): every cross-venue round trip at its best size, after costs
 - [spreads.json](https://cantonvenues.com/api/v1/spreads.json): daily spread study: how long cross-venue spreads live

@@ -18,7 +18,9 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 CC = "CC"
-SIZES_USD = (100, 1_000, 10_000, 50_000)
+# $100K to $500K since 28 Nov 2026: the sizes where an order book and a pool part ways.
+# A venue whose market cannot fill a size returns nothing there, never a number
+SIZES_USD = (100, 1_000, 10_000, 50_000, 100_000, 250_000, 500_000)
 ROUTER_SIZE_USD = 1_000
 MIN_ROUTE_USD = Decimal("0.50")
 

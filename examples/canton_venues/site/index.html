@@ -439,7 +439,7 @@ body:not(.tv) #tokenview { display: none; }
 
   <section class="block" id="execution">
     <h2>Best execution</h2>
-    <p class="sub">What each venue returns at four trade sizes, by its best route on its own markets, one swap or two. Tokens that also trade on an order book get a second view in dollars, with every venue on one chart.</p>
+    <p class="sub">What each venue returns at seven trade sizes, $100 to $500K, by its best route on its own markets, one swap or two. Tokens that also trade on an order book get a second view in dollars, with every venue on one chart.</p>
     <div class="panel">
       <div class="pills" id="pairs"></div>
       <div class="pills" id="sides"></div>
@@ -1095,7 +1095,7 @@ function renderLP() {
 /* ---------- api ---------- */
 function renderAPI() {
   const eps = [["summary", "Canton Coin price and 24h volume on each DEX, ecosystem figures"], ["tokens", "Every token: price, liquidity, volume, change, 7d sparkline"],
-    ["premium", "Canton price against outside markets and pegs"], ["execution", "Every venue at four sizes, both directions; order-book tokens also in dollars"],
+    ["premium", "Canton price against outside markets and pegs"], ["execution", "Every venue at seven sizes, $100 to $500K, both directions; order-book tokens also in dollars"],
     ["scan", "Every cross-venue round trip at its best size, after costs"], ["desk", "The paper desk's full record"],
     ["lp", "Pool liquidity, volume and fee APR"], ["venues", "Every Canton venue: type, 24h volume, what we read"],
     ["perps", "Perp markets on Rocky, Ekiden and Canborsa: price, basis, funding, spread"], ["spreads", "Daily spread study: how long cross-venue spreads live"], ["alerts", "Every alert fired, newest last"], ["history", "Eight days of prices and premiums, five-minute steps"], ["venue_history", "Per venue: daily volume and our hourly readings"], ["quotecheck", "Our pool math against the venues' own quotes, hourly, every trade"], ["exit", "What selling each token for dollars nets, $1K to $1M, and the largest sale within 1%, 2%, 5%"], ["volume", "Daily volume per venue, 30 days, each day's records side by side"]];

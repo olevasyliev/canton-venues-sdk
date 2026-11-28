@@ -71,7 +71,12 @@ def test_a_dollar_size_is_that_many_dollars_and_costs_are_against_the_market(tmp
     for row in (r for r in pair["rows"] if r["side"] == "buy"):
         assert row["amount_in"] == pytest.approx(row["size_usd"], rel=1e-3)
     sells = [r for r in pair["rows"] if r["side"] == "sell"]
-    assert all(-5 < r["cost_bps"]["temple"] < 50 for r in sells)
+    # the fixture's book holds about $351K a side (60 levels of 50,000 CC): every size it fills is
+    # priced against the market, and $500K, which it cannot fill, gets no number at all
+    fits = [r for r in sells if r["size_usd"] <= 250_000]
+    assert len(fits) == 6 and all(-5 < r["cost_bps"]["temple"] < 50 for r in fits)
+    over = next(r for r in sells if r["size_usd"] == 500_000)
+    assert over["out"]["temple"] is None and "temple" not in over["cost_bps"] and over["best"] != "temple"
 
 
 # --- 3. Rocky's depth over two books says so ----------------------------------------------------------

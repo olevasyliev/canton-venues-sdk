@@ -17,7 +17,7 @@
     {
       "name": "execution",
       "url": "https://cantonvenues.com/api/v1/execution.json",
-      "about": "best execution: every venue quoted at $100, $1K, $10K and $50K, both directions, each by its best route on its own markets (one swap or two), net of each venue's network fee (network_fee documents the fee per venue and whether it was measured or assumed); market_mid is the market price sizes are converted at, not_trading names pools left out"
+      "about": "best execution: every venue quoted at $100, $1K, $10K, $50K, $100K, $250K and $500K, both directions, each by its best route on its own markets (one swap or two), net of each venue's network fee (network_fee documents the fee per venue and whether it was measured or assumed); market_mid is the market price sizes are converted at, not_trading names pools left out"
     },
     {
       "name": "premium",

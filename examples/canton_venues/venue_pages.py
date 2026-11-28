@@ -216,7 +216,8 @@ COMING = ["Trade.Fast", "Swap.Monster", "Kairo", "Silvana"]
 HISTORY_CREDIT = "Daily volume history from DefiLlama's Canton DEX data."
 STABLES = model.STABLES
 
-SIZE_LABEL = {100: "$100", 1000: "$1K", 10000: "$10K", 50000: "$50K"}
+SIZE_LABEL = {100: "$100", 1000: "$1K", 10000: "$10K", 50000: "$50K", 100000: "$100K", 250000: "$250K",
+              500000: "$500K"}
 KIND_SHORT = {"Spot AMM": "AMM", "Spot order book": "order book"}
 LIVE = ("priced", "volume")
 # what a missing figure shows as: a word, not a dash (no dashes in anything we publish)
@@ -1910,7 +1911,7 @@ def best_price_html(f: dict) -> str:
             cells = [('<span class="best">Best</span>' if g[(side, s)] else '<span class="muted">No</span>')
                      if (side, s) in g else '<span class="muted">n/a</span>' for s in sizes]
             rows.append([f'<a class="plain" href="/#t/{quote(key)}"><b>{e(_trade(sym, kind, side))}</b></a>'] + cells)
-    lead = (f'<p class="sub">The same trade on every venue we track, at four sizes. <span class="best">Best</span> '
+    lead = (f'<p class="sub">The same trade on every venue we track, at each size. <span class="best">Best</span> '
             f"means {name} gives you the most back. Pool fees, price impact and each venue's network fee are included. "
             f"A market with under {e(money(MIN_LIQUIDITY_USD))} of liquidity is left out. "
             f'<a href="/#execution">Compare every venue</a></p>')
