@@ -483,10 +483,10 @@ def path_fee_usd(venue: str, path: tuple, cc_in_usd: Decimal, start: str | None 
 # Rocky publishes no fee schedule; its homepage example charges 0.025% per order and says the app
 # is the source of truth. An assumption until the app or their docs say otherwise.
 BOOK_TAKER_FEE = {"rocky": Decimal("0.00025"),
-                  # Temple: 3 bps taker, 1.5 bps maker on its Lightspeed v2 engine (help center, "Temple
-                  # Lightspeed v2", 2026-09-21; its support chat named the same rate 2026-11-05). Its "Fees &
-                  # Rebates" article still says 1 bp, and an account's fee tab showed 2.5 bps on 2026-11-05.
-                  "temple": Decimal("0.0003"),
+                  # Temple: 2.5 bps taker, 1.25 bps maker, the rate Temple gave us on 2026-11-28 and the one an
+                  # account's fee tab showed on 2026-11-05. Its help center's "Temple Lightspeed v2" article
+                  # (2026-09-21) says 3 and 1.5 bps, which we used until then; "Fees & Rebates" still says 1 bp.
+                  "temple": Decimal("0.00025"),
                   # Kora: each market states its own (takerFeeBps 2.5 on all seven, 2026-11-23) and the
                   # collector takes that; this stands in only for a market that states none.
                   "kora": Decimal("0.00025")}

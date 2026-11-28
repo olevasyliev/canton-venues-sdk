@@ -732,7 +732,7 @@ class Collector:
                 book = None
                 for attempt in range(2):  # one book that fails is asked again, then left out alone (one
                     try:                  # 502 dropped every Temple book, its CC book included)
-                        book = await temple.order_book(t.symbol, 200)
+                        book = await temple.order_book(t.symbol, 0)  # every level: 200 a side cut large sizes short
                         break
                     except Exception as exc:  # noqa: BLE001
                         if attempt:
@@ -1087,7 +1087,7 @@ class Collector:
             note = v["note"]
             if v["id"] == "temple" and self.temple_priced:
                 status = "priced"
-                note = "Order books from Temple's API (account key); settled volume per market. Taker fee 3 bps."
+                note = "Order books from Temple's API (account key); settled volume per market. Taker fee 2.5 bps."
             rows.append({k: v[k] for k in ("id", "name", "kind")} | {
                 "note": note, "status": status,
                 "volume_24h_usd": r(vol, 2) if vol is not None else None})

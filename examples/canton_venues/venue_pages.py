@@ -93,8 +93,8 @@ VOLUME_NOT_COUNTED: set[str] = set()  # Kora was here until its volume was count
 
 # What the page states about how each venue is read, next to the numbers it qualifies.
 CAVEATS = {
-    "temple": ["Taker fee 3 bps is Temple's rate on its Lightspeed v2 engine (Temple's help center, \"Temple "
-               "Lightspeed v2\", 21 Sep 2026), though its older \"Fees & Rebates\" article still says 1 bp.",
+    "temple": ["Taker fee 2.5 bps is the rate Temple gave us on 28 Nov 2026. Its help center's \"Temple "
+               "Lightspeed v2\" article (21 Sep 2026) says 3 bps, which we used until then.",
                "No network fee per trade: settlement is included, Temple's support said on 5 Nov 2026. Network "
                "fees come only with deposits and withdrawals, charged by the trader's wallet (5 to 12 CC, "
                "Temple's help center).",

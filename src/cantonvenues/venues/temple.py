@@ -15,9 +15,10 @@ is the largest venue on the network by volume. Two surfaces:
   ``{"trades": [...]}``), numbers arrive as JSON numbers, the ticker carries no
   bid/ask, and trades are stamped ``created_at``. Without a key these methods
   raise ``VenueAuthError`` instead of calling out.
-- **Fees** (help.templedigitalgroup.com, "Temple Lightspeed v2", 2026-09-21):
-  taker 3 bps, maker 1.5 bps, prepaid in USDCx (the older "Fees & Rebates"
-  article still says 1 bp and 0.5 bp). No network fee per trade, settlement
+- **Fees**: taker 2.5 bps, maker 1.25 bps, prepaid in USDCx (the rate Temple
+  gave us on 2026-11-28; an account's fee tab showed it on 2026-11-05). The
+  help center's "Temple Lightspeed v2" (2026-09-21) says 3 and 1.5 bps, the
+  older "Fees & Rebates" article 1 bp and 0.5 bp. No network fee per trade, settlement
   included (Temple's support, 2026-11-05); deposits and withdrawals cost
   5-12 CC through the partner wallets.
 
@@ -62,7 +63,7 @@ from ..core.venue import OrderTradingAdapter, TradingDisabledError, VenueAuthErr
 MAINNET_BASE_URL = "https://api.templedigitalgroup.com"
 TESTNET_BASE_URL = "https://api-testnet.templedigitalgroup.com"
 API_KEY_ENV = "TEMPLE_API_KEY"
-TAKER_FEE = Decimal("0.0003")  # 3 bps, Temple help center, "Temple Lightspeed v2" (2026-09-21)
+TAKER_FEE = Decimal("0.00025")  # 2.5 bps, the rate Temple gave us on 2026-11-28 (see the module note)
 
 
 def _dec(value: object) -> Decimal:
@@ -209,6 +210,8 @@ class TempleAdapter(OrderTradingAdapter):
         ]
 
     async def order_book(self, symbol: str, depth: int = 50) -> OrderBook:
+        """``depth`` price levels a side; 0 asks for every level (Temple's API reference, getOrderbook:
+        "0 or omitted for all levels")."""
         raw = await self._get("/api/v1/market/orderbook", {"symbol": wire_symbol(symbol), "levels": depth})
         book = raw.get("orderbook") if isinstance(raw, dict) else None
         if not isinstance(book, dict) or "bids" not in book:
