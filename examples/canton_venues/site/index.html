@@ -923,6 +923,10 @@ function grossCost(pair, r, v) { return r.cost_bps ? r.cost_bps[v] ?? null : cos
 /* every figure after each venue's network fee when the row has it (out_net), else as quoted */
 const netOut = (r) => r.out_net || r.out, netBest = (r) => r.best_net || r.best;
 const netEdge = (r) => r.out_net ? r.edge_net_bps : r.edge_bps;
+/* a size no venue fills within 10% of the market has no best venue: the least bad of several ruinous
+   quotes is not a place to trade (a $500K sale into a pool that returns a third of it). The figures stay */
+const NO_FILL_BP = 1000;
+const fillable = (pair, r) => { const c = execCost(pair, r, netBest(r)); return c != null && isFinite(c) && c <= NO_FILL_BP; };
 function execCost(pair, r, v) {
   const c = grossCost(pair, r, v); if (c == null || !r.out_net) return c;
   const n = r.out_net[v], o = r.out[v]; if (n == null || !o) return null;
@@ -947,10 +951,11 @@ function renderExecution() {
     : (S.side === "sell" ? `Selling CC for ${sym}` : `Buying CC with ${sym}`);
   const vn = (v) => `<b style="color:${VC[v]}">${V[v]}</b>`;
   const segs = [];
-  rows.forEach((r) => { const b = netBest(r), last = segs[segs.length - 1]; if (last && last.v === b) last.to = r.size_usd; else segs.push({ v: b, from: r.size_usd, to: r.size_usd }); });
+  rows.forEach((r) => { const b = fillable(pair, r) ? netBest(r) : null, last = segs[segs.length - 1]; if (last && last.v === b) last.to = r.size_usd; else segs.push({ v: b, from: r.size_usd, to: r.size_usd }); });
   const span = (g) => g.from === g.to ? usdSize(g.from) : `${usdSize(g.from)} to ${usdSize(g.to)}`;
-  $("verdict").innerHTML = segs.length === 1 ? `${flow}: ${vn(segs[0].v)} fills better at every size from ${usdSize(rows[0].size_usd)} to ${usdSize(rows[rows.length - 1].size_usd)}.`
-    : `${flow}: ` + segs.map((g) => `${vn(g.v)} at ${span(g)}`).join(", ") + ".";
+  const none = "no venue within 10% of the market";
+  $("verdict").innerHTML = segs.length === 1 ? (segs[0].v ? `${flow}: ${vn(segs[0].v)} fills better at every size from ${usdSize(rows[0].size_usd)} to ${usdSize(rows[rows.length - 1].size_usd)}.` : `${flow}: ${none} at any size from ${usdSize(rows[0].size_usd)} to ${usdSize(rows[rows.length - 1].size_usd)}.`)
+    : `${flow}: ` + segs.map((g) => `${g.v ? vn(g.v) : none} at ${span(g)}`).join(", ") + ".";
   drawExec(pair, rows, xs);
   const inU = usd ? (S.side === "buy" ? "$" : pair.symbol) : (S.side === "sell" ? "CC" : pair.symbol);
   const outU = usd ? (S.side === "buy" ? pair.symbol : "$") : (S.side === "sell" ? pair.symbol : "CC");
@@ -962,12 +967,13 @@ function renderExecution() {
   const twoNote = (r, v) => (r.via || {})[v] && !viaAll(v) ? ` <span class="muted" title="two swaps, through ${esc(symOf(r.via[v]))}">via ${esc(symOf(r.via[v]))}</span>` : "";
   $("fills").innerHTML = `<thead><tr><th class="l">Trade size</th>${vs.map((v) => `<th>${V[v]}${viaAll(v) ? `<span class="muted"> via ${esc(symOf(viaAll(v)))}</span>` : ""}</th>`).join("")}<th class="hide-sm">Beats next best by</th><th>Trade here</th></tr></thead><tbody>` +
     rows.map((r) => `<tr><td class="l"><b>${usdSize(r.size_usd)}</b>${inU === "$" ? "" : ` <span class="muted">${amt(r.amount_in)} ${esc(inU)}</span>`}</td>
-      ${vs.map((v) => `<td class="num" style="${netBest(r) === v ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
-      <td class="num hide-sm">${V[netBest(r)]} +${(netEdge(r) / 100).toFixed(2)}%</td>
-      <td>${VURL[netBest(r)] ? `<a class="tradehere" href="${VURL[netBest(r)]}" target="_blank" rel="noopener" data-trade="${esc(`${pair.key} ${S.side} ${r.size_usd}`)}">${V[netBest(r)]} ↗</a>` : ""}</td></tr>`).join("") + "</tbody>";
+      ${vs.map((v) => `<td class="num" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
+      <td class="num hide-sm">${fillable(pair, r) ? `${V[netBest(r)]} +${(netEdge(r) / 100).toFixed(2)}%` : '<span class="muted">none within 10%</span>'}</td>
+      <td>${fillable(pair, r) && VURL[netBest(r)] ? `<a class="tradehere" href="${VURL[netBest(r)]}" target="_blank" rel="noopener" data-trade="${esc(`${pair.key} ${S.side} ${r.size_usd}`)}">${V[netBest(r)]} ↗</a>` : ""}</td></tr>`).join("") + "</tbody>";
   const bookNote = Object.entries(pair.books || {}).map(([v, b]) => ` ${V[v]} trades it on its ${esc(b.market)} book with a ${(b.fee * 100).toFixed(3)}% taker fee${v === "rocky" ? " (the rate in Rocky's own example: it publishes no fee schedule)" : v === "kora" ? " (the rate Kora's API states for this market)" : v === "temple" ? ' (Temple\'s <a href="https://help.templedigitalgroup.com/en/articles/17029598-temple-lightspeed-v2" target="_blank" rel="noopener">Lightspeed v2 rate</a>; no network fee per trade, Temple says)' : ""}.`).join("");
   $("execnote").innerHTML = (usd ? `Same dollar amount on every venue, each by its best route on its own markets: one order on a book, a pool against a dollar token, or dollars to CC to ${sym} through two of its own pools. USDC.B counts as USDCx while it holds within 1% of $1.`
     : "Each venue by its best route on its own markets, one swap or two (Temple: CC to USDCx, then USDCx to the token). Pool fees and price impact included.") + bookNote + (usd ? " Cost is measured against the Canton price." : "");
+  if (rows.some((r) => !fillable(pair, r))) $("execnote").innerHTML += " Where every venue would lose more than 10% of the trade's value against the market price, no venue is named best: the figures are what each would return, not a place to trade that size.";
   $("execnote").innerHTML += stillNote(pair.not_trading) + checkNote() + " Trade here goes to the best venue's own site, the same link for every venue: we route nothing and take no fee.";
   const assumed = vs.filter((v) => (D.execution.network_fee || {})[v]?.basis === "assumed").map((v) => V[v]);
   if (D.execution.network_fee) $("execnote").innerHTML += ` Each venue's network fee per trade is taken off too${assumed.length ? `; for ${assumed.length > 1 ? assumed.slice(0, -1).join(", ") + " and " + assumed[assumed.length - 1] : assumed[0]} it is our assumption until we measure it` : ""}. Hover a figure for it before the fee. Not included: what the trader's own wallet charges, which depends on the wallet. In our own trades on 5 Nov 2026 a Cantex account paid up to 1 CC for each transfer it sent, another wallet quoted 4.5 CC to accept an incoming one, and on Temple the wallet pays network fees only to deposit and withdraw (5 to 12 CC, Temple's help center).`;
