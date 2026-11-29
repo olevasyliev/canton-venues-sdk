@@ -219,6 +219,8 @@ def ladder(pools: dict[str, VenuePool], cc_in_usd: Decimal, mid: Decimal) -> lis
             starts = {v: _start(p, side == "sell") for v, p in pools.items()}
             outs = {v: o for v, (o, _) in picks.items()}
             filled = {v: o for v, o in outs.items() if o > 0}  # a book that runs out returns 0
+            if not filled:  # no venue fills this size (a pair that only order books trade): no row
+                continue
             best = max(filled, key=filled.get)
             swaps = {v: len(picks[v][1]) for v in filled}
             fair = amount * mid if side == "sell" else amount / mid  # at the market mid, before fees

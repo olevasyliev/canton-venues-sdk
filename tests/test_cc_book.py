@@ -52,6 +52,15 @@ def test_a_book_that_runs_out_shows_unfilled_and_never_wins():
                for r in big)
 
 
+def test_a_pair_only_a_thin_book_trades_gets_no_row_past_the_book():
+    """29 Nov 2026: with sizes to $500K a pair traded on a book alone had no venue at the top sizes,
+    and the whole tick failed on it for an hour (max() of nothing)."""
+    thin = m.CCBook("temple", "USDCx", book(levels=2, size="1000"))  # ~$480 a side
+    rows = m.ladder({"temple": thin}, CC_USD, thin.mid)
+    assert rows and {r["size_usd"] for r in rows} == {100}
+    assert all(r["best"] == "temple" for r in rows)
+
+
 def test_scanner_and_paper_router_take_the_book():
     pools = {"tradecraft": pool(), "temple": m.CCBook("temple", "USDCx", book())}
     found = m.scan({"USDCX": pools}, CC_USD)
