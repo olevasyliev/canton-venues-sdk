@@ -278,7 +278,9 @@ def week(hist: dict, now: int, days_cache: dict | None = None) -> dict | None:
     start, end = period(now)
     days = [start + n * DAY for n in range(DAYS)]
     before = [t - DAYS * DAY for t in days]
-    known = set((hist.get("daily") or {})) | set(days_cache or {})
+    # a venue whose only record is our midnight reading of its 24-hour counter (Kora) counts too
+    known = set((hist.get("daily") or {})) | set(days_cache or {}) | {
+        v["slug"] for v in VENUES if volume_ledger.readings(hist, v["slug"])}
     venues, left_out, pending = [], [], []
     for v in VENUES:
         if v["slug"] not in known:
@@ -493,9 +495,11 @@ def venue_note(v: dict, days: list[int]) -> str:
 def notes(w: dict) -> list[str]:
     """How the week is counted, venue by venue. Names no outside aggregator: that is ``small_print``."""
     out = [venue_note(v, w["days"]) for v in w["venues"]]
-    if "reading" in w["sources"]:
-        out.append("Rocky and Pool Party publish only a rolling 24-hour volume: our first reading after "
-                   "midnight UTC stands for the day that just closed.")
+    read = [v["name"] for v in w["venues"] if "reading" in v["src"]]
+    if read:
+        who = read[0] if len(read) == 1 else ", ".join(read[:-1]) + " and " + read[-1]
+        out.append(f"{who}: the venue's own rolling 24-hour volume, as it reports it; our first reading "
+                   "after midnight UTC stands for the day that just closed.")
     if w["scope"] == "canton":
         out.append("Canton DEX spot volume: every DEX on the public list of Canton DEX volume, on every day "
                    "of the week, is counted here.")

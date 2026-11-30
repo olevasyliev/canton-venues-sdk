@@ -145,6 +145,23 @@ def test_our_midnight_reading_stands_for_the_day_that_closed():
     assert rocky["src"] == ["reading"] * 7 and rocky["total"] == 7 * 2.5e6  # the 05:00 reading is not one
 
 
+def test_a_venue_with_only_our_midnight_readings_is_counted():
+    """Kora has no daily series and no day record of its own: seven midnight readings are its week
+    (it was left off the 23-29 Nov 2026 card, $51.5M of $171.6M)."""
+    h = hist()
+    ts = [START + n * DAY + 25 * 60 for n in range(1, 8)]
+    h["hourly"] = {"t": ts, "venues": {"kora": {"spot_volume": [6e6] * 7}, "oneswap": {"tvl": [1e6] * 7}}}
+    w = wk.week(h, NOW)
+    kora = next(v for v in w["venues"] if v["slug"] == "kora")
+    assert kora["src"] == ["reading"] * 7 and kora["total"] == 7 * 6e6
+    assert w["change"] is None  # no week before for it, so no week-on-week for anyone
+    assert not any(x["slug"] == "oneswap" for x in w["left_out"])  # no volume at all: not a venue with gaps
+    assert any(n.startswith("Kora: the venue's own rolling 24-hour volume") for n in wk.notes(w))
+    h["hourly"]["venues"]["kora"]["spot_volume"][3] = 0  # one day without a reading: left out, and said so
+    w = wk.week(h, NOW)
+    assert not any(v["slug"] == "kora" for v in w["venues"]) and any(x["slug"] == "kora" for x in w["left_out"])
+
+
 def test_fetch_days_reads_each_venue_day_once_with_a_24_hour_window_and_fails_alone():
     calls = []
 
