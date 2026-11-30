@@ -39,6 +39,34 @@ class CheckError(ValueError):
     """A trade that cannot be checked: the reason is the message, for the caller as is."""
 
 
+def no_fill_note(hops: list, sell: str, buy: str) -> str:
+    """Why a venue returns nothing for a size, in the home page's words ("no fill" and the reason by
+    the kind of market: site/index.html ``noFillWhy``). Until 30 Nov 2026 this said "too thin for this
+    size" of every venue, a pool too. In the model a pool returns something at any size, so a venue
+    with an order book on its way between the two tokens is one whose book ran out."""
+    paths = m.venue_paths(hops or [], sell, buy, m.MIN_MARKET_USD)
+    if any(h.market for p in paths for h in p):
+        return "no fill: its order book runs out before this size"
+    return "no fill: its markets cannot fill this size"
+
+
+def partial_json(took: Decimal, got: Decimal, path: tuple, fee: Decimal | None, amount: Decimal,
+                 sell_usd: Decimal | None, buy_usd: Decimal | None, names: dict) -> dict:
+    """What a venue that cannot fill ``amount`` does fill (``model.venue_partials``), for a quote or a
+    check: ``amount_in`` it takes and ``filled_share`` of the amount asked, ``filled_usd`` at our price
+    of the sold token, ``amount_out`` before and ``after_network_fee`` (its route's fee charged whole),
+    ``cost_bps`` before network fees against our prices of both tokens (best execution's ``cost_bps``),
+    ``swaps`` and ``via``. Fields without the prices they need are null (30 Nov 2026)."""
+    via = m.via(path)
+    return {"amount_in": _f(took), "filled_share": round(float(took / amount), 6),
+            "filled_usd": round(float(took * sell_usd), 2) if sell_usd else None,
+            "amount_out": _f(got), "after_network_fee": _f(got - fee) if fee is not None else None,
+            "cost_bps": round(float((1 - got * buy_usd / (took * sell_usd)) * 10_000), 2)
+            if sell_usd and buy_usd else None,
+            "swaps": len(path), **({"via": names.get(via, via)} if via else {}),
+            "markets": [h.market or f"{names.get(h.a, h.a)}/{names.get(h.b, h.b)} pool" for h in path]}
+
+
 def parse_time(x: str | float) -> int:
     """Unix seconds, or an ISO 8601 time (``2026-10-27T18:05:00Z``; no zone means UTC). 30 Nov 2026:
     NaN, infinity, a digit string int() refuses and a date the platform cannot convert raised
@@ -101,12 +129,19 @@ def _price(r: dict, k: str) -> Decimal | None:
 def _priced(r: dict, s: str, b: str, amount: Decimal) -> dict | None:
     """One reading's answer: every venue's output for ``amount`` and the best after network fees, or
     None when no venue's markets could fill it."""
+    hops = m.venue_hops(r)
     with m.fees_from(r.get("fees")):
-        quotes = m.venue_quotes(r, s, b, amount, _price(r, b))
+        quotes = m.venue_quotes(r, s, b, amount, _price(r, b), hops)
+        # what a venue that cannot fill the amount does fill (30 Nov 2026): said, never compared
+        thin = {v for v, (got, _, _) in quotes.items() if got <= 0}
+        parts = m.venue_partials(r, s, b, amount, _price(r, b), hops, thin) if thin else {}
+    names = {k: x[0] for k, x in (r.get("tokens") or {}).items()} | {m.CC: "CC"}
     rows, net = {}, {}
     for v, (got, path, fee) in quotes.items():
         if got <= 0:
-            rows[v] = {"amount_out": None, "note": "too thin for this size"}
+            rows[v] = {"amount_out": None, "note": no_fill_note(hops.get(v), s, b),
+                       **({"partial": partial_json(*parts[v], amount, _price(r, s), _price(r, b), names)}
+                          if v in parts else {})}
             continue
         net[v] = got - fee if fee is not None else got
         rows[v] = {"amount_out": _f(got), "after_network_fee": _f(net[v]) if fee is not None else None,

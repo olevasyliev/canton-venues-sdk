@@ -32,11 +32,13 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
 import model
+import venue_overview
 
 log = logging.getLogger("venues.pages")
 
@@ -1603,7 +1605,8 @@ NAV_JS = """
 """
 
 
-def _shell(title: str, desc: str, canonical: str, image: str | None, body: str, t: int, script: str = "") -> str:
+def _shell(title: str, desc: str, canonical: str, image: str | None, body: str, t: int, script: str = "",
+           css: str = "") -> str:
     style, logo, icons, _ = _site_parts()
     og_img = (f'<meta property="og:image" content="{e(image)}">\n'
               '<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">\n'
@@ -1638,7 +1641,7 @@ def _shell(title: str, desc: str, canonical: str, image: str | None, body: str, 
 <link rel="icon" type="image/png" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <script defer src="https://cloud.umami.is/script.js" data-website-id="da1b8603-0104-4e1f-8368-dbd9adbeafcb"></script>
-<style>{style}{PAGE_CSS}</style>
+<style>{style}{PAGE_CSS}{css}</style>
 </head>
 <body>
 <header class="head">
@@ -1943,8 +1946,13 @@ def best_price_html(f: dict) -> str:
   </section>"""
 
 
-def venue_page(f: dict, head: dict, t: int, card_v: int | None = None) -> str:
-    """The page. ``card_v`` versions the card URL so a re-share fetches the current image."""
+def venue_page(f: dict, head: dict, t: int, card_v: int | None = None,
+               overview: tuple[str, str] | None = None) -> str:
+    """The page. ``card_v`` versions the card URL so a re-share fetches the current image.
+
+    ``overview`` is the venue's Overview (venue_overview.section: its html and script), in place of
+    the stats row the pages carried until 30 Nov 2026; without one (it could not be built this tick)
+    the old stats row stands in, so the page still says what it measures."""
     v = f["venue"]
     cv = card_v or t
     url = f"{SITE}/venues/{v['slug']}/"
@@ -1958,6 +1966,34 @@ def venue_page(f: dict, head: dict, t: int, card_v: int | None = None) -> str:
   <div class="vhead"><h1>{e(f['name'])}</h1><span class="vchip">{e(f['kind'])}</span><span class="vst {'priced' if f['status'] == 'priced' else ''}">{'Live' if f['status'] in LIVE else 'Unreachable'}</span></div>
   {lead_html(f, head)}"""]
 
+    if overview:
+        parts.append(overview[0])
+    else:
+        parts.append(stats_row(f))
+
+    # the share card right under the figures, where a visitor who came from a post sees it
+    handle = (f'<a class="btn" href="https://x.com/{e(v["x"])}" target="_blank" rel="noopener">{X_ICON}@{e(v["x"])}</a>'
+              if v.get("x") else "")
+    parts.append(f"""  <section class="block">
+    <h2>Share {e(f['name'])}</h2>
+    <p class="sub">The card updates with the data. Shared on X, it shows as the preview.</p>
+    <div class="vtop">
+    <img class="vcard" src="card.png?v={cv}" width="1200" height="630" alt="{e(f['name'])}: {e(head['title'])}. {e(head['sub'])}.">
+    <div class="acts">
+      <a class="btn x" href="{e(intent_url(f, head))}" target="_blank" rel="noopener">{X_ICON}Share on X</a>
+      <a class="btn" href="card.png?v={cv}" download="canton-venues-{e(v['slug'])}.png">Download card</a>
+      <a class="btn" href="{e(v['site'])}" target="_blank" rel="noopener">{e(v['site'].split('//')[1])} ↗</a>
+      {handle}
+    </div>
+  </div>
+  </section>""")
+
+    return _venue_sections(f, head, t, parts, url, title, desc, image, scope, overview)
+
+
+def stats_row(f: dict) -> str:
+    """The row of figures under a venue's headline before the Overview replaced it (30 Nov 2026); it
+    stands in when the Overview cannot be built."""
     st = []
     if f.get("spot_volume") is not None:
         st.append(("Spot volume, 24h", money(f["spot_volume"])))
@@ -1994,27 +2030,15 @@ def venue_page(f: dict, head: dict, t: int, card_v: int | None = None) -> str:
     elif f.get("perp_markets"):
         live = sum(1 for m in f["perp_markets"] if (m["turnover_24h_usd"] or 0) >= MIN_PERP_TURNOVER_USD)
         st.append(("Perp markets trading", f"{live} of {len(f['perp_markets'])}"))
-    parts.append('  <div class="stats">' + "".join(
+    return ('  <div class="stats">' + "".join(
         f'<div class="stat"><div class="k">{e(k)}</div><div class="v num">{e(val)}</div></div>' for k, val in st)
         + "</div>")
 
-    # the share card right under the figures, where a visitor who came from a post sees it
-    handle = (f'<a class="btn" href="https://x.com/{e(v["x"])}" target="_blank" rel="noopener">{X_ICON}@{e(v["x"])}</a>'
-              if v.get("x") else "")
-    parts.append(f"""  <section class="block">
-    <h2>Share {e(f['name'])}</h2>
-    <p class="sub">The card updates with the data. Shared on X, it shows as the preview.</p>
-    <div class="vtop">
-    <img class="vcard" src="card.png?v={cv}" width="1200" height="630" alt="{e(f['name'])}: {e(head['title'])}. {e(head['sub'])}.">
-    <div class="acts">
-      <a class="btn x" href="{e(intent_url(f, head))}" target="_blank" rel="noopener">{X_ICON}Share on X</a>
-      <a class="btn" href="card.png?v={cv}" download="canton-venues-{e(v['slug'])}.png">Download card</a>
-      <a class="btn" href="{e(v['site'])}" target="_blank" rel="noopener">{e(v['site'].split('//')[1])} ↗</a>
-      {handle}
-    </div>
-  </div>
-  </section>""")
 
+def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, title: str, desc: str,
+                    image: str, scope: str, overview: tuple[str, str] | None) -> str:
+    """The page's sections below the Overview and the share card, unchanged by the Overview (the
+    founder's call, 30 Nov 2026: Right now, History, best price, Tokens, Pools and How we track stay)."""
     if now := now_html(f, t):
         parts.append(now)
     charts, script = charts_html(f)
@@ -2023,6 +2047,7 @@ def venue_page(f: dict, head: dict, t: int, card_v: int | None = None) -> str:
     if bp := best_price_html(f):
         parts.append(bp)
 
+    tf = token_facts(f)
     if f.get("tokens"):
         ob = any(x.get("market") for x in f["tokens"])
         hdr = [("Token", "l"), ("Price here", ""), ("Liquidity", ""), ("Within 1% of mid", "")]
@@ -2098,7 +2123,10 @@ def venue_page(f: dict, head: dict, t: int, card_v: int | None = None) -> str:
     {fine}
     <p class="sub" style="margin-top:12px">Something wrong or missing? <a href="/#contact">Write to us</a>.</p>
   </section>""")
-    return _shell(title, desc, url, image, "\n".join(parts), t, script)
+    if overview:
+        script = "\n".join(x for x in (overview[1], script) if x)
+    return _shell(title, desc, url, image, "\n".join(parts), t, script,
+                  css=venue_overview.CSS if overview else "")
 
 
 TYPE_SHORT = {"Spot order book": "Order book", "Spot AMM": "AMM", "Perpetuals": "Perps",
@@ -2201,7 +2229,7 @@ def sitemap(all_facts: dict, t: int) -> str:
 
 
 def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue", guard=None,
-          fresh: dict[str, int] | None = None) -> dict:
+          fresh: dict[str, int] | None = None, failed: list[str] | None = None) -> dict:
     """Write ``out/venues/<slug>/index.html`` (+ ``card.png``) and ``out/venues/index.html``.
 
     Pages are cheap and follow every tick; cards are drawn when ``cards`` is set (the collector
@@ -2211,6 +2239,12 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
     ``guard`` (publish_guard.PublishGuard) holds a venue on its last good card and page while its
     figures jump implausibly or its data is stale; ``fresh`` is each row id's last successful read
     (unix time), from the collector. Returns the headlines written this time.
+
+    Each page's Overview (venue_overview.py) is built alone and timed: one that fails leaves its page
+    with the old stats row, logged and named in ``failed`` (the collector's ``sections_failed``) as
+    ``overview:<slug>``, or ``overview`` when what every venue's needs could not be worked out. The
+    data it reads beyond the five files: ``pools`` (pools.json), ``days`` (weekly/days.json), and
+    ``history`` (venue_history.json), each optional.
     """
     from publish_guard import card_figures
 
@@ -2218,6 +2252,15 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
     heads = {s: headline(f) for s, f in all_facts.items()}
     shown = dict(heads)
     card_v = {}
+    began = time.perf_counter()
+    try:
+        ov_ctx = venue_overview.context(data, all_facts, t)
+    except Exception:  # noqa: BLE001
+        log.exception("overview: left out of every page this build")
+        ov_ctx = None
+        if failed is not None:
+            failed.append("overview")
+    ov_s = time.perf_counter() - began
     for s, f in list(all_facts.items()):
         try:  # one venue's page or card that will not build is skipped; the others are written
             d = out / "venues" / s
@@ -2244,7 +2287,17 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
                 card_v[s] = t
             else:
                 card_v[s] = int(card.stat().st_mtime)
-            _write(d / "index.html", venue_page(f, heads[s], t, card_v[s]))
+            ov = None
+            if ov_ctx is not None:
+                began = time.perf_counter()
+                try:
+                    ov = venue_overview.section(s, f, ov_ctx)
+                except Exception:  # noqa: BLE001
+                    log.exception("venue %s: Overview left out of this build, the stats row stands in", s)
+                    if failed is not None:
+                        failed.append(f"overview:{s}")
+                ov_s += time.perf_counter() - began
+            _write(d / "index.html", venue_page(f, heads[s], t, card_v[s], overview=ov))
             if guard is not None:
                 guard.accept(s, figs, heads[s], t)
         except Exception:  # noqa: BLE001
@@ -2255,6 +2308,7 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
         _write(out / "sitemap.xml", sitemap(all_facts, t))
     if guard is not None:
         guard.save()
+    log.info("overview: %d venue pages, %.0f ms", len(all_facts), ov_s * 1000)
     return heads
 
 
@@ -2271,6 +2325,10 @@ def main() -> None:
         data["summary"] = json.loads((args.api / "summary.json").read_text())
     if (args.api / "venue_history.json").exists():  # the charts (venue_history.py)
         data["history"] = json.loads((args.api / "venue_history.json").read_text())
+    if (args.api / "pools.json").exists():  # the Overview's books and reserves (venue_overview.py)
+        data["pools"] = json.loads((args.api / "pools.json").read_text())
+    if (args.out / "weekly" / "days.json").exists():  # the venues' own day records (weekly.py)
+        data["days"] = json.loads((args.out / "weekly" / "days.json").read_text())
     heads = build(args.out, data, data["venues"]["t"], look=args.look)
     all_f = facts(data)
     near = {s: f["near"] for s, f in all_f.items()}

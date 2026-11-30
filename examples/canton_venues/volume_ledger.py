@@ -65,11 +65,12 @@ def _day(t: int) -> str:
     return datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d")
 
 
-def readings(hist: dict, slug: str) -> dict[int, float]:
+def readings(hist: dict, slug: str, column: str = "spot_volume") -> dict[int, float]:
     """Our first hourly reading of the venue's rolling 24 h spot volume after each midnight UTC, by
-    the day it closes (the weekly card's figure for Rocky spot and Pool Party)."""
+    the day it closes (the weekly card's figure for Rocky spot and Pool Party). ``column`` reads another
+    of the hourly figures the same way (``perp_volume``: the venue pages' daily perps chart)."""
     h = hist.get("hourly") or {}
-    col = ((h.get("venues") or {}).get(slug) or {}).get("spot_volume") or []
+    col = ((h.get("venues") or {}).get(slug) or {}).get(column) or []
     out: dict[int, float] = {}
     for x, v in zip(h.get("t") or [], col, strict=False):
         day = x - x % DAY - DAY
@@ -100,9 +101,17 @@ def _daily(hist: dict, slug: str) -> tuple[str | None, dict[int, float]]:
 
 
 def venue_days(hist: dict, cache: dict, slug: str, days: list[int]) -> list[dict]:
+    """The ledger's rows for ``slug`` on ``days``. ``markets_usd``: the day's figure by market where it
+    is kept, the venue's own (Temple, Rocky: weekly/days.json) or venue_history.json ``market_days``
+    when that record is the one ``usd`` came from (Tradecraft's hourly history by pool; Kora's
+    per-market figures read with its midnight reading); Cantex's per-pool readings are another record
+    than its own day figure, so they are not given as its split here."""
     source, daily = _daily(hist, slug)
     reading = readings(hist, slug)
     own = cache.get(slug) or {}
+    md = (hist.get("market_days") or {}).get(slug) or {}
+    md_source = {"tradecraft": "venue_day", "venue_24h": "venue_24h"}.get(md.get("source"))
+    md_days = md.get("days") or {}
     rows = []
     for t in days:
         figs: dict[str, float] = {}
@@ -129,6 +138,8 @@ def venue_days(hist: dict, cache: dict, slug: str, days: list[int]) -> list[dict
             row["volume_cc"] = round(float(rec["cc"]), 4)
         if rec.get("markets"):
             row["markets_usd"] = {sym: round(usd, 2) for sym, usd in sorted(rec["markets"].items())}
+        elif md_days.get(str(t)) and row.get("source") is not None and row["source"] == md_source:
+            row["markets_usd"] = {sym: round(usd, 2) for sym, usd in sorted(md_days[str(t)].items())}
         rows.append(row)
     return rows
 

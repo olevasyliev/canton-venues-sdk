@@ -391,8 +391,12 @@ def quote(
     reserves have stood still while its price left the market is no market here (`not_trading`). A
     venue whose route takes an order book that shows more of a token than exists (a side larger than its
     registry's total supply) carries `book_shows_more_than_exists`: its price, not a size it can fill.
-    `as_of` is when the prices were read, `age_s` their age in seconds, and `stale` is true past 15
-    minutes or after a failed refresh, when a `warning` says so in a sentence: pass it on."""
+    A venue that cannot fill the whole amount has `amount_out` null, a `note` saying why, and, when it
+    fills part of it, `partial`: `amount_in` it takes, `filled_share` of the amount, `filled_usd`,
+    `amount_out` and `after_network_fee` for that part (the route's network fee charged whole), and
+    `cost_bps`, pool and book fees and price impact against our prices of both tokens; a partial fill is
+    never `best_venue`. `as_of` is when the prices were read, `age_s` their age in seconds, and `stale`
+    is true past 15 minutes or after a failed refresh, when a `warning` says so in a sentence: pass it on."""
     raw = load("pools")
     cc_usd = Decimal(str(raw["cc_usd"]))
     if (amount is None) == (amount_usd is None):
@@ -419,10 +423,15 @@ def quote(
             raise ToolError("amount_usd is too large for this token's price")
     names = {t["key"]: t["symbol"] for t in load("tokens")["tokens"]} | {m.CC: "CC"}
     out_usd = usd(b, buy)
+    hops = m.venue_hops(raw)
     # each pair's own network fee where the venue's quotes name it, from the collector's fee table in
     # execution.json, so a quote here nets the same fees as the site
     with m.fees_from((load("execution") or {}).get("network_fee")):
-        quotes = m.venue_quotes(raw, s, b, Decimal(str(amount)), out_usd)
+        quotes = m.venue_quotes(raw, s, b, Decimal(str(amount)), out_usd, hops)
+        # a venue that cannot fill the amount says what it does fill (30 Nov 2026, a trader's ask); it
+        # never competes for best_venue
+        thin = {v for v, (got, _, _) in quotes.items() if got <= 0}
+        parts = m.venue_partials(raw, s, b, Decimal(str(amount)), out_usd, hops, thin) if thin else {}
         fee_table = m.fee_table_json()
     # order books with a side that shows more of a token than its registry says exists (supply.py): their
     # price is used, but what they can fill is unknown, so a quote through one says so
@@ -431,7 +440,15 @@ def quote(
     by_venue = {}
     for v, (got, path, fee) in quotes.items():
         if got <= 0:
-            by_venue[v] = {"amount_out": None, "note": "too thin for this size"}
+            part = {}
+            if v in parts:
+                p_path = parts[v][2]
+                part = trade_check.partial_json(*parts[v], Decimal(str(amount)), usd(s, sell), out_usd, names)
+                if p_shown := [{"market": h.market, "sides": over[(v, h.market)]["over_supply"],
+                                "supply": over[(v, h.market)].get("supply")} for h in p_path if (v, h.market) in over]:
+                    part["book_shows_more_than_exists"] = p_shown
+            by_venue[v] = {"amount_out": None, "note": trade_check.no_fill_note(hops.get(v), s, b),
+                           **({"partial": part} if part else {})}
             continue
         via = m.via(path)
         shown = [{"market": h.market, "sides": over[(v, h.market)]["over_supply"],
@@ -543,7 +560,9 @@ def exit_cost(
     vault and risk tools: what collateral sells for on Canton, not only what it is quoted at. With
     amount_usd, also that exact sale priced now on every venue (as quote() would), with a `warning`
     when its prices are stale. `age_s` and `stale` say how old the figures are (stale: over 15
-    minutes, or the last refresh failed)."""
+    minutes, or the last refresh failed). A ladder step where a venue cannot take the whole sale
+    (`by_venue` null) carries `partial` for it when it takes part: `filled_usd`, `filled_share` of
+    the size and `keeps`, the share of that part's value it keeps."""
     d = load("exit")
     row = next((x for x in d["tokens"] if x["key"] == m.key(symbol)), None)
     if row is None:
@@ -557,7 +576,9 @@ def exit_cost(
         out["this_sale"] = {"amount_usd": amount_usd, "best_venue": q["best_venue"], "by_venue": {
             v: {"usdcx_after_network_fee": x.get("after_network_fee"),
                 "share_of_value": None if x.get("after_network_fee") is None
-                else round(float(Decimal(str(x["after_network_fee"])) * usdcx / value), 6)}
+                else round(float(Decimal(str(x["after_network_fee"])) * usdcx / value), 6),
+                # a venue that cannot take the whole sale: what it takes, as quote() says it (30 Nov 2026)
+                **({"partial": x["partial"]} if x.get("partial") else {})}
             for v, x in q["by_venue"].items()},
             **({"warning": q["warning"]} if q.get("warning") else {})}
     # exit.json is written inside its own try in the collector, so it can go stale while summary.json
@@ -583,7 +604,9 @@ def check_trade(
     ticks either side of it (archive since 27 Oct 2026), by the same code as quote(), after network
     fees. Returns the venue that returned the most, how far the trade fell short of it in basis points
     (at the reading least favourable to that), and with venue given, how much of the gap was the
-    choice of venue and how much the fill itself. Nothing is executed or stored."""
+    choice of venue and how much the fill itself. A venue that could not fill the whole amount at a
+    reading says why (`note`) and, when it filled part, what (`partial`, as quote() gives it); only
+    venues that fill it whole are compared. Nothing is executed or stored."""
     if STATE_DIR:
         try:
             return trade_check.check(Path(STATE_DIR) / "market", sell, buy, amount_in, amount_out, time, venue)

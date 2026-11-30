@@ -330,6 +330,31 @@ def _book_name(held: dict, b) -> str:
     return b.symbol if taken is None or taken[0].venue == b.venue else f"{b.venue}:{b.symbol}"
 
 
+def _tc_pool_name(st) -> str:
+    """A Tradecraft pool's name as lp.json writes it: "CC/<token>" for a CC pool, "A/B" in the venue's own
+    order for a pool of two other tokens."""
+    a, b = st.token_a, st.token_b
+    if m.key(b) == CC and m.key(a) != CC:
+        a, b = b, a
+    return f"{a}/{b}"
+
+
+def _market_readings(venues: dict | None, lp_doc: dict | None) -> dict[str, dict[str, float]]:
+    """Each venue's own 24-hour volume per market this tick, where it is read and was not kept before
+    (30 Nov 2026): Kora's per market (venues.json ``markets_24h_usd``, its total is their sum) and
+    Cantex's per pool (lp.json ``volume_24h_usd``). venue_history.record_market_readings keeps the first
+    reading after midnight UTC for the day that closed."""
+    out: dict[str, dict[str, float]] = {}
+    for row in (venues or {}).get("venues") or []:
+        if row.get("id") == "kora" and row.get("status") in ("priced", "volume") and row.get("markets_24h_usd"):
+            out["kora"] = dict(row["markets_24h_usd"])
+    cx = {p["pair"]: p["volume_24h_usd"] for p in (lp_doc or {}).get("pools") or []
+          if p.get("venue") == "cantex" and p.get("volume_24h_usd") is not None}
+    if cx:
+        out["cantex"] = cx
+    return out
+
+
 def _cc_books_json(collector, cc_books: dict) -> dict:
     """Every venue's CC/USDCx book for pools.json, each under its market name (``_book_name``)."""
     held: dict = {}
@@ -426,6 +451,9 @@ class Collector:
         self.exit_worst = exit_cost.WorstRecord(self.state / "exit_worst.json")
         # per-venue daily volume and our hourly readings, for the venue pages' charts (venue_history.py)
         self.vhist = load_json(self.api / "venue_history.json", {})
+        # weekly/days.json (the venues' own day records, written by weekly.py) as last read, with its
+        # mtime: the venue pages' Overview reads it every tick (``_days_record``)
+        self.days_record: dict = {}
         # each pool's reserves as last read and since when they stood still, kept across restarts
         # ("venue:A/B" -> [reserves, since]); pools marked not trading this tick, by (venue, token key)
         # for CC pools and on their ``other_pools`` entry for the rest
@@ -550,9 +578,17 @@ class Collector:
                 async def tc_history() -> list:
                     return [await self.tradecraft.volume_history(st.token_a, st.token_b, "week") for st in tc_states]
                 hist = await _within(tc_history(), SLOW_PART_S, "tradecraft volume history")
-                venue_history.set_daily(self.vhist, "tradecraft", "tradecraft",
-                                        venue_history.hourly_to_days(hist), int(time.time()))
+                days = venue_history.hourly_to_days(hist)
+                venue_history.set_daily(self.vhist, "tradecraft", "tradecraft", days, int(time.time()))
                 self.slow["tc_hist_t"] = time.time()
+                # the same hours by pool, kept per day from 30 Nov 2026 (read and summed away before): its
+                # page's daily chart stacks by pool with them; the first read fills the last week
+                try:
+                    names = [_tc_pool_name(st) for st in tc_states]
+                    venue_history.set_market_days(self.vhist, "tradecraft", "tradecraft",
+                                                  venue_history.pool_days(hist, names, days), int(time.time()))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("tradecraft volume by pool: %r", exc)
             except Exception as exc:  # noqa: BLE001
                 log.warning("tradecraft volume history: %s", exc)
         temple = await self._venue("temple")
@@ -1653,6 +1689,20 @@ class Collector:
                 log.warning("tick %d took %.0f s, over %d s: the next one starts late", self.tick_no, took,
                             TICK_WARN_S)
 
+    def _days_record(self) -> dict:
+        """weekly/days.json, the venues' own day records (weekly.py writes it at 00:20 and 06:20 UTC), for
+        the venue pages' Overview: read again when the file changes; the last good read while it cannot be."""
+        path = self.out / "weekly" / "days.json"
+        try:
+            mt = path.stat().st_mtime_ns
+        except OSError:
+            return self.days_record.get("doc") or {}
+        if self.days_record.get("mt") != mt:
+            doc = load_json(path, None)
+            if isinstance(doc, dict):
+                self.days_record = {"mt": mt, "doc": doc}
+        return self.days_record.get("doc") or {}
+
     def _section_failed(self, section: str) -> None:
         """Inside an ``except``: log the failure with its traceback and name ``section`` in summary.json
         ``sections_failed``. The section is left out of this tick; the rest is published."""
@@ -1917,20 +1967,29 @@ class Collector:
                      self.api / "lp.json", {"t": now, "pools": [], "unpriced_pools": [], "other_pools": []}),
                  "perps": {"t": now, "markets": perps} if perps is not None else load_json(
                      self.api / "perps.json", {"t": now, "markets": []}),
-                 "summary": summary}
+                 "summary": summary,
+                 # the Overview's books and reserves (this tick's pools.json) and the venues' own day records
+                 "pools": pools_doc, "days": self._days_record()}
         if venues is not None:  # without this tick's venue rows the pages and their history wait a tick
             try:  # one hourly reading of every venue's figures, for its page's charts
                 live = {s: f for s, f in venue_pages.facts(pages).items() if f["status"] in venue_pages.LIVE}
                 # written on every slow refresh too, so the weekly card (weekly.py, its own timer) reads the
                 # daily record within minutes of a UTC day closing, not up to an hour later
-                if venue_history.record_hourly(self.vhist, now, live) or slow:
+                took = venue_history.record_hourly(self.vhist, now, live)
+                if took:
+                    # in the tick of the hourly sample, so a day's markets add up to that day's reading
+                    try:
+                        venue_history.record_market_readings(self.vhist, now, _market_readings(venues, lp_doc))
+                    except Exception:  # noqa: BLE001
+                        self._section_failed("market_days")
+                if took or slow:
                     write_json(self.api / "venue_history.json", self.vhist)
             except Exception:  # noqa: BLE001
                 self._section_failed("venue_history")
             pages["history"] = self.vhist
             try:  # a page per venue, its share card redrawn every few ticks
                 venue_pages.build(self.out, pages, now, cards=self.tick_no % SLOW_EVERY == 0, guard=self.guard,
-                                  fresh=self.fresh)
+                                  fresh=self.fresh, failed=self.sections_failed)
             except Exception:  # noqa: BLE001  (one bad page must not fail the tick)
                 self._section_failed("venue_pages")
         if not self.down:  # alerts and the channel's post of the day wait for a tick with every core venue

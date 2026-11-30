@@ -17,7 +17,7 @@
     {
       "name": "execution",
       "url": "https://cantonvenues.com/api/v1/execution.json",
-      "about": "best execution: every venue quoted at $100, $1K, $10K, $50K, $100K, $250K and $500K, both directions, each by its best route on its own markets (one swap or two), net of each venue's network fee (network_fee documents the fee per venue and whether it was measured or assumed); market_mid is the market price sizes are converted at, not_trading names pools left out"
+      "about": "best execution: every venue quoted at $100, $1K, $10K, $50K, $100K, $250K and $500K, both directions, each by its best route on its own markets (one swap or two), net of each venue's network fee (network_fee documents the fee per venue and whether it was measured or assumed); market_mid is the market price sizes are converted at, not_trading names pools left out; where a venue cannot fill a size (out null) and fills part of it, the row's partial gives filled_usd, filled_share, amount_in, out, out_net, fee_usd, cost_bps, swaps and via for that part, never ranked against full fills"
     },
     {
       "name": "premium",
@@ -47,7 +47,7 @@
     {
       "name": "venue_history",
       "url": "https://cantonvenues.com/api/v1/venue_history.json",
-      "about": "per venue: daily volume and hourly readings"
+      "about": "per venue: daily volume and hourly readings, and each day's volume by market where it is kept (market_days: Tradecraft by pool from its hourly history, Kora by market and Cantex by pool from our reading just after midnight UTC; from 30 Nov 2026)"
     },
     {
       "name": "lp",
@@ -92,19 +92,19 @@
     {
       "name": "exit",
       "url": "https://cantonvenues.com/api/v1/exit.json",
-      "about": "what selling each token for USDCx nets, as a share of its value at our price: a ladder from $1K to $1M per venue and at the best one, plus across_venues when selling the token for CC on one venue and that CC for USDCx on another keeps more; the largest sale each venue (and all together) takes within 1%, 2% and 5%, with what limited it (the cost, or the end of a venue's visible order book); the worst share at $10K and $50K since worst_since"
+      "about": "what selling each token for USDCx nets, as a share of its value at our price: a ladder from $1K to $1M per venue and at the best one, plus across_venues when selling the token for CC on one venue and that CC for USDCx on another keeps more; the largest sale each venue (and all together) takes within 1%, 2% and 5%, with what limited it (the cost, or the end of a venue's visible order book); the worst share at $10K and $50K since worst_since; a step's partial, for a venue that cannot take the whole sale but takes part: filled_usd, filled_share and keeps"
     },
     {
       "name": "volume",
       "url": "https://cantonvenues.com/api/v1/volume.json",
-      "about": "every venue's daily spot volume for the last 30 closed UTC days, with each day's records side by side (the venue's own day record, our midnight reading of its 24-hour counter, an outside daily record), whether they agree within 5%, and Temple's volume per market; trade counts and average trade size are recorded and given on request"
+      "about": "every venue's daily spot volume for the last 30 closed UTC days, with each day's records side by side (the venue's own day record, our midnight reading of its 24-hour counter, an outside daily record), whether they agree within 5%, and the day's volume per market where it comes from the same record (Temple, Rocky, Tradecraft, Kora); trade counts and average trade size are recorded and given on request"
     }
   ],
   "computed": [
     {
       "name": "quote",
       "url": "https://cantonvenues.com/api/v1/quote?sell=CC&buy=USDCx&amount_usd=25000",
-      "about": "any trade size priced on every venue now, as the MCP quote tool (sell, buy, and amount or amount_usd, a finite number above 0); as_of is the unix time of the prices, age_s their age in seconds, stale is true when they are over 15 minutes old or the last refresh failed, and a stale quote carries warning, a sentence to pass on"
+      "about": "any trade size priced on every venue now, as the MCP quote tool (sell, buy, and amount or amount_usd, a finite number above 0); as_of is the unix time of the prices, age_s their age in seconds, stale is true when they are over 15 minutes old or the last refresh failed, and a stale quote carries warning, a sentence to pass on; a venue that cannot fill the whole amount has amount_out null, a note, and partial (amount_in, filled_share, filled_usd, amount_out, after_network_fee, cost_bps) when it fills part"
     },
     {
       "name": "check",

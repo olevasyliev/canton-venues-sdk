@@ -259,6 +259,11 @@ td.note { color: var(--text-2); font-size: 13px; white-space: normal; min-width:
 .chart line.nfrule { stroke: var(--line-2); stroke-linecap: round; }
 .chart .stop { fill: var(--text-2); font-weight: 400; }
 .chart text.stop { font-size: 11px; }
+/* a venue that cannot fill a size: the part it fills, and that part's cost beneath (30 Nov 2026). Its width
+   is 0 to the table, so it wraps within what the figures give the column and never widens the table */
+#fills .part { display: block; width: 0; min-width: 100%; white-space: normal; color: var(--text-2); font-size: 13px; line-height: 1.3; }
+#fills .part > span { display: inline-block; }  /* "fills $10.5K" and "of $50K": a line break falls between them first */
+#fills .part small { display: block; font-size: 11px; }
 
 /* desk */
 .kpi { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; margin: 8px 0 2px; }
@@ -972,17 +977,25 @@ function renderExecution() {
   const symOf = (k) => k === "CC" ? "CC" : ((D.tokens?.tokens || []).find((t) => t.key === k)?.symbol || k);
   const viaAll = (v) => { const xs = rows.map((r) => (r.via || {})[v]); return xs.every((x) => x && x === xs[0]) ? xs[0] : null; };
   const twoNote = (r, v) => (r.via || {})[v] && !viaAll(v) ? ` <span class="muted" title="two swaps, through ${esc(symOf(r.via[v]))}">via ${esc(symOf(r.via[v]))}</span>` : "";
+  // a venue that cannot fill the size but fills part of it: that part and its cost, the rest unfilled
+  const partCell = (r, v) => {
+    const p = partOf(r, v), c = (partCost(p) / 100).toFixed(2);
+    const two = p.swaps === 2 && p.via ? `, in two swaps through ${symOf(p.via)}` : "";
+    const tip = `${V[v]}: ${noFillWhy(pair, r, v)}. It fills ${money(p.filled_usd)} of the ${usdSize(r.size_usd)} (${(p.filled_share * 100).toFixed(1)}%)${two}: ${fmt(p.amount_in, inU)} for ${fmt(p.out_net ?? p.out, outU)}${p.out_net != null ? " after its network fee" : ""}, costing ${c}% against the ${usd ? "Canton" : "market"} price. The rest is not filled, and this part is not compared with the venues that fill the whole size.`;
+    return `<span class="part" title="${esc(tip)}"><span>fills ${partSize(p.filled_usd, r.size_usd)}</span> <span>of&nbsp;${usdSize(r.size_usd)}</span><small>at&nbsp;${c}%</small></span>`;
+  };
   $("fills").innerHTML = `<thead><tr><th class="l">Trade size</th>${vs.map((v) => `<th>${V[v]}${viaAll(v) ? `<span class="muted"> via ${esc(symOf(viaAll(v)))}</span>` : ""}</th>`).join("")}<th class="hide-sm">Beats next best by</th><th>Trade here</th></tr></thead><tbody>` +
     sizes.map((s) => rows.find((r) => r.size_usd === s) || s).map((r) => typeof r === "number"
       ? `<tr><td class="l"><b>${usdSize(r)}</b></td>${vs.map((v) => `<td class="num">${noFill(null, v)}</td>`).join("")}<td class="num hide-sm"><span class="muted">no venue fills</span></td><td></td></tr>`
       : `<tr><td class="l"><b>${usdSize(r.size_usd)}</b>${inU === "$" ? "" : ` <span class="muted">${amt(r.amount_in)} ${esc(inU)}</span>`}</td>
-      ${vs.map((v) => `<td class="num" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${netOut(r)[v] == null ? noFill(r, v) : fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
+      ${vs.map((v) => `<td class="num" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${netOut(r)[v] == null ? (partOf(r, v) ? partCell(r, v) : noFill(r, v)) : fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
       <td class="num hide-sm">${fillable(pair, r) ? `${V[netBest(r)]} +${(netEdge(r) / 100).toFixed(2)}%` : '<span class="muted">none within 10%</span>'}</td>
       <td>${fillable(pair, r) && VURL[netBest(r)] ? `<a class="tradehere" href="${VURL[netBest(r)]}" target="_blank" rel="noopener" data-trade="${esc(`${pair.key} ${S.side} ${r.size_usd}`)}">${V[netBest(r)]} ↗</a>` : ""}</td></tr>`).join("") + "</tbody>";
   const bookNote = Object.entries(pair.books || {}).map(([v, b]) => ` ${V[v]} trades it on its ${esc(b.market)} book with a ${+(b.fee * 100).toFixed(4)}% taker fee${v === "rocky" ? " (the rate in Rocky's own example: it publishes no fee schedule)" : v === "kora" ? " (the rate Kora's API states for this market)" : v === "temple" ? " (the rate Temple gave us on 28 Nov 2026; no network fee per trade, Temple says)" : ""}.`).join("");
   $("execnote").innerHTML = (usd ? `Same dollar amount on every venue, each by its best route on its own markets: one order on a book, a pool against a dollar token, or dollars to CC to ${sym} through two of its own pools. USDC.B counts as USDCx while it holds within 1% of $1.`
     : "Each venue by its best route on its own markets, one swap or two (Temple: CC to USDCx, then USDCx to the token). Pool fees and price impact included.") + bookNote + (usd ? " Cost is measured against the Canton price." : "");
   if (rows.some((r) => !fillable(pair, r))) $("execnote").innerHTML += " Where every venue would lose more than 10% of the trade's value against the market price, no venue is named best: the figures are what each would return, not a place to trade that size.";
+  if (rows.some((r) => vs.some((v) => partOf(r, v)))) $("execnote").innerHTML += " Where a venue cannot fill a size, its cell says how much of it the venue's markets do fill and what that part costs; the rest is not filled, and that part is never compared with a venue that fills the whole size.";
   $("execnote").innerHTML += stillNote(pair.not_trading) + checkNote() + " Trade here goes to the best venue's own site, the same link for every venue: we route nothing and take no fee.";
   const assumed = vs.filter((v) => (D.execution.network_fee || {})[v]?.basis === "assumed").map((v) => V[v]);
   if (D.execution.network_fee) $("execnote").innerHTML += ` Each venue's network fee per trade is taken off too${assumed.length ? `; for ${assumed.length > 1 ? assumed.slice(0, -1).join(", ") + " and " + assumed[assumed.length - 1] : assumed[0]} it is our assumption until we measure it` : ""}. Hover a figure for it before the fee. Not included: what the trader's own wallet charges, which depends on the wallet. In our own trades on 5 Nov 2026 a Cantex account paid up to 1 CC for each transfer it sent, another wallet quoted 4.5 CC to accept an incoming one, and on Temple the wallet pays network fees only to deposit and withdraw (5 to 12 CC, Temple's help center).`;
@@ -1012,6 +1025,14 @@ function noFillWhy(pair, r, v) {
   if (r.out[v] != null) return "the network fee would take all it returns at this size";
   return (pair.books || {})[v] ? "its order book runs out before this size" : "its markets cannot fill this size";
 }
+/* what a venue that cannot fill a size does fill (execution.json ``partial``, from 30 Nov 2026): said in the
+   table and the hovers, never plotted or ranked, since the cost of part of a trade is not a full fill's */
+const partOf = (r, v) => r && r.out[v] == null && (r.partial || {})[v] || null;
+// that part's cost after the venue's network fee, as execCost measures a full fill
+const partCost = (p) => p.out_net == null ? p.cost_bps : (1 - (1 - p.cost_bps / 10000) * p.out_net / p.out) * 10000;
+// the filled dollars, exact where rounding would make them read as the whole size ("$10K of $10K")
+const partSize = (f, s) => usdSize(f) === usdSize(s) ? money(f) : usdSize(f);
+const partNote = (r, v) => { const p = partOf(r, v); return p ? `; it fills ${partSize(p.filled_usd, r.size_usd)} of it, costing ${(partCost(p) / 100).toFixed(2)}%` : ""; };
 const textW = (s, font) => { const c = textW.c || (textW.c = document.createElement("canvas").getContext("2d")); c.font = font; return c.measureText(s).width; };
 function drawExec(pair, rows, xs, sizes) {
   const st = $("stage"), W = Math.max(280, st.clientWidth), narrow = W < 560, vs = execVenues(pair);
@@ -1024,7 +1045,7 @@ function drawExec(pair, rows, xs, sizes) {
     const r = byS.get(s) || null;
     for (const v of vs) {
       const c = r ? execCost(pair, r, v) : null;
-      if (c != null && isFinite(c)) pts[v].push({ s, c }); else gaps[v].set(s, noFillWhy(pair, r, v));
+      if (c != null && isFinite(c)) pts[v].push({ s, c }); else gaps[v].set(s, noFillWhy(pair, r, v) + partNote(r, v));
     }
   }
   // the no-fill lane: one row per venue that cannot fill some size, the one that fills furthest on top

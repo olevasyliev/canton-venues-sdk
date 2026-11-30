@@ -17,11 +17,12 @@ the venue pages, the weekly card and ledger) and runs five checks. Nothing is fe
    (the volume ledger, the weekly card and its two Monday posts, the best-execution table, the venue
    pages, the tokens and pools tables, the exit table), or absent for a reason the output states or
    ``ABSENCES`` below names. Anything else missing is a finding: the Kora class.
-3. ``recompute``: best-execution cells and exit-ladder cells worked out again from the published
-   reserves and books, by code that imports nothing of the site's pricing (``model.py``): the point is
-   a second, independent hand. A cell the files do not hold enough for is skipped and counted.
+3. ``recompute``: best-execution cells (with what a venue that cannot fill a size does fill, its
+   ``partial``) and exit-ladder cells worked out again from the published reserves and books, by code
+   that imports nothing of the site's pricing (``model.py``): the point is a second, independent hand.
+   A cell the files do not hold enough for is skipped and counted.
 4. ``consistency``: each execution row's best venue returns the most (gross and after network fees),
-   fees and costs follow from the row, ladders run the way they must, a tick's files carry one time,
+   fees and costs follow from the row (partial fills too), ladders run the way they must, a tick's files carry one time,
    books are sorted, and nothing is NaN, negative, or 0 where unknown must be null.
 5. ``collector``: the collector's own failure fields (``pairs_failed``, ``sections_failed``,
    ``stale_feeds``, ``volume_partial``) told once they have stood for an hour (two runs in a row).
@@ -217,7 +218,30 @@ def load(api: Path, out: Path | None = None, sleep: Callable[[float], None] = ti
             snap["venues_index"] = (out / "venues" / "index.html").read_text()
         except OSError:
             snap["venues_index"] = None
+        snap["overview"], snap["page_mtime"] = {}, {}
+        for slug in snap["pages"]:
+            path = out / "venues" / slug / "index.html"
+            try:
+                snap["page_mtime"][slug] = path.stat().st_mtime
+                snap["overview"][slug] = overview_data(path.read_text())
+            except OSError:
+                snap["overview"][slug] = None
     return snap
+
+
+OVDATA = re.compile(r'<script type="application/json" id="ovdata">(.*?)</script>', re.S)
+
+
+def overview_data(page: str) -> dict | None:
+    """The figures a venue page's Overview shows, as the page carries them (venue_overview.py), or None
+    when the page has no Overview."""
+    if 'id="overview"' not in page:
+        return None
+    m = OVDATA.search(page)
+    try:
+        return json.loads(m.group(1).replace("<\\/", "</")) if m else {"_unreadable": "no data block"}
+    except ValueError:
+        return {"_unreadable": "a data block that is not JSON"}
 
 
 def _doc(s: dict, name: str, r: Result, prefix: str) -> dict | None:
@@ -800,6 +824,195 @@ def _pages_coverage(s: dict, r: Result, VENUES: list[dict], rows: dict) -> None:
                   "recorded by the publish guard (the cross-check reads them)", "venues/published.json")
 
 
+# === 2b. the venue pages' Overview ===============================================================
+# Each venue page's Overview (venue_overview.py, from 30 Nov 2026) carries its figures as a JSON block.
+# They are held against what the API publishes for the same thing, in the same tick: the 24h volume and
+# its share against venues.json, the depth and the count of $1K markets worked out again here from
+# pools.json's books and lp.json's pools (code of its own, as the recompute below), the seven days
+# against the volume ledger, the liquidity bar's parts against its total, and the shares of every page
+# against 100%.
+
+AMM_1PCT = math.sqrt(1.01) - 1  # a pool's dollars within 1% of mid per dollar of liquidity (x*y=k)
+
+
+def _book_depth_1pct(b: dict) -> float | None:
+    """Dollars within 1% of a published book's own mid (halfway between the best bid and ask), both
+    sides, a side the book marks as over supply left out. None for a one-sided book."""
+    try:
+        bids = [(float(p), float(q)) for p, q in b.get("bids") or []]
+        asks = [(float(p), float(q)) for p, q in b.get("asks") or []]
+    except (TypeError, ValueError):
+        return None
+    if not bids or not asks:
+        return None
+    over = set(b.get("over_supply") or [])
+    mid = (max(p for p, _ in bids) + min(p for p, _ in asks)) / 2
+    d = 0.0
+    if "bids" not in over:
+        d += sum(p * q for p, q in bids if p >= mid * 0.99)
+    if "asks" not in over:
+        d += sum(p * q for p, q in asks if p <= mid * 1.01)
+    return d * float(b.get("quote_usd") or 1)
+
+
+def _venue_depths(pools: dict, lp: dict) -> tuple[dict, dict, dict, dict]:
+    """Per venue row id: dollars within 1% of mid (books and pools), markets, markets with $1K or more,
+    and the liquidity its bar splits (book depth plus pool liquidity)."""
+    depth: dict[str, float] = {}
+    n: dict[str, int] = {}
+    k1: dict[str, int] = {}
+    whole: dict[str, float] = {}
+    for mk in (pools.get("books") or {}).values():
+        for b in (mk or {}).values():
+            d = _book_depth_1pct(b)
+            if d is None:
+                continue
+            v = b.get("venue")
+            depth[v], n[v], k1[v] = depth.get(v, 0.0) + d, n.get(v, 0) + 1, k1.get(v, 0) + (d >= 1000)
+            whole[v] = whole.get(v, 0.0) + d
+    for kind in ("pools", "unpriced_pools", "other_pools"):
+        for p in lp.get(kind) or []:
+            if p.get("tvl_usd") is None:
+                continue
+            v, tvl = p.get("venue"), float(p["tvl_usd"])
+            depth[v], n[v], k1[v] = depth.get(v, 0.0) + tvl * AMM_1PCT, n.get(v, 0) + 1, k1.get(v, 0) + (tvl >= 1000)
+            whole[v] = whole.get(v, 0.0) + tvl
+    return depth, n, k1, whole
+
+
+def _same(a: float | None, b: float | None, rel: float = 1e-6, absolute: float = 0.011) -> bool:
+    return (a is None) == (b is None) and (a is None or _close(a, b, rel, absolute))
+
+
+def check_overview(s: dict) -> Result:
+    r = Result()
+    if "overview" not in s:
+        r.skip("no web root here: the venue pages' Overview not checked", "overview:")
+        return r
+    v = _doc(s, "venues", r, "overview:")
+    if v is None:
+        return r
+    VENUES, _ = _venue_names()
+    rows = {x.get("id"): x for x in v.get("venues") or []}
+    t = _t(v)
+
+    def this_tick(name: str) -> dict | None:
+        d = s.get(name)
+        return d if isinstance(d, dict) and "_unreadable" not in d and _t(d) == t else None
+
+    pools, lp, perps = this_tick("pools"), this_tick("lp"), this_tick("perps")
+    depths = _venue_depths(pools, lp) if pools is not None and lp is not None else None
+    if depths is None:
+        r.skip("pools.json or lp.json is not of the venue table's tick: the Overview's depth not checked")
+    failed = set(((s.get("summary") or {}) if isinstance(s.get("summary"), dict) else {}).get("sections_failed") or [])
+    vol = s.get("volume") if isinstance(s.get("volume"), dict) else {}
+    ledger = {x.get("slug"): {d.get("t"): d.get("usd") for d in x.get("days") or []} for x in vol.get("venues") or []}
+    spot_vals = {i: x.get("volume_24h_usd") for i, x in rows.items()
+                 if x.get("kind") != "Perpetuals" and x.get("volume_24h_usd")}
+    total = v.get("spot_volume_24h_usd")
+    shares: dict[str, float | None] = {}
+    for venue in VENUES:
+        slug, name, rid = venue["slug"], venue["name"], venue["rows"][0]
+        row = rows.get(rid)
+        if not row or row.get("status") not in LIVE or slug not in (s.get("pages") or []):
+            continue  # no page written this tick: the coverage check's (a venue down keeps its last page)
+        d = s["overview"].get(slug)
+        where = f"venues/{slug}/index.html, the Overview"
+        if d is None or "_unreadable" in d:
+            mt = (s.get("page_mtime") or {}).get(slug)
+            if f"overview:{slug}" in failed or "overview" in failed:
+                continue  # the collector's own field says so (the collector check)
+            if d is not None or (mt is not None and t is not None and mt >= t):
+                r.add(f"overview:missing:{slug}", f"The Overview on {name}'s page",
+                      "missing" if d is None else d["_unreadable"], "on every venue page", where,
+                      hold_s=COLLECTOR_HOLD_S)
+            continue
+        r.count("in_overview")
+        if d.get("t") != t:
+            continue  # held by the publish guard, or another tick's page
+        sp = d.get("spot")
+        if sp is not None:
+            r.count("compared", 3)
+            want = row.get("volume_24h_usd")
+            if not _same(sp.get("volume_24h"), want):
+                a, b = money_pair(sp.get("volume_24h"), want)
+                r.add(f"overview:volume_24h:{slug}", f"{name}'s 24h volume in its Overview", a,
+                      f"{b}, its row in the venue table of the same tick", where)
+            share = want / total if want and total else None
+            shares[slug] = sp.get("share")
+            if not _same(sp.get("share"), share, 1e-9, 1e-9):
+                r.add(f"overview:share:{slug}", f"{name}'s share of spot volume in its Overview",
+                      "nothing" if sp.get("share") is None else f"{sp['share']:.2%}",
+                      "nothing" if share is None else f"{share:.2%}, its 24h volume over the spot total",
+                      where)
+            if want and spot_vals:
+                rank = 1 + sum(x >= want for i, x in spot_vals.items() if i != rid)
+                if (sp.get("share_rank"), sp.get("share_n")) != (rank, len(spot_vals)):
+                    r.add(f"overview:share_rank:{slug}", f"{name}'s rank by spot volume in its Overview",
+                          f"#{sp.get('share_rank')} of {sp.get('share_n')}", f"#{rank} of {len(spot_vals)}", where)
+            if depths is not None:
+                depth, n, k1, whole = depths
+                r.count("compared", 2)
+                if not _same(sp.get("depth_1pct"), depth.get(rid) or None, 1e-6, 0.05):
+                    a, b = money_pair(sp.get("depth_1pct"), depth.get(rid))
+                    r.add(f"overview:depth:{slug}", f"{name}'s depth within 1% of mid in its Overview", a,
+                          f"{b}, from the books in pools.json and the pools in lp.json", where)
+                if (sp.get("markets_1k"), sp.get("markets")) != ((k1.get(rid), n.get(rid)) if n.get(rid) else (None, None)):
+                    r.add(f"overview:markets_1k:{slug}", f"{name}'s markets with $1K or more in its Overview",
+                          f"{sp.get('markets_1k')} of {sp.get('markets')}", f"{k1.get(rid)} of {n.get(rid)}", where)
+                split = d.get("split")
+                if split is not None:
+                    r.count("compared", 2)
+                    parts = sum((split.get("parts") or {}).values())
+                    if not _close(parts, split.get("total") or 0, 1e-9, 0.011):
+                        a, b = money_pair(split.get("total"), parts)
+                        r.add(f"overview:split_sum:{slug}", f"{name}'s liquidity by token", a,
+                              f"{b}, the sum of its parts", where)
+                    if not _close(split.get("total") or 0, whole.get(rid) or 0, 1e-6, 0.05):
+                        a, b = money_pair(split.get("total"), whole.get(rid))
+                        r.add(f"overview:split_total:{slug}", f"{name}'s liquidity by token, its total", a,
+                              f"{b}, its books' depth and its pools' liquidity as published", where)
+                    shown = [float(x.rstrip("%")) for x in (split.get("shown") or {}).values()]
+                    if shown and abs(sum(shown) - 100) > 0.05 * len(shown) + 1e-9:
+                        r.add(f"overview:split_shares:{slug}", f"{name}'s liquidity by token, the shares printed",
+                              f"{sum(shown):.1f}% in all", "100%, each share rounded", where)
+            days = sp.get("days_7d") or []
+            held = ledger.get(slug) or {}
+            if len(days) == 7 and all(held.get(x) for x in days):
+                r.count("compared")
+                want7 = sum(held[x] for x in days)
+                if not _same(sp.get("volume_7d"), want7, 1e-6, 0.05):
+                    a, b = money_pair(sp.get("volume_7d"), want7)
+                    r.add(f"overview:volume_7d:{slug}", f"{name}'s 7-day spot volume in its Overview", a,
+                          f"{b}, the volume ledger's same seven days", where + " against api/v1/volume.json")
+            else:
+                r.count("skipped_7d")
+        pp = d.get("perps")
+        if pp is not None and perps is not None:
+            pid = next((i for i in venue["rows"] if (rows.get(i) or {}).get("kind") == "Perpetuals"), None)
+            ms = [x for x in perps.get("markets") or [] if x.get("venue") == pid]
+            vols = [x["turnover_24h_usd"] for x in ms if x.get("turnover_24h_usd") is not None]
+            ois = [x["open_interest_usd"] for x in ms if x.get("open_interest_usd") is not None]
+            r.count("compared", 2)
+            if not _same(pp.get("volume_24h"), sum(vols) if vols else None):
+                a, b = money_pair(pp.get("volume_24h"), sum(vols) if vols else None)
+                r.add(f"overview:perp_volume:{slug}", f"{name}'s 24h perps volume in its Overview", a,
+                      f"{b}, its markets in perps.json", where)
+            if not _same(pp.get("open_interest"), sum(ois) if ois else None):
+                a, b = money_pair(pp.get("open_interest"), sum(ois) if ois else None)
+                r.add(f"overview:open_interest:{slug}", f"{name}'s open interest in its Overview", a,
+                      f"{b}, its markets in perps.json", where)
+    with_volume = {venue["slug"] for venue in VENUES if venue["rows"][0] in spot_vals}
+    if shares and with_volume <= set(shares) and all(shares[x] is not None for x in with_volume):
+        r.count("compared")
+        added = sum(shares[x] for x in with_volume)
+        if abs(added - 1) > 1e-6:
+            r.add("overview:shares", "The venue pages' shares of spot volume", f"{added:.4%} in all",
+                  "100%: every spot venue with a 24h figure, each its volume over the total",
+                  "venues/*/index.html, the Overview")
+    return r
+
+
 # === 3. recompute ================================================================================
 # Written from the venues' formulas, as the 30 Nov 2026 audit's recompute.py and recompute2.py were:
 # nothing here imports model.py or cantonvenues. Decimal at 40 digits in a context of its own.
@@ -886,6 +1099,172 @@ def path_outs(markets: list[dict], tokens: list[str], amount: Decimal) -> list[D
     return outs
 
 
+# 30 Nov 2026: best execution publishes, for a venue that cannot fill a size, what it does fill
+# (``partial`` in a row). Worked out again here with walks that stop where a book does and, where a later
+# market of a two-swap route runs out first, the exact inverse of the earlier market's walk or formula
+# (the site finds that input by bisection: a different method on purpose).
+
+def fill_sell(bids: list, qty: Decimal, fee: Decimal) -> tuple[Decimal, Decimal]:
+    """``walk_sell`` that stops where the bids do: (base taken, quote received after the taker fee)."""
+    got, took = Decimal(0), Decimal(0)
+    for price, size in bids:
+        price, size = _D(price), _D(size)
+        take = min(CTX.subtract(qty, took), size)
+        got = CTX.add(got, CTX.multiply(take, price))
+        took = CTX.add(took, take)
+        if took >= qty:
+            break
+    return took, CTX.multiply(got, 1 - fee)
+
+
+def fill_buy(asks: list, spend: Decimal, fee: Decimal) -> tuple[Decimal, Decimal]:
+    """``walk_buy`` that stops where the asks do: (quote spent, base received after the taker fee)."""
+    got, spent = Decimal(0), Decimal(0)
+    for price, size in asks:
+        price, size = _D(price), _D(size)
+        take = min(CTX.subtract(spend, spent), CTX.multiply(size, price))
+        got = CTX.add(got, CTX.divide(take, price))
+        spent = CTX.add(spent, take)
+        if spent >= spend:
+            break
+    return spent, CTX.multiply(got, 1 - fee)
+
+
+def take(m: dict, frm: str, amount: Decimal) -> tuple[Decimal, Decimal | None]:
+    """(how much of ``amount`` one market takes from ``frm``, what comes out): a pool takes all of it."""
+    if m["kind"] == "book":
+        b, fee = m["book"], _D(m["book"].get("fee") or 0)
+        return fill_sell(b.get("bids") or [], amount, fee) if frm == m["a"] else fill_buy(b.get("asks") or [], amount, fee)
+    return amount, swap(m, frm, amount)
+
+
+def needs(m: dict, frm: str, out: Decimal) -> Decimal | None:
+    """What one market needs from ``frm`` to give exactly ``out``: its walk or formula inverted. None
+    when it cannot give that much."""
+    if m["kind"] == "book":
+        b, fee = m["book"], _D(m["book"].get("fee") or 0)
+        gross, acc, need = CTX.divide(out, 1 - fee), Decimal(0), Decimal(0)
+        for price, size in (b.get("bids") if frm == m["a"] else b.get("asks")) or []:
+            price, size = _D(price), _D(size)
+            if frm == m["a"]:  # selling the base: the quote comes from the bids
+                if CTX.add(acc, CTX.multiply(price, size)) >= gross:
+                    return CTX.add(need, CTX.divide(CTX.subtract(gross, acc), price))
+                acc, need = CTX.add(acc, CTX.multiply(price, size)), CTX.add(need, size)
+            else:  # buying the base: it comes from the asks
+                if CTX.add(acc, size) >= gross:
+                    return CTX.add(need, CTX.multiply(CTX.subtract(gross, acc), price))
+                acc, need = CTX.add(acc, size), CTX.add(need, CTX.multiply(size, price))
+        return None
+    ra, rb, fee = _D(m["ra"]), _D(m["rb"]), _D(m.get("fee") or 0)
+    rin, rout = (ra, rb) if frm == m["a"] else (rb, ra)
+    leg = {"cantex": 1 - fee, "cp": 1 - fee, "tradecraft": 1 - fee / 2}.get(m.get("formula"))
+    if leg is None:
+        return None
+    o = out if m.get("formula") != "tradecraft" else CTX.divide(out, leg)  # Tradecraft: fee on the output too
+    if o >= rout:
+        return None
+    return CTX.divide(CTX.divide(CTX.multiply(o, rin), CTX.subtract(rout, o)), leg)
+
+
+def path_most(markets: list[dict], tokens: list[str], amount: Decimal) -> list[tuple[Decimal, Decimal] | None] | None:
+    """For every way along ``tokens`` (one market a hop, as ``path_outs``): (the most of ``amount`` it
+    takes, what comes out of that), limited by whichever market runs out first; None for a way that
+    takes nothing. None when a hop has no market in pools.json at all."""
+    hops = [_hop(markets, a, b) for a, b in zip(tokens, tokens[1:])]
+    if not all(hops):
+        return None
+    outs: list[tuple[Decimal, Decimal] | None] = []
+    for combo in itertools.product(*hops):
+        took, out = take(combo[0], tokens[0], amount)
+        if len(combo) == 2 and out:
+            took2, out2 = take(combo[1], tokens[1], out)
+            if took2 < out:  # the second market runs out first: the input that brings exactly what it takes
+                took = needs(combo[0], tokens[0], took2)
+            out = out2
+        outs.append((took, out) if took and out and took > 0 and out > 0 else None)
+    return outs
+
+
+def _unit_fair(p: dict, row: dict, cc: Decimal | None) -> tuple[Decimal | None, Decimal | None]:
+    """(dollars one unit out is worth, what the market price returns per unit in) for a row, as best
+    execution measures cost: a CC pair at its ``market_mid``, a dollar pair at the token's price."""
+    side, mid = row.get("side"), p.get("market_mid")
+    if p.get("kind") == "cc":
+        if not (cc and mid):
+            return None, None
+        mid = _D(mid)
+        return (CTX.divide(cc, mid), mid) if side == "sell" else (cc, CTX.divide(1, mid))
+    price = next((CTX.divide(_D(x["size_usd"]), _D(x["amount_in"])) for x in p.get("rows") or []
+                  if x.get("side") == "sell" and x.get("amount_in")), None)
+    if price is None:
+        return None, None
+    return (price, CTX.divide(1, price)) if side == "buy" else (Decimal(1), price)
+
+
+def _fee_point_usd(e: dict, v: str, cc: Decimal) -> Decimal | None:
+    """A venue's network fee per swap in dollars, its point in the published fee table."""
+    f = (e.get("network_fee") or {}).get(v) or {}
+    if f.get("point") is None:
+        return None
+    return _D(f["point"]) * (cc if f.get("unit") == "cc" else 1)
+
+
+def _recompute_partials(e: dict, p: dict, markets: dict, usdcx: Decimal, cc: Decimal, r: Result) -> None:
+    """Each published partial fill against the ways along its route (``swaps``, ``via``) in pools.json:
+    what it takes (``amount_in``) and returns (``out``) must be one of them. A venue published as
+    filling nothing whose one market takes part of the size, worth more than its network fee, is a
+    finding too: its partial is missing."""
+    key, kind = p.get("key"), p.get("kind")
+    token = p.get("token") or key
+    bad: dict[str, str] = {}
+    for row in p.get("rows") or []:
+        unit, _ = _unit_fair(p, row, cc)
+        for v, pub in (row.get("out") or {}).items():
+            if pub is not None or v in bad:
+                continue
+            ms = markets.get(v) or []
+            ends = _ends(kind, key, token, row, ms, usdcx)
+            # a dollar buy publishes what it takes in dollars; the ways spend the dollar token
+            scale_in = usdcx if kind == "usd" and row.get("side") == "buy" else Decimal(1)
+            part = (row.get("partial") or {}).get(v)
+            label = f"${row['size_usd']:,} {row['side']}"
+            if part is None:
+                fee = _fee_point_usd(e, v, cc)
+                ways = [(w[0] * scale_in, w[1] * scale) for frm, to, start, scale in ends
+                        for w in path_most(ms, [frm, to], start) or [] if w]
+                # a way that takes the whole size is the full-fill recompute's (a fill its fee ate)
+                ways = [w for w in ways if float(w[0]) < row["amount_in"] * (1 - 1e-9)]
+                if unit and fee is not None and ways:
+                    r.count("recomputed")
+                    took, out = max(ways, key=lambda w: w[0])
+                    if CTX.multiply(out, unit) - fee > Decimal("0.01"):
+                        bad[v] = (f"{label}: none published, while its one market takes "
+                                  f"{num(float(took))} of {num(row['amount_in'])}")
+                continue
+            swaps, via = part.get("swaps"), part.get("via")
+            if swaps not in (1, 2) or (swaps == 2 and not via):
+                r.count("skipped")
+                continue
+            ways = []
+            for frm, to, start, scale in ends:
+                ways += [(w[0] * scale_in, w[1] * scale) for w in
+                         path_most(ms, [frm, to] if swaps == 1 else [frm, via, to], start) or [] if w]
+            if not ways:
+                r.count("skipped")
+                continue
+            r.count("recomputed")
+            gap = min(max(abs(part["amount_in"] / float(t) - 1), abs(part["out"] / float(o) - 1)) for t, o in ways)
+            if gap > RECOMPUTE_REL:
+                t, o = min(ways, key=lambda w: abs(part["out"] / float(w[1]) - 1))
+                bad[v] = (f"{label}: takes {num(part['amount_in'])} for {num(part['out'])}, recomputed "
+                          f"{num(float(t))} for {num(float(o))}")
+    for v, what in bad.items():
+        r.add(f"recompute:execution_partial:{key}:{v}", f"{v.capitalize()}'s partial fills on {p.get('symbol', key)}"
+              f"{' against dollars' if kind == 'usd' else ''} in best execution", what,
+              "what its markets take of a size it cannot fill, recomputed from its published reserves and books",
+              "api/v1/execution.json against api/v1/pools.json")
+
+
 def check_recompute(s: dict) -> Result:
     r = Result()
     e, pools, tokens = s.get("execution"), s.get("pools"), s.get("tokens")
@@ -896,6 +1275,7 @@ def check_recompute(s: dict) -> Result:
     usdcx = _D(next((x["price_usd"] for x in tokens.get("tokens") or [] if x.get("key") == "USDCX"), 1) or 1)
     for p in e.get("pairs") or []:
         _recompute_pair(p, markets, usdcx, r)
+        _recompute_partials(e, p, markets, usdcx, _D(pools.get("cc_usd") or 0), r)  # 30 Nov 2026
     ex = s.get("exit")
     if isinstance(ex, dict) and _t(ex) == _t(pools):
         _recompute_exit(ex, e, pools, tokens, r)
@@ -1114,6 +1494,7 @@ def check_consistency(s: dict) -> Result:
         cc = (pools or {}).get("cc_usd") if isinstance(pools, dict) and _t(pools) == _t(e) else None
         for p in e.get("pairs") or []:
             _rows_consistent(p, cc, r)
+            _partials_consistent(p, cc, r)  # 30 Nov 2026
     ex = s.get("exit")
     if isinstance(ex, dict):
         for row in ex.get("tokens") or []:
@@ -1227,6 +1608,71 @@ def _rows_consistent(p: dict, cc: float | None, r: Result) -> None:
               "api/v1/execution.json")
 
 
+def _partials_consistent(p: dict, cc: float | None, r: Result) -> None:
+    """A row's partial fills (``partial``, from 30 Nov 2026) follow from the row: only for a venue whose
+    ``out`` is null, part of the size and no more, ``filled_share`` that part over the size and
+    ``amount_in`` that share of the row's, the figure after fees its output less its fee, its cost its
+    output against the market price of the part taken. Across sizes, a venue that fills part of one
+    fills no larger one whole, and takes the same at every size it cannot fill (all its markets hold)."""
+    key, kind, mid = p.get("key"), p.get("kind"), p.get("market_mid")
+    rows = p.get("rows") or []
+    price = next((x["size_usd"] / x["amount_in"] for x in rows if x.get("side") == "sell" and x.get("amount_in")), None)
+    bad: list[str] = []
+    for row in rows:
+        side, size = row.get("side"), row.get("size_usd") or 0
+        label = f"${size:,} {side}"
+        unit = per_in = None  # dollars one unit out is worth; what the market price returns per unit in
+        if kind == "cc" and cc and mid:
+            unit, per_in = (cc / mid, mid) if side == "sell" else (cc, 1 / mid)
+        elif kind == "usd" and price:
+            unit, per_in = (price, 1 / price) if side == "buy" else (1.0, price)
+        for v, x in (row.get("partial") or {}).items():
+            r.count("partials")
+            if (row.get("out") or {}).get(v) is not None:
+                bad.append(f"{label}: {v} fills the size and has a partial fill too")
+                continue
+            fu, share, a_in, o = (x.get(k) for k in ("filled_usd", "filled_share", "amount_in", "out"))
+            if not all(isinstance(y, int | float) and math.isfinite(y) and y > 0 for y in (fu, share, a_in, o)):
+                bad.append(f"{label}: {v}'s partial fill lacks a positive filled_usd, filled_share, amount_in or out")
+                continue
+            if fu >= size:
+                bad.append(f"{label}: {v}'s partial fill of {money(fu)} is not part of the size")
+            if not _close(share, fu / size, 1e-9, 1e-12):
+                bad.append(f"{label}: {v}'s filled_share {share:.6f} is not {money(fu)} over the size")
+            if row.get("amount_in") and not _close(a_in / row["amount_in"], share, 1e-9, 1e-12):
+                bad.append(f"{label}: {v} takes {num(a_in)}, not its filled_share of {num(row['amount_in'])}")
+            net, fee = x.get("out_net"), x.get("fee_usd")
+            if net is not None and net <= 0:
+                bad.append(f"{label}: {v}'s partial fill keeps nothing after its network fee")
+            if unit and fee is not None and net is not None and not _close(net, o - fee / unit, 1e-6, 1e-12):
+                bad.append(f"{label}: {v}'s partial fill after fees is not its output less its fee")
+            if per_in and x.get("cost_bps") is not None:
+                tol = COST_BPS + (1e4 * 1e-12 / mid if kind == "cc" and mid else 0)
+                if abs((1 - o / (a_in * per_in)) * 1e4 - x["cost_bps"]) > tol:
+                    bad.append(f"{label}: {v}'s partial cost {x['cost_bps']:.2f} bp is not its output against "
+                               "the market price of the part it takes")
+    for side in ("sell", "buy"):
+        seq = sorted((x for x in rows if x.get("side") == side), key=lambda x: x.get("size_usd") or 0)
+        for i, a in enumerate(seq):
+            for v, x in (a.get("partial") or {}).items():
+                for b in seq[i + 1:]:
+                    if (b.get("out") or {}).get(v) is not None:
+                        bad.append(f"{side}: {v} fills part of ${a['size_usd']:,} but all of ${b['size_usd']:,}")
+                        break
+                    y = (b.get("partial") or {}).get(v)
+                    if y and isinstance(y.get("amount_in"), int | float) and isinstance(x.get("amount_in"), int | float) \
+                            and not _close(y["amount_in"], x["amount_in"], 1e-9, 1e-12):
+                        bad.append(f"{side}: {v} takes {num(x['amount_in'])} of ${a['size_usd']:,} but "
+                                   f"{num(y['amount_in'])} of ${b['size_usd']:,}, both past what its markets hold")
+                        break
+    if bad:
+        r.add(f"consistency:execution_partial:{key}", f"Best execution's partial fills on {p.get('symbol', key)}"
+              f"{' against dollars' if kind == 'usd' else ''}",
+              "; ".join(bad[:3]) + (f"; {len(bad) - 3} more" if len(bad) > 3 else ""),
+              "a partial fill only where a venue cannot fill the size, less than the size, its share, fee and "
+              "cost following from it, and the same at every larger size", "api/v1/execution.json")
+
+
 def _exit_consistent(row: dict, r: Result) -> None:
     bad = []
     ladder = sorted(row.get("ladder") or [], key=lambda x: x.get("usd") or 0)
@@ -1330,8 +1776,8 @@ def check_collector(s: dict) -> Result:
 # === running =====================================================================================
 
 CHECKS: tuple[tuple[str, Callable[[dict], Result]], ...] = (
-    ("totals", check_totals), ("coverage", check_coverage), ("recompute", check_recompute),
-    ("consistency", check_consistency), ("collector", check_collector))
+    ("totals", check_totals), ("coverage", check_coverage), ("overview", check_overview),
+    ("recompute", check_recompute), ("consistency", check_consistency), ("collector", check_collector))
 
 
 def run_checks(snap: dict, checks=CHECKS) -> dict[str, Result]:

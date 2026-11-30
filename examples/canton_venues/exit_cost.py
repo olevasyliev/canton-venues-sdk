@@ -7,7 +7,9 @@ price for the token (tokens.json, liquidity-weighted across venues): 0.98 means 
 
 - ``ladder``: the share each size from $1K to $1M keeps, per venue and at the best one; and
   ``across_venues`` when selling on two venues keeps more: the token for CC on one, that CC for USDCx
-  on another (``token_to_cc``, ``cc_to_usdcx``), each after its own network fee; null otherwise.
+  on another (``token_to_cc``, ``cc_to_usdcx``), each after its own network fee; null otherwise. A
+  venue whose markets cannot take the whole sale (null in ``by_venue``) and take part of it is in the
+  step's ``partial`` (from 30 Nov 2026): ``filled_usd``, ``filled_share`` and ``keeps``.
 - ``capacity``: the largest sale each venue takes within 1%, 2% and 5% of value; ``all_venues`` sums
   them (each venue sold on its own to that cost; a seller splitting a sale across venues gets about
   the sum, a little more since each piece is smaller). ``limited_by`` says what stopped each venue:
@@ -120,7 +122,8 @@ def token_exit(raw: dict, hops: dict, k: str, symbol: str, price: Decimal, dolla
         if two is not None and (best is None or two["share"] <= _r(filled[best])):
             two = None
         ladder.append({"usd": usd, "best_venue": best, "best": _r(filled.get(best)),
-                       "by_venue": {v: _r(s) for v, s in per.items()}, "across_venues": two})
+                       "by_venue": {v: _r(s) for v, s in per.items()}, "across_venues": two,
+                       **_partial(raw, hops, k, amount, price, dollar_usd, {v for v in per if per[v] is None})})
     capacity = {f"{int(b * 100)}pct": {"by_venue": {}, "limited_by": {}} for b in BANDS}
     for v in venues:
         seen: dict[float, Decimal | None] = {}
@@ -139,6 +142,24 @@ def token_exit(raw: dict, hops: dict, k: str, symbol: str, price: Decimal, dolla
         c["all_venues"] = round(sum(c["by_venue"].values()), 2)
     return {"key": k, "symbol": symbol, "price_usd": float(price), "venues": venues, "ladder": ladder,
             "capacity_usd": capacity}
+
+
+def _partial(raw: dict, hops: dict, k: str, amount: Decimal, price: Decimal, dollar_usd: Decimal,
+             thin: set[str]) -> dict:
+    """``partial`` for a ladder step: each venue in ``thin`` (its ``by_venue`` null: its markets cannot
+    take the whole sale) that takes part of it, with ``filled_usd`` at our price, ``filled_share`` of the
+    sale and ``keeps``, the share of that part's value it keeps after its network fee (``by_venue``'s
+    measure, on the part). Nothing when no such venue takes anything worth its network fee (30 Nov 2026,
+    as best execution's rows)."""
+    if not thin:
+        return {}
+    out = {}
+    for v, (took, got, _, fee) in m.venue_partials(raw, k, DOLLAR, amount, dollar_usd, hops, thin).items():
+        net = got - fee if fee is not None else got
+        if net > 0:
+            out[v] = {"filled_usd": round(float(took * price), 2), "filled_share": _r(took / amount),
+                      "keeps": _r(net * dollar_usd / (took * price))}
+    return {"partial": out} if out else {}
 
 
 def _r(x: Decimal | None) -> float | None:

@@ -851,8 +851,10 @@ def test_a_history_panel_draws_only_once_it_is_a_line(tmp_path):
 
 
 def _bars(page: str, title: str) -> list[tuple[str, str]]:
-    """(label, value) of each bar in the "Right now" panel titled ``title``."""
-    panel = page.split(f"<h3>{title}</h3>", 1)[1].split('</div></div>', 1)[0]
+    """(label, value) of each bar in the "Right now" panel titled ``title`` (the Overview above it has
+    panels of its own, one of them titled the same)."""
+    now = page.split("<h2>Right now</h2>", 1)[1]
+    panel = now.split(f"<h3>{title}</h3>", 1)[1].split('</div></div>', 1)[0]
     return [(html.unescape(a), html.unescape(b)) for a, b in
             re.findall(r'<span class="hl">([^<]*)</span>.*?<span class="hn num">([^<]*)</span>', panel)]
 
@@ -891,7 +893,8 @@ def test_right_now_charts_need_no_history(tmp_path):
     rk = page("rocky")
     assert _bars(rk, "Spot volume by market, 24h") == [("CBTC/USDCx", "$2M"), ("CETH/USDC.B", "$800K")]
     assert _bars(rk, "Perps volume by market, 24h") == [("BTC/USDCx", "$4M"), ("ETH/USDCx", "$600K")]
-    assert "Open interest by market" not in rk  # Rocky publishes none
+    # Rocky publishes none: no bars for it (its Overview says so in words, venue_overview)
+    assert "Open interest by market" not in rk.split("<h2>Right now</h2>", 1)[1].split("</section>", 1)[0]
 
     ek = page("ekiden")
     assert _bars(ek, "Volume by market, 24h") == [("BTC/USDCx", "$200K"), ("ETH/USDCx", "$60K"),
@@ -1157,3 +1160,395 @@ def test_agent_guide_and_api_index_list_the_same_endpoints():
     assert [(e["name"], e["url"]) for e in index["endpoints"]] == guide
     assert all(u == f"{index['base']}{n}.json" for n, u in guide)
     assert "—" not in (site / "llms.txt").read_text()
+
+
+# === the Overview (venue_overview.py, the founder's mockup of 30 Nov 2026) ===================
+
+import json  # noqa: E402
+
+import venue_history as vhist  # noqa: E402
+import venue_overview as vo  # noqa: E402
+
+DAY = 86400
+END = T - T % DAY - DAY  # 6 Oct 2026: the last closed UTC day at T
+CC = 0.12
+
+
+def _book(venue, symbol, bids, asks, fee=0.00025, quote_usd=1.0):
+    return {"venue": venue, "symbol": symbol, "quote": "USDCX", "quote_usd": quote_usd, "fee": fee,
+            "bids": [[str(p), str(q)] for p, q in bids], "asks": [[str(p), str(q)] for p, q in asks]}
+
+
+def _ccpool(venue, token, tvl, token_usd, gap=0.0, formula="tradecraft", fee="0.003"):
+    """pools.json's reserves for a CC pool worth ``tvl`` whose price for ``token`` is ours times 1 + gap."""
+    ccr = tvl / 2 / CC
+    tr = CC * ccr / (token_usd * (1 + gap))
+    return {"venue": venue, "token": token, "cc_reserve": str(ccr), "token_reserve": str(tr), "formula": formula,
+            "fee_param": fee, "fee": fee, "lp_share": "0.66"}
+
+
+def ov_data() -> dict:
+    """data() plus what the Overview reads: Temple's seven books (one thin, one with no 24h volume), Rocky's
+    book and a cross book it does not read, Tradecraft's ten pools (one not trading, one of two tokens, one
+    under $1K), Ekiden's and Canborsa's perps, the venues' own day records and our hourly readings."""
+    d = data()
+    rows = {v["id"]: v for v in d["venues"]["venues"]}
+    rows["temple"]["markets_24h_usd"] = {"CBTC/USDCx": 30_000_000.0, "CC/USDCx": 3_500_000.0, "eXAU/USDCx": 400_000.0,
+                                         "eXAG/USDCx": 50_000.0, "cSOL/USDCx": 40_000.0, "BETH/USDCx": 10_000.0}
+    rows["rocky"]["markets_24h_usd"] = {"CBTC-USDCX": 2_000_000.0, "EXAU-CBTC": 65_000.0}
+    d["venues"]["venues"].append({"id": "canborsa", "name": "Canborsa", "kind": "Perpetuals", "note": "Canborsa note.",
+                                  "status": "priced", "volume_24h_usd": None, "volume_30d_usd": 25_600_000.0})
+    temple = {
+        "CBTC": {"CBTC/USDCx": _book("temple", "CBTC/USDCx", [(58000, 2), (57500, 1)], [(58010, 1.5), (58800, 3)])},
+        "CC": {"CC/USDCx": _book("temple", "CC/USDCx", [(0.12, 100_000)], [(0.1201, 90_000)])},
+        "EXAU": {"eXAU/USDCx": _book("temple", "eXAU/USDCx", [(3600, 10)], [(3601, 10)])},
+        "EXAG": {"eXAG/USDCx": _book("temple", "eXAG/USDCx", [(43, 1000)], [(43.05, 900)])},
+        "CSOL": {"cSOL/USDCx": _book("temple", "cSOL/USDCx", [(70, 300)], [(70.1, 300)])},
+        "BETH": {"BETH/USDCx": _book("temple", "BETH/USDCx", [(1600, 20)], [(1601, 20)])},
+        "SBC": {"SBC/USDCx": _book("temple", "SBC/USDCx", [(0.999, 300)], [(1.001, 100)])}}
+    temple["CBTC"]["CBTC-USDCX"] = _book("rocky", "CBTC-USDCX", [(57990, 3)], [(58030, 3)])
+    tokens = {"MOD": 1.0, "T1": 2.0, "T2": 0.5, "T3": 3.0, "T4": 1.5, "T5": 0.8, "T6": 1.1}
+    tc = {"USDCX": _ccpool("tradecraft", "USDCx", 1_200_000, 1.0), "MOD": _ccpool("tradecraft", "MOD", 200_000, 1.0),
+          "T1": _ccpool("tradecraft", "T1", 100_000, 2.0, gap=0.02), "T2": _ccpool("tradecraft", "T2", 90_000, 0.5, gap=-0.005),
+          "T3": _ccpool("tradecraft", "T3", 80_000, 3.0), "T4": _ccpool("tradecraft", "T4", 70_000, 1.5),
+          "T5": _ccpool("tradecraft", "T5", 60_000, 0.8), "T6": _ccpool("tradecraft", "T6", 50_000, 1.1),
+          "DUST": _ccpool("tradecraft", "DUST", 500, 1.0)}
+    pools = {k: {"tradecraft": p} for k, p in tc.items()}
+    pools["USDCX"]["cantex"] = _ccpool("cantex", "USDCx", 400_000, 1.0, formula="cantex", fee="0.0005")
+    d["pools"] = {"t": T, "cc_usd": CC, "pools": pools, "books": temple,
+                  "other_pools": [{"venue": "tradecraft", "a": "MOD", "b": "T1", "ra": "20000", "rb": "10000",
+                                   "formula": "tradecraft", "fee": "0.003", "usd": 40_000.0}],
+                  "not_trading": [{"venue": "tradecraft", "pair": "CC/MOD", "since": T - 7200}]}
+    lp = [p for p in d["lp"]["pools"] if p["venue"] != "tradecraft"]
+    for k, tvl in (("USDCx", 1_200_000), ("MOD", 200_000), ("T1", 100_000), ("T2", 90_000), ("T3", 80_000),
+                   ("T4", 70_000), ("T5", 60_000), ("T6", 50_000), ("DUST", 500)):
+        row = {"venue": "tradecraft", "pair": f"CC/{k}", "tvl_usd": float(tvl), "volume_24h_usd": 1000.0,
+               "fee": 0.003, "fee_apr": 0.01}
+        if k == "MOD":
+            row["not_trading_since"] = T - 7200
+        lp.append(row)
+    d["lp"]["pools"] = lp
+    d["lp"]["other_pools"] = [{"venue": "tradecraft", "pair": "MOD/T1", "reason": "pairs two tokens, not CC",
+                               "tvl_usd": 40_000.0}]
+    d["tokens"]["tokens"] += [{"symbol": k, "key": k, "price_usd": v, "venues": {"tradecraft": {"liquidity_usd": 1.0}}}
+                              for k, v in tokens.items()]
+    for t in d["tokens"]["tokens"]:
+        t.setdefault("price_usd", {"USDCX": 1.0, "CBTC": 58_000.0}.get(t["key"]))
+    d["tokens"]["tokens"][0]["image"] = "https://example.org/usdcx.png"
+    d["summary"]["cc_image"] = "https://example.org/cc.png"
+    canborsa = [{"venue": "canborsa", "symbol": f"{b.lower()}/usdcx", "base": b, "quote": "USDCx", "last": 1.0,
+                 "mark": None, "index": None, "basis": 0.002, "funding_rate": 1e-5, "open_interest_usd": None,
+                 "turnover_24h_usd": None, "bid": 0.99, "ask": 1.01, "spread_bps": 6.0, "depth_1pct_usd": None,
+                 "funding_interval_s": 3600, "funding_rate_1h": 1e-5} for b in ("BTC", "ETH", "CC")]
+    for m_ in d["perps"]["markets"]:
+        if m_["venue"] == "ekiden":
+            m_.update(funding_rate=2.08e-06, funding_interval_s=600, funding_rate_1h=1.25e-05, bid=0.99, ask=1.01,
+                      depth_1pct_usd=100_000.0)
+    d["perps"]["markets"] += canborsa
+    days = [END - (7 - n) * DAY for n in range(8)]  # 29 Sep to 6 Oct
+    d["days"] = {
+        "temple": {str(x): {"usd": 31e6 + n, "t": x + DAY + 7 * 3600,
+                            "markets": {"CBTC/USDCx": 28e6, "CC/USDCx": 3e6 + n}} for n, x in enumerate(days)},
+        "cantex": {str(x): {"usd": 4e6, "cc": 4e6 / CC, "t": x + DAY + 7 * 3600} for x in days}}
+    hours = [x + DAY + 600 for x in days]  # our first hourly reading after each midnight
+    d["history"] = {
+        "daily": {"tradecraft": {"source": "tradecraft", "t": T, "points": [[x, 200_000.0] for x in days[-5:]]}},
+        "hourly": {"t": hours, "venues": {"ekiden": {"perp_volume": [280_000.0] * 8},
+                                          "rocky": {"perp_volume": [4.6e6] * 8, "spot_volume": [2.8e6] * 8}}},
+        "market_days": {
+            "tradecraft": {"source": "tradecraft", "t": T,
+                           "days": {str(x): {"CC/USDCx": 150_000.0, "CC/T1": 50_000.0} for x in days[-3:]}},
+            "cantex": {"source": "venue_24h", "t": T,  # its per-pool counters: another record than its own day
+                       "days": {str(x): {"CC/USDCx": 3e6, "CC/EDELx": 0.6e6} for x in days}}}}
+    return d
+
+
+def _ov_build(tmp_path, d=None, failed=None) -> dict[str, str]:
+    d = d or ov_data()
+    vp.build(tmp_path, d, T, failed=failed)
+    return {p.parent.name: p.read_text() for p in (tmp_path / "venues").glob("*/index.html")}
+
+
+def _ovdata(page: str) -> dict:
+    return json.loads(re.search(r'<script type="application/json" id="ovdata">(.*?)</script>', page, re.S)
+                      .group(1).replace("<\\/", "</"))
+
+
+def _section(page: str) -> str:
+    return page.split('<section class="block ov" id="overview">', 1)[1].split("</section>", 1)[0]
+
+
+def _h2(page: str) -> list[str]:
+    return re.findall(r"<h2>(.*?)</h2>", page.split("<main", 1)[1])
+
+
+def test_every_venue_page_has_the_overview_in_place_of_the_stats_row_and_keeps_every_section(tmp_path):
+    """The founder's condition (30 Nov 2026): Share, Right now, History, best price, Tokens, Pools and How
+    we track all stay below the Overview; only the stats row goes."""
+    pytest.importorskip("PIL")
+    d = ov_data()
+    pages = _ov_build(tmp_path, d)
+    facts = vp.facts(d)
+    assert set(pages) == {"temple", "cantex", "tradecraft", "rocky", "ekiden", "oneswap", "pool-party", "canborsa"}
+    for slug, page in pages.items():
+        f = facts[slug]
+        head = vp.headline(f)
+        old = vp.venue_page(f, head, T, T)  # the page as it was: the stats row, no Overview (cards drawn at T)
+        assert 'id="overview"' in page and '<div class="stats">' not in page, slug
+        assert 'id="overview"' not in old and '<div class="stats">' in old
+        assert _h2(page) == ["Overview"] + _h2(old), slug  # every section, in its order
+        # every section's own content is the same as before the Overview
+        assert page.split(f"<h2>Share {f['name']}</h2>", 1)[1].split("<footer", 1)[0] == \
+            old.split(f"<h2>Share {f['name']}</h2>", 1)[1].split("<footer", 1)[0], slug
+        # the page's title, card and structured data are untouched
+        assert page.split("<style>", 1)[0] == old.split("<style>", 1)[0]
+        assert _ovdata(page)["t"] == T and _ovdata(page)["slug"] == slug
+
+
+def test_a_book_venues_overview(tmp_path):
+    pytest.importorskip("PIL")
+    d = ov_data()
+    page = _ov_build(tmp_path, d)["temple"]
+    ov = _section(page)
+    data_ = _ovdata(page)
+    sp = data_["spot"]
+    # the headline row: five figures, measured the same way on every venue
+    labels = re.findall(r'<div class="k">(.*?)</div>', ov)[:5]
+    assert labels == ["Spot volume, 24h", "Spot volume, 7 days", "Depth within 1% of mid", "Markets $1K+ deep",
+                      "Share of spot volume, 24h"]
+    assert sp["volume_24h"] == 34_000_000 and "$34M" in ov
+    # seven closed UTC days, the volume ledger's own figure for the same days
+    assert sp["days_7d"] == [END - (6 - n) * DAY for n in range(7)]
+    assert sp["volume_7d"] == pytest.approx(sum(31e6 + n for n in range(1, 8)))
+    rows = vo.volume_ledger.venue_days(d["history"], d["days"], "temple", sp["days_7d"])
+    assert sp["volume_7d"] == pytest.approx(sum(r["usd"] for r in rows))
+    # depth: dollars resting within 1% of each book's own mid, both sides
+    cbtc = vo.book_stats(d["pools"]["books"]["CBTC"]["CBTC/USDCx"])
+    assert cbtc["mid"] == 58005 and cbtc["depth1"] == pytest.approx(58000 * 2 + 57500 + 58010 * 1.5)
+    books = [vo.book_stats(b) for mk in d["pools"]["books"].values() for b in mk.values() if b["venue"] == "temple"]
+    assert sp["depth_1pct"] == pytest.approx(sum(b["depth1"] for b in books))
+    assert (sp["markets_1k"], sp["markets"]) == (6, 7)  # SBC holds under $1K within 1%
+    assert sp["share"] == pytest.approx(34_000_000 / 41_002_600) and "#1 of 5 with a 24h figure" in ov
+    # liquidity by token: the depth split by what rests, adding up to it; USDCx in the neutral ink
+    split = data_["split"]
+    assert sum(split["parts"].values()) == pytest.approx(split["total"]) == pytest.approx(sp["depth_1pct"])
+    assert split["parts"]["USDCx"] == pytest.approx(sum(b["depth1_bids"] for b in books))
+    assert '<i class="tu"' in ov and "Not Temple&#x27;s TVL" in ov
+    # the chart stacks by market: eight days split by market in Temple's own record
+    assert "Daily volume by market" in ov and '<div class="vleg">' in ov and "Split by market from" in ov
+    # six cards, the seventh book in the table; a book with no 24h figure says so
+    assert ov.count('<article class="mcard') == 6 and "1 more market" in ov
+    assert "none in Temple&#x27;s 24h report" in ov  # SBC/USDCx: in no 24h report
+    card = ov.split('<article class="mcard', 2)[1]
+    for part in ("USDCx mid", "Bid ", "ask ", '<svg class="sil"', "Spread", "Within 1% of mid", "Within 0.5% of mid",
+                 "Cost of a $1K trade", "24h volume"):
+        assert part in card, part
+    assert "taker fee (2.5 bp) in" in ov and "No network fee per trade on Temple (documented)" in ov
+    assert "Books are read with our Temple account key" in ov
+
+
+def test_a_cross_book_not_read_is_listed_as_not_read_and_its_depth_called_low(tmp_path):
+    pytest.importorskip("PIL")
+    ov = _section(_ov_build(tmp_path)["rocky"])
+    row = ov.split("<b>EXAU/CBTC</b>", 1)[1].split("</tr>", 1)[0]  # no eXAU in this fixture's tokens.json
+    assert row.count("book not read") == 4 and "$65K" in row
+    assert "not read: the depth, the markets count and the liquidity here leave it out, so they read low" in ov
+
+
+def test_a_pool_venues_overview_in_colour(tmp_path):
+    """The founder's change of 30 Nov 2026, after the dark mockup: pool cards in colour that means
+    something: each token's mark (and logo where the site has one) in the colour it has in the split
+    bar, the pool's two sides in those colours, its price against ours by size and sign, the cost on a
+    quiet scale, not trading marked."""
+    pytest.importorskip("PIL")
+    d = ov_data()
+    page = _ov_build(tmp_path, d)["tradecraft"]
+    ov = _section(page)
+    sp = _ovdata(page)["spot"]
+    assert re.findall(r'<div class="k">(.*?)</div>', ov)[3] == "Pools $1K+ liquidity"
+    assert (sp["markets_1k"], sp["markets"]) == (9, 10)  # ten pools, the DUST one under $1K
+    assert sp["depth_1pct"] == pytest.approx(sum(p["tvl_usd"] for p in d["lp"]["pools"] + d["lp"]["other_pools"]
+                                                 if p["venue"] == "tradecraft") * vo.AMM)
+    # six cards: the largest that trade, the one not trading after them, in the table
+    cards = re.findall(r'<article class="mcard[^"]*">\s*<header>(.*?)</header>', ov, re.S)
+    names = [re.search(r"<b>(.*?)</b>", c).group(1) for c in cards]
+    assert names == ["CC/USDCx", "CC/T1", "CC/T2", "CC/T3", "CC/T4", "CC/T5"]
+    table = ov.split('<div class="panel mrest">', 1)[1]
+    assert [re.sub("<.*?>", "", x) for x in re.findall(r'<td class="l"><i[^>]*></i><b>(.*?)</b>', table)] == \
+        ["CC/T6", "MOD/T1", "CC/MOD"]
+    assert "not trading" in table and "1 pool under $1K ($500 in all) are counted" in ov
+    # one colour per token across the bar, the marks and the reserves bars
+    chips = dict(re.findall(r'<span class="tk"><i class="(s\d|tu|to)"></i><b>([^<]+)</b>', ov))
+    slot = {v: k for k, v in chips.items()}
+    assert slot["CC"] == "s1"  # CC first: one side of every CC pool
+    t1 = next(c for c in ov.split("<article")[1:] if "<b>CC/T1</b>" in c)
+    assert f'<i class="sw {slot["T1"]}"></i>' in t1 and f'<i class="{slot["CC"]}" style="width:' in t1
+    assert f'<i class="{slot["T1"]}" style="width:' in t1  # the reserves bar's two sides
+    # the gap: +2% bold in the up colour, -0.5% in the down colour, in line in grey
+    assert '<span class="gup gb">+200.0 bp</span>' in t1
+    t2 = next(c for c in ov.split("<article")[1:] if "<b>CC/T2</b>" in c)
+    assert '<span class="gdn">−50.0 bp</span>' in t2
+    usd = next(c for c in ov.split("<article")[1:] if "<b>CC/USDCx</b>" in c)
+    assert '<span class="gq">+0.0 bp</span>' in usd and 'class="tlogo" src="https://example.org/usdcx.png"' in usd
+    # the cost of $1K on a quiet scale: green when cheap, grey when dear, never red
+    assert re.search(r'<span class="(clo|chi|)">\d+\.\d bp</span> <span class="muted">each way</span>', usd)
+    assert 'class="chi"' in ov or 'class="clo"' in ov
+    # the two-token pool: its price in its own tokens, its card's figures from its reserves
+    row = table.split("MOD/T1", 1)[1].split("</tr>", 1)[0]
+    assert "20.0K MOD, 10.0K T1" in row
+    # not trading: flagged, its bar grey, out of every price
+    mod = vo.pool_entry("cc", next(p for p in d["lp"]["pools"] if p["pair"] == "CC/MOD"),
+                        ("cc", d["pools"]["pools"]["MOD"]["tradecraft"]), {"MOD": 1.0}, CC)
+    html_ = vo.pool_card(mod, {"img": {}, "sym": {}}, {"MOD": 2}, "n/a")
+    assert "not trading since" in html_ and 'class="tn"' in html_ and "left out of every price" in html_
+    assert "Not a TVL Tradecraft reports" in ov and "No network fee per swap on Tradecraft (measured)" in ov
+
+
+def test_six_cards_at_most_the_rest_in_one_table(tmp_path):
+    pytest.importorskip("PIL")
+    counts = {}
+    for slug, page in _ov_build(tmp_path).items():
+        grids = _section(page).split('<div class="mgrid">')[1:]
+        # a grid's cards run until the next heading or panel
+        counts[slug] = [re.split(r'<h3 class="mh|<div class="panel', g, maxsplit=1)[0].count("<article") for g in grids]
+        assert all(n <= vo.CARDS for n in counts[slug]), slug
+    assert counts["temple"] == [6] and counts["tradecraft"] == [6]  # seven books, ten pools: the rest in a table
+    assert counts["rocky"] == [1, 2] and counts["ekiden"] == [3]
+
+
+def test_a_perps_venues_overview_and_its_empty_states(tmp_path):
+    pytest.importorskip("PIL")
+    pages = _ov_build(tmp_path)
+    ek = _section(pages["ekiden"])
+    assert re.findall(r'<div class="k">(.*?)</div>', ek)[:5] == [
+        "Perps volume, 24h", "Open interest", "Depth within 1% of mid", "Markets trading $1K+",
+        "Share of perps volume, 24h"]
+    # open interest by market, funding with its own period and the hour, the daily chart from our readings
+    assert "Open interest by market" in ek and "BTC/USDCx" in ek
+    assert "per 10 min" in ek and "an hour)" in ek and "every 10 minutes" in ek
+    assert "Daily perps volume" in ek and "just after each midnight UTC" in ek and '<svg class="vchart' in ek
+    assert _ovdata(pages["ekiden"])["perps"]["open_interest"] == 52_000
+    # Canborsa publishes no 24h volume and no open interest: unknown in words, never $0
+    cb = _section(pages["canborsa"])
+    assert "not published" in cb and "$25.6M over 30 days, its own figure" in cb
+    assert "Canborsa publishes no open interest we can read" in cb
+    assert "Canborsa publishes no 24-hour volume, so there is no daily record to draw" in cb
+    assert "Perp markets we read" in cb and "$0" not in cb
+    assert "an hour" in cb and "per 10 min" not in cb
+    perps = _ovdata(pages["canborsa"])["perps"]
+    assert perps["volume_24h"] is None and perps["open_interest"] is None and perps["share"] is None
+    # Rocky: its spot Overview and its perps under it, both measured the same way as everywhere
+    rk = _section(pages["rocky"])
+    assert "Spot volume, 24h" in rk and "Perpetuals" in rk and "Perps volume, 24h" in rk
+    assert "Rocky publishes no open interest we can read" in rk
+
+
+def test_unknown_is_shown_as_unknown_never_zero(tmp_path):
+    pytest.importorskip("PIL")
+    page = _ov_build(tmp_path)["oneswap"]
+    ov = _section(page)
+    tiles = re.findall(r'<div class="stat"><div class="k">(.*?)</div><div class="v num( unk)?">(.*?)</div>'
+                       r'<div class="n">(.*?)</div>', ov)
+    got = {k: (v, n) for k, _, v, n in tiles}
+    assert got["Spot volume, 24h"] == ("none", "OneSwap publishes no volume")
+    assert got["Spot volume, 7 days"][0] == "none" and got["Share of spot volume, 24h"][0] == "none"
+    assert "OneSwap publishes no volume, so there is no daily volume to draw" in ov
+    assert "OneSwap publishes no volume</dd>" in ov or "OneSwap publishes no volume" in ov
+    sp = _ovdata(page)["spot"]
+    assert sp["volume_24h"] is None and sp["volume_7d"] is None and sp["share"] is None
+    # nothing published as 0 that is not known
+    assert not re.search(r'<div class="v num[^"]*">\$0(\.00)?</div>', ov)
+
+
+def test_the_daily_chart_stacks_by_market_once_enough_days_are_kept(tmp_path):
+    pytest.importorskip("PIL")
+    pages = _ov_build(tmp_path)
+    # Tradecraft: three days split by pool so far: venue totals, and the line says when it stacks
+    tc = _section(pages["tradecraft"])
+    assert "<h3>Daily volume</h3>" in tc and "(3 days so far)" in tc and "once 7 days are held" in tc
+    # Cantex: its per-pool counters are another record than its own day figure: drawn as shares
+    cx = _section(pages["cantex"])
+    assert "Daily volume by market" in cx and "Days split by share" in cx
+    chart = json.loads(re.search(r"const OV = (\{.*?\});\n", pages["cantex"], re.S).group(1))
+    day = chart["vs"]["ranges"]["vs7D"][-1]
+    assert day["usd"] == 4e6 and sum(day["parts"].values()) == pytest.approx(4e6)
+    assert day["shares"]["CC/USDCx"] == pytest.approx(3 / 3.6)
+    # Temple: eight days from its own per-market record add up to the day's figure, in dollars
+    tchart = json.loads(re.search(r"const OV = (\{.*?\});\n", pages["temple"], re.S).group(1))
+    last = tchart["vs"]["ranges"]["vs7D"][-1]
+    assert last["shares"] is None and sum(last["parts"].values()) == pytest.approx(last["usd"])
+
+
+def test_an_overview_that_fails_leaves_its_page_with_the_stats_row_and_is_named(tmp_path, monkeypatch):
+    pytest.importorskip("PIL")
+    real = vo.section
+
+    def fail_on_temple(slug, f, ctx):
+        if slug == "temple":
+            raise ValueError("a bad book")
+        return real(slug, f, ctx)
+    monkeypatch.setattr(vo, "section", fail_on_temple)
+    failed: list[str] = []
+    pages = _ov_build(tmp_path, failed=failed)
+    assert failed == ["overview:temple"]
+    assert '<div class="stats">' in pages["temple"] and 'id="overview"' not in pages["temple"]
+    assert 'id="overview"' in pages["cantex"]
+    # what every venue's needs failing: every page keeps the stats row, the build goes on
+    monkeypatch.setattr(vo, "context", lambda *a: 1 / 0)
+    failed = []
+    pages = _ov_build(tmp_path / "b", failed=failed)
+    assert failed == ["overview"] and all('<div class="stats">' in p for p in pages.values())
+
+
+def test_market_days_are_kept_per_venue(tmp_path):
+    day = 1791331200  # 7 Oct 2026
+    full = [(day + 3600 * k, 2.0) for k in range(24)]
+    days = vhist.hourly_to_days([full, full[:12]])
+    assert days == [[day, 72.0]]
+    assert vhist.pool_days([full, full[:12]], ["CC/USDCx", "CC/T1"], days) == {day: {"CC/USDCx": 48.0, "CC/T1": 24.0}}
+    st: dict = {}
+    vhist.set_market_days(st, "tradecraft", "tradecraft", {day: {"CC/USDCx": 48.0, "CC/T1": 0.0}}, day + DAY)
+    vhist.set_market_days(st, "tradecraft", "tradecraft", {day: {"CC/T1": 24.0}}, day + DAY)
+    assert st["market_days"]["tradecraft"]["days"] == {str(day): {"CC/USDCx": 48.0, "CC/T1": 24.0}}
+    # the first reading after midnight, once, for the day that closed; none later in the day
+    assert vhist.record_market_readings(st, day + DAY + 600, {"kora": {"CBTC-USDCx": 5.0, "CC-USDCx": 0}}) == ["kora"]
+    assert vhist.record_market_readings(st, day + DAY + 1200, {"kora": {"CBTC-USDCx": 9.0}}) == []
+    assert vhist.record_market_readings(st, day + DAY + 7200, {"cantex": {"CC/USDCx": 1.0}}) == []
+    assert st["market_days"]["kora"] == {"days": {str(day): {"CBTC-USDCx": 5.0}}, "source": "venue_24h",
+                                         "t": day + DAY + 600}
+    # the ledger gives them as a day's split where they are the record its figure came from
+    hist = {**st, "hourly": {"t": [day + DAY + 600], "venues": {"kora": {"spot_volume": [5.0]}}},
+            "daily": {"tradecraft": {"source": "tradecraft", "t": day + 2 * DAY, "points": [[day, 72.0]]}}}
+    (k,) = vo.volume_ledger.venue_days(hist, {}, "kora", [day])
+    (t,) = vo.volume_ledger.venue_days(hist, {}, "tradecraft", [day])
+    assert k["markets_usd"] == {"CBTC-USDCx": 5.0} and t["markets_usd"] == {"CC/T1": 24.0, "CC/USDCx": 48.0}
+    hist["market_days"]["cantex"] = {"source": "venue_24h", "days": {str(day): {"CC/USDCx": 1.0}}}
+    (c,) = vo.volume_ledger.venue_days(hist, {"cantex": {str(day): {"usd": 2.0, "t": day}}}, "cantex", [day])
+    assert "markets_usd" not in c  # another record than its own day figure
+
+
+def test_the_collector_names_pools_and_reads_markets_as_the_api_writes_them():
+    import collect
+    from types import SimpleNamespace as NS
+    assert collect._tc_pool_name(NS(token_a="USDCx", token_b="CC")) == "CC/USDCx"
+    assert collect._tc_pool_name(NS(token_a="MOD", token_b="cSOL")) == "MOD/cSOL"
+    venues = {"venues": [{"id": "kora", "status": "priced", "markets_24h_usd": {"CBTC-USDCx": 1.0}},
+                         {"id": "temple", "status": "priced", "markets_24h_usd": {"CBTC/USDCx": 2.0}}]}
+    lp = {"pools": [{"venue": "cantex", "pair": "CC/USDCx", "volume_24h_usd": 3.0},
+                    {"venue": "cantex", "pair": "CC/X", "volume_24h_usd": None},
+                    {"venue": "tradecraft", "pair": "CC/USDCx", "volume_24h_usd": 4.0}]}
+    assert collect._market_readings(venues, lp) == {"kora": {"CBTC-USDCx": 1.0}, "cantex": {"CC/USDCx": 3.0}}
+
+
+def test_the_overview_says_nothing_banned_and_names_no_other_venue(tmp_path):
+    pytest.importorskip("PIL")
+    names = {v["slug"]: v["name"] for v in vp.VENUES}
+    for slug, page in _ov_build(tmp_path).items():
+        p = _Text()
+        p.feed(_section(page) + "</section>")
+        text = " ".join(p.parts)
+        assert not any(b in text for b in BANNED), slug
+        others = [n for s, n in names.items() if s != slug]
+        assert not any(re.search(rf"\b{re.escape(n)}\b", text) for n in others), (slug, text[:300])
+        assert "TVL" not in text.replace("Not a TVL", "").replace("TVL, which is not public", "").replace(
+            "Not TVL", ""), slug

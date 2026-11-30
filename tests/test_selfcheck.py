@@ -656,3 +656,72 @@ def test_owner_messages_have_no_em_dash(name):
     text = {"new_text": lambda: sc.new_text([f]), "cleared_text": lambda: sc.cleared_text([f], T),
             "daily_text": lambda: sc.daily_text({"findings": {}, "runs": [{"t": T, "counts": {}}]}, T)}[name]()
     assert "—" not in text and "–" not in text
+
+
+# === 2b. the venue pages' Overview ===================================================================
+
+def _overview_site(tmp_path):
+    """A web root whose venue pages venue_pages builds from this tick's files, the API files beside them."""
+    import venue_pages as vp
+    s = snapshot()
+    data = {k: copy.deepcopy(s[k]) for k in ("venues", "tokens", "execution", "lp", "perps", "summary", "pools")}
+    for row in data["venues"]["venues"]:
+        row["note"] = f"{row['name']} note."  # the page's method line; the trimmed tick has none
+    data["history"] = copy.deepcopy(s["venue_history"])
+    # the venues' own day records the ledger was built from (weekly/days.json)
+    data["days"] = {x["slug"]: {str(d["t"]): {"usd": d["usd"], "t": d["t"] + DAY + 7 * 3600} for d in x["days"]
+                                if d.get("source") == "venue_day"}
+                    for x in s["volume"]["venues"] if x["slug"] in vl.OWN_DAY}
+    out = tmp_path / "www"
+    vp.build(out, data, T)
+    api = out / "api" / "v1"
+    api.mkdir(parents=True)
+    for name, doc in s.items():
+        (api / f"{name}.json").write_text(json.dumps(doc))
+    return api, out
+
+
+def _load(api, out):
+    return sc.load(api, out, sleep=lambda _: None)
+
+
+def test_every_venue_pages_overview_shows_what_the_api_publishes(tmp_path):
+    pytest.importorskip("PIL")
+    api, out = _overview_site(tmp_path)
+    r = sc.check_overview(_load(api, out))
+    assert not r.findings, [(f.key, f.published, f.expected) for f in r.findings]
+    assert r.counts["in_overview"] == 7 and r.counts["compared"] >= 40
+    # each figure the API publishes too: a page that shows another is a finding
+    page = out / "venues" / "kora" / "index.html"
+    text = page.read_text()
+    blob = sc.OVDATA.search(text).group(1)
+    d = json.loads(blob)
+    d["spot"]["volume_24h"] += 1000
+    d["spot"]["depth_1pct"] *= 1.01
+    d["spot"]["volume_7d"] += 1000
+    d["split"]["parts"]["USDCx"] += 5
+    page.write_text(text.replace(blob, json.dumps(d)))
+    got = keys(sc.check_overview(_load(api, out)))
+    assert {"overview:volume_24h:kora", "overview:depth:kora", "overview:volume_7d:kora",
+            "overview:split_sum:kora"} <= got
+    # the shares of every page add up to 100%
+    d["spot"]["share"] += 0.01
+    page.write_text(text.replace(blob, json.dumps(d)))
+    assert {"overview:share:kora", "overview:shares"} <= keys(sc.check_overview(_load(api, out)))
+
+
+def test_a_venue_page_written_this_tick_without_its_overview_is_a_finding(tmp_path):
+    pytest.importorskip("PIL")
+    api, out = _overview_site(tmp_path)
+    (out / "venues" / "cantex" / "index.html").write_text("<html>the old stats row</html>")
+    s = _load(api, out)
+    (f,) = [f for f in sc.check_overview(s).findings if f.key.startswith("overview:missing")]
+    assert f.key == "overview:missing:cantex" and f.hold_s == sc.COLLECTOR_HOLD_S
+    # the collector named it failed: told once, by the collector check
+    s["summary"]["sections_failed"] = ["overview:cantex"]
+    assert not [f for f in sc.check_overview(s).findings if f.key.startswith("overview:missing")]
+    # a page from before this tick (held by the publish guard) is not judged
+    os.utime(out / "venues" / "cantex" / "index.html", (T - 3600, T - 3600))
+    assert "overview:missing:cantex" not in keys(sc.check_overview(_load(api, out)))
+    # no web root: not judged, kept
+    assert "overview:" in sc.check_overview(sc.load(api, sleep=lambda _: None)).keep

@@ -224,7 +224,7 @@ def ladder(pools: dict[str, VenuePool], cc_in_usd: Decimal, mid: Decimal) -> lis
             best = max(filled, key=filled.get)
             swaps = {v: len(picks[v][1]) for v in filled}
             fair = amount * mid if side == "sell" else amount / mid  # at the market mid, before fees
-            rows.append({
+            row = {
                 "side": side,  # sell = sell CC for the token, buy = buy CC with it
                 "size_usd": size,
                 "amount_in": float(amount),
@@ -237,8 +237,50 @@ def ladder(pools: dict[str, VenuePool], cc_in_usd: Decimal, mid: Decimal) -> lis
                 **_route_usd(picks, filled),
                 **net_of_fees(filled, {v: path_fee_usd(v, picks[v][1], cc_in_usd, starts[v]) for v in filled},
                               out_usd),
-            })
+            }
+            # what a venue that cannot fill the size does fill, beside its null ``out`` (30 Nov 2026); every
+            # field above, ``best`` and the edges among them, stays on full fills alone
+            partial = {}
+            for v, p in pools.items():
+                if outs[v] > 0:
+                    continue
+                took, got, path = _pick_partial(p, side == "sell", amount, lambda path, start=None, v=v:
+                                                path_fee_usd(v, path, cc_in_usd, start) / out_usd)
+                if path:
+                    sell_cc = side == "sell"
+                    partial[v] = _partial_entry(
+                        took, took / amount, took * cc_in_usd if sell_cc else took / mid * cc_in_usd, got,
+                        took * mid if sell_cc else took / mid, path_fee_usd(v, path, cc_in_usd, starts[v]), out_usd, path)
+            if partial:
+                row["partial"] = partial
+            rows.append(row)
     return rows
+
+
+def _pick_partial(p, forward: bool, amount: Decimal, fee_per_swap) -> tuple[Decimal, Decimal, tuple]:
+    """``_pick`` for a venue that cannot fill ``amount`` whole: (input it takes, output, path), or
+    (0, 0, ()). A ``Route`` by ``Route.partial``; a bare CC book by its walk; a bare pool takes any size,
+    so it has no partial fill."""
+    if isinstance(p, Route):
+        return p.partial(forward, amount, fee_per_swap)
+    if isinstance(p, CCBook):
+        h = pool_hop(p)
+        took, got = h.take(CC if forward else h.b, amount)
+        if 0 < took < amount and got - _cost(fee_per_swap)((h,), CC if forward else h.b) > 0:
+            return took, got, (h,)
+    return Decimal(0), Decimal(0), ()
+
+
+def _partial_entry(took: Decimal, share: Decimal, filled_usd: Decimal, got: Decimal, fair: Decimal,
+                   fee_usd: Decimal, unit_usd: Decimal, path: tuple) -> dict:
+    """One venue's partial fill in a ladder row, in the row's own terms: ``amount_in`` what it takes (the
+    row's unit), ``filled_usd`` that in dollars, ``filled_share`` that over the size; ``out``, ``cost_bps``
+    (against ``fair``, the market's output for the part taken, as a full fill's), ``fee_usd`` and
+    ``out_net`` as a full fill's, its route's network fee charged whole; ``swaps`` and ``via`` its path."""
+    t = via(path)
+    return {"filled_usd": float(filled_usd), "filled_share": float(share), "amount_in": float(took),
+            "out": float(got), "cost_bps": float((1 - got / fair) * 10_000), "fee_usd": float(fee_usd),
+            "out_net": float(got - fee_usd / unit_usd), "swaps": len(path), **({"via": t} if t else {})}
 
 
 def _start(p, sell_cc: bool) -> str:
@@ -535,6 +577,35 @@ class BookVenue:
                 return got * (1 - self.fee)
         return None
 
+    # 30 Nov 2026: a trader at a venue asked for the filled part of a size a book cannot fill whole, with
+    # the rest marked unfilled. ``sell_base``/``buy_base`` stop at None there; these walk the same levels
+    # in the same order and say how much of the order the book takes.
+    def sell_base_fill(self, qty: Decimal) -> tuple[Decimal, Decimal]:
+        """(base the bids take of ``qty``, quote received for it after the taker fee): all of ``qty``
+        when the bids hold it, else every bid level."""
+        got, left, took = Decimal(0), qty, Decimal(0)
+        for price, size in self.bids:
+            take = min(left, size)
+            got += take * price
+            left -= take
+            took += take
+            if left <= 0:
+                return qty, got * (1 - self.fee)
+        return took, got * (1 - self.fee)
+
+    def buy_base_fill(self, quote: Decimal) -> tuple[Decimal, Decimal]:
+        """(quote the asks take of ``quote``, base received for it after the taker fee): all of
+        ``quote`` when the asks hold it, else every ask level."""
+        got, left, took = Decimal(0), quote, Decimal(0)
+        for price, size in self.asks:
+            take = min(left, size * price)
+            got += take / price
+            left -= take
+            took += take
+            if left <= 0:
+                return quote, got * (1 - self.fee)
+        return took, got * (1 - self.fee)
+
     def fingerprint(self) -> str:
         top = (self.bids[:1] + self.asks[:1])
         return f"{self.venue}:" + ":".join(f"{p}x{q}" for p, q in top)
@@ -572,6 +643,10 @@ class CCBook:
         got = self.book.sell_base(amount) if sell_cc else self.book.buy_base(amount)
         return got if got is not None else Decimal(0)
 
+    def fill(self, sell_cc: bool, amount: Decimal) -> tuple[Decimal, Decimal]:
+        """(how much of ``amount`` the book takes, what comes out for it): ``BookVenue.sell_base_fill``."""
+        return self.book.sell_base_fill(amount) if sell_cc else self.book.buy_base_fill(amount)
+
 
 def book_to_json(b: BookVenue, quote_key: str) -> dict:
     return {"venue": b.venue, "symbol": b.symbol, "quote": quote_key, "quote_usd": float(b.quote_usd),
@@ -606,12 +681,24 @@ class Hop:
     market: str = ""  # a book's market name ("CBTC/USDCx"); "" for a pool
     fee: Decimal = Decimal(0)  # a book's taker fee, for the page
     usd: Decimal | None = None  # a pool's liquidity in dollars; None for a book or when unknown
+    # a book's walk that stops where the book does: (input taken, output) for (a_to_b, amount). None for
+    # a pool, which takes any amount (30 Nov 2026, partial fills: ``take``)
+    fill: Callable[[bool, Decimal], tuple[Decimal, Decimal]] | None = field(default=None, repr=False, compare=False)
 
     def to(self, frm: str) -> str:
         return self.b if frm == self.a else self.a
 
     def out(self, frm: str, amount: Decimal) -> Decimal:
         return self.swap(frm == self.a, amount) if amount > 0 else Decimal(0)
+
+    def take(self, frm: str, amount: Decimal) -> tuple[Decimal, Decimal]:
+        """(how much of ``amount`` this market takes, what comes out for it): a pool takes it all, a book
+        that runs out takes its whole side."""
+        if amount <= 0:
+            return Decimal(0), Decimal(0)
+        if self.fill is None:
+            return amount, self.out(frm, amount)
+        return self.fill(frm == self.a, amount)
 
     def rate(self, frm: str) -> Decimal:
         return self.mid if frm == self.a else 1 / self.mid
@@ -622,8 +709,9 @@ class Hop:
 
 def pool_hop(p: VenuePool) -> Hop:
     """A CC pool (or Temple's CC book, ``CCBook``) as a hop from CC to its token."""
-    return Hop(p.venue, CC, key(p.token), p.mid, p.out,
-               *((p.book.symbol, p.book.fee) if isinstance(p, CCBook) else ()))
+    if isinstance(p, CCBook):
+        return Hop(p.venue, CC, key(p.token), p.mid, p.out, p.book.symbol, p.book.fee, fill=p.fill)
+    return Hop(p.venue, CC, key(p.token), p.mid, p.out)
 
 
 def book_hop(b: BookVenue, base: str, quote: str) -> Hop:
@@ -634,7 +722,10 @@ def book_hop(b: BookVenue, base: str, quote: str) -> Hop:
     def swap(sell_base: bool, amount: Decimal) -> Decimal:
         got = b.sell_base(amount) if sell_base else b.buy_base(amount)
         return got if got is not None else Decimal(0)
-    return Hop(b.venue, base, quote, (b.bids[0][0] + b.asks[0][0]) / 2, swap, b.symbol, b.fee)
+
+    def fill(sell_base: bool, amount: Decimal) -> tuple[Decimal, Decimal]:
+        return b.sell_base_fill(amount) if sell_base else b.buy_base_fill(amount)
+    return Hop(b.venue, base, quote, (b.bids[0][0] + b.asks[0][0]) / 2, swap, b.symbol, b.fee, fill=fill)
 
 
 # a pool of two other tokens holding less than this is no market for a route (the site's $1K floor)
@@ -673,6 +764,44 @@ def walk(path: tuple, frm: str, amount: Decimal) -> Decimal:
         amount = h.out(frm, amount)
         frm = h.to(frm)
     return amount
+
+
+def walk_most(path: tuple, frm: str, amount: Decimal) -> tuple[Decimal, Decimal]:
+    """(the most of ``amount`` of ``frm`` that ``path`` takes, what that becomes after every hop). Where
+    a book on the path runs out, the input is cut to what that book takes: on the first market directly;
+    on a later one, to the input whose earlier markets bring it exactly what it takes (``_input_for``),
+    so a two-swap route is limited by whichever leg runs out first. Every market's output rises with its
+    input, so the cut input passes each market whole. A pool takes any amount (30 Nov 2026)."""
+    x = amount
+    for i, h in enumerate(path):
+        a, f = x, frm
+        for g in path[:i]:
+            a, f = g.take(f, a)[1], g.to(f)
+        took, _ = h.take(f, a)
+        if took < a:
+            x = took if i == 0 else _input_for(path[:i], frm, took, x)
+        if x <= 0:
+            return Decimal(0), Decimal(0)
+    a, f = x, frm
+    for h in path:
+        a, f = h.take(f, a)[1], h.to(f)
+    return x, a
+
+
+def _input_for(path: tuple, frm: str, target: Decimal, hi: Decimal) -> Decimal:
+    """The largest input up to ``hi`` that ``path`` (whose markets all take ``hi`` whole) turns into no
+    more than ``target``: bisection to the last digit Decimal keeps (about 100 halvings), any market's
+    formula alike. 200 at most: a target of nothing would otherwise halve towards zero for ever."""
+    lo = Decimal(0)
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if mid <= lo or mid >= hi:
+            break
+        if walk(path, frm, mid) <= target:
+            lo = mid
+        else:
+            hi = mid
+    return lo
 
 
 def venue_paths(hops: list[Hop], frm: str, to: str, floor: Decimal = Decimal(0)) -> list[tuple[Hop, ...]]:
@@ -725,6 +854,26 @@ class Route:
     def out(self, forward: bool, amount: Decimal) -> Decimal:
         return self.best(forward, amount)[0]
 
+    def partial(self, forward: bool, amount: Decimal, fee_per_swap=Decimal(0)) -> tuple[Decimal, Decimal, tuple]:
+        """For a size no path fills whole: (input it takes, output before network fees, path as walked),
+        on the path that takes the most (``walk_most``), the one that keeps more after its network fees
+        where two take the same; only a path that keeps something after them. (0, 0, ()) when one path
+        fills the whole size (the venue fills it, or its network fee takes all it returns: no partial
+        fill either way) or none takes anything (30 Nov 2026)."""
+        start, cost = (self.frm if forward else self.to), _cost(fee_per_swap)
+        found = []
+        for p in self.paths:
+            walked = p if forward else p[::-1]
+            took, got = walk_most(walked, start, amount)
+            if took >= amount:
+                return Decimal(0), Decimal(0), ()
+            if took > 0 and (net := got - cost(walked, start)) > 0:
+                found.append((took, net, got, walked))
+        if not found:
+            return Decimal(0), Decimal(0), ()
+        took, _, got, path = max(found, key=lambda q: (q[0], q[1]))
+        return took, got, path
+
     def book(self) -> Hop | None:
         """The order book its shortest path trades ``to`` on (None for a pool): what its liquidity is."""
         return next((h for h in self.paths[0] if self.to in (h.a, h.b) and h.market), None)
@@ -749,6 +898,30 @@ def venue_quotes(raw: dict, sell: str, buy: str, amount: Decimal, buy_usd: Decim
             return path_fee_usd(v, path, cc_usd, start) / buy_usd if buy_usd else Decimal(0)
         got, path = Route(v, buy, sell, buy, tuple(paths)).best(True, amount, fee)
         out[v] = (got, path, fee(path, sell) if buy_usd and got > 0 else None)
+    return out
+
+
+def venue_partials(raw: dict, sell: str, buy: str, amount: Decimal, buy_usd: Decimal | None,
+                   hops: dict[str, list[Hop]] | None = None,
+                   venues: set[str] | None = None) -> dict[str, tuple[Decimal, Decimal, tuple, Decimal | None]]:
+    """For each venue (of ``venues``, or every one) whose markets cannot fill ``amount`` whole, what they
+    do fill (``Route.partial``): {venue: (``sell`` it takes, ``buy`` out before network fees, path, the
+    path's network fees in ``buy`` units, None without ``buy_usd``)}. A venue that fills the size, or
+    takes nothing, is not in it. ``venue_quotes``' markets and fees (30 Nov 2026)."""
+    cc_usd = Decimal(str(raw["cc_usd"]))
+    out: dict[str, tuple[Decimal, Decimal, tuple, Decimal | None]] = {}
+    for v, hs in sorted((venue_hops(raw) if hops is None else hops).items()):
+        if venues is not None and v not in venues:
+            continue
+        paths = venue_paths(hs, sell, buy, MIN_MARKET_USD)
+        if not paths:
+            continue
+
+        def fee(path, start=None, v=v):  # as in venue_quotes
+            return path_fee_usd(v, path, cc_usd, start) / buy_usd if buy_usd else Decimal(0)
+        took, got, path = Route(v, buy, sell, buy, tuple(paths)).partial(True, amount, fee)
+        if path:
+            out[v] = (took, got, path, fee(path, sell) if buy_usd else None)
     return out
 
 
@@ -829,6 +1002,39 @@ class DollarRoutes:
                 best, best_net = (o, p), net
         return best
 
+    def partial_buy(self, venue: str, usd: Decimal, fee_per_swap: Decimal = Decimal(0)) -> tuple[Decimal, Decimal, tuple]:
+        """For ``usd`` dollars none of the venue's routes fills whole (``buy`` gave nothing): (dollars it
+        takes, tokens received, path) on the route and path that take the most (``Route.partial``), the
+        one keeping more after ``fee_per_swap`` tokens where two take the same; (0, 0, ()) without one,
+        or when a route fills it whole (its network fee took all it returns: no partial fill)."""
+        cost, found, rs = _cost(fee_per_swap), [], self.routes.get(venue, [])
+        if any(r.best(True, usd / self.dollar[r.frm])[1] for r in rs):
+            return Decimal(0), Decimal(0), ()
+        for r in rs:
+            took, got, p = r.partial(True, usd / self.dollar[r.frm], cost)
+            if p:
+                found.append((took * self.dollar[r.frm], got - cost(p, r.frm), got, p))
+        if not found:
+            return Decimal(0), Decimal(0), ()
+        took, _, got, p = max(found, key=lambda q: (q[0], q[1]))
+        return took, got, p
+
+    def partial_sell(self, venue: str, qty: Decimal, fee_per_swap: Decimal = Decimal(0)) -> tuple[Decimal, Decimal, tuple]:
+        """For ``qty`` of the token none of the venue's routes fills whole: (tokens it takes, dollars
+        received, path), as ``partial_buy``."""
+        cost, found, rs = _cost(fee_per_swap), [], self.routes.get(venue, [])
+        if any(r.best(False, qty)[1] for r in rs):
+            return Decimal(0), Decimal(0), ()
+        for r in rs:
+            took, got, p = r.partial(False, qty, lambda path, start=None, d=self.dollar[r.frm]: cost(path, start) / d)
+            if p:
+                o = got * self.dollar[r.frm]
+                found.append((took, o - cost(p, r.to), o, p))
+        if not found:
+            return Decimal(0), Decimal(0), ()
+        took, _, o, p = max(found, key=lambda q: (q[0], q[1]))
+        return took, o, p
+
 
 def via(path: tuple) -> str | None:
     """The token a two-swap path passes through (a key)."""
@@ -856,7 +1062,7 @@ def usd_ladder(routes: DollarRoutes, price_usd: Decimal, cc_in_usd: Decimal) -> 
             fair = qty if side == "buy" else usd  # what a trade at the Canton price would return
             swaps = {v: len(picks[v][1]) for v in filled}
             through = {v: via(picks[v][1]) for v in filled if swaps[v] == 2}
-            rows.append({
+            row = {
                 **_route_usd(picks, filled),
                 "side": side, "size_usd": size, "amount_in": float(usd if side == "buy" else qty),
                 "out": {v: (float(o) if o > 0 else None) for v, (o, _) in picks.items()},
@@ -866,7 +1072,28 @@ def usd_ladder(routes: DollarRoutes, price_usd: Decimal, cc_in_usd: Decimal) -> 
                 "swaps": swaps, "via": through,
                 **net_of_fees(filled, {v: path_fee_usd(v, picks[v][1], cc_in_usd,
                                                        routes.start(v, picks[v][1], side == "buy")) for v in filled}, unit),
-            })
+            }
+            # a venue that cannot fill the size: what it does fill, as in ``ladder`` (30 Nov 2026). On a buy
+            # what it takes is dollars, on a sell tokens, as the row's ``amount_in``
+            partial = {}
+            for v in routes.venues:
+                if picks[v][0] > 0:
+                    continue
+                fee = (lambda path, start=None, v=v: path_fee_usd(v, path, cc_in_usd, start) / unit) if side == "buy" \
+                    else (lambda path, start=None, v=v: path_fee_usd(v, path, cc_in_usd, start))
+                if side == "buy":
+                    took, got, path = routes.partial_buy(v, usd, fee)
+                    took_usd, part_fair = took, took / price_usd
+                else:
+                    took, got, path = routes.partial_sell(v, qty, fee)
+                    took_usd, part_fair = took * price_usd, took * price_usd
+                if path:
+                    partial[v] = _partial_entry(
+                        took, took_usd / usd if side == "buy" else took / qty, took_usd, got, part_fair,
+                        path_fee_usd(v, path, cc_in_usd, routes.start(v, path, side == "buy")), unit, path)
+            if partial:
+                row["partial"] = partial
+            rows.append(row)
     return rows
 
 

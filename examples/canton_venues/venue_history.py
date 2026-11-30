@@ -9,8 +9,17 @@ Two kinds of series, each labelled on the page with where it comes from and sinc
   kept as they accumulate. ``daily_total`` is the DefiLlama Canton total for each day, for shares.
 - ``hourly``: our own reading of each venue's figures (spot volume, pool liquidity, perps volume,
   open interest), one sample an hour, from the day this file started. Nobody else publishes these.
+- ``market_days``: each day's volume per market where the venue's per-market figure is read and was
+  until 30 Nov 2026 thrown away (the venue pages' Overview stacks its daily chart by market with it).
+  Tradecraft: each pool's hourly history summed into the UTC day (``pool_days``, the same record as
+  its daily total, so a day's pools add up to it; the first read fills the last week). Kora and
+  Cantex: our first reading after midnight UTC of each market's own rolling 24-hour figure, taken in
+  the tick of the hourly sample (``record_market_readings``): Kora's add up to the venue's reading of
+  that day; Cantex's are its per-pool counters beside its own day record, so the page draws their
+  shares. Temple's and Rocky's own per-market days are in weekly/days.json (weekly.fetch_days).
 
-Capped: ``KEEP_DAILY_DAYS`` of daily points and ``KEEP_HOURLY_S`` of hourly ones.
+Capped: ``KEEP_DAILY_DAYS`` of daily points, ``KEEP_HOURLY_S`` of hourly ones and
+``KEEP_MARKET_DAYS`` of market days.
 """
 
 from __future__ import annotations
@@ -22,6 +31,10 @@ log = logging.getLogger("venues.history")
 
 KEEP_DAILY_DAYS = 365
 KEEP_HOURLY_S = 90 * 86400
+KEEP_MARKET_DAYS = 120  # one value per market and day: Tradecraft alone has ~50 pools
+# our first hourly reading within this of 00:00 UTC stands for the day that closed
+# (volume_ledger.READING_WINDOW_S, restated: the ledger imports nothing of ours and this stays so)
+READING_WINDOW_S = 3600
 HOURLY_STEP_S = 3300  # a tick every five minutes: one sample per hour, give or take a tick
 FIGURES = ("spot_volume", "tvl", "perp_volume", "open_interest")
 # DefiLlama protocol name -> our venue slug (venue_pages.LLAMA_NAMES, by row id)
@@ -124,6 +137,59 @@ def set_daily(state: dict, slug: str, source: str, points: list, now: int) -> No
         days = {t for t, _ in entry["points"]}
         entry["cover"] = {str(t): n for t, n in sorted(old_cover.items()) if t in days}
     state["daily"][slug] = entry
+
+
+def pool_days(histories: list[list], names: list[str], days: list) -> dict[int, dict[str, float]]:
+    """Each pool's volume in each of ``days`` (``hourly_to_days``'s complete UTC days, so the pools of a
+    day add up to its total), from the same hourly series, by pool name. A pool with no volume that day
+    is left out (it counts as 0)."""
+    keep = {int(d) for d, _ in days}
+    out: dict[int, dict[str, float]] = {}
+    for name, h in zip(names, histories, strict=False):
+        for ts, v in h or []:
+            t = _ts(ts)
+            d = t - t % 86400
+            if d in keep and v:
+                row = out.setdefault(d, {})
+                row[name] = row.get(name, 0.0) + float(v)
+    return out
+
+
+def set_market_days(state: dict, slug: str, source: str, days: dict, now: int) -> None:
+    """Merge per-market day figures (``days``: {day start: {market: dollars}}) into ``market_days``.
+    A later read wins market by market; a market a later read lacks keeps its figure (one pool that did
+    not answer does not erase its day). A change of ``source`` starts the record again."""
+    entry = state.setdefault("market_days", {}).setdefault(slug, {})
+    if entry.get("source") not in (None, source):
+        entry.clear()
+    have = entry.get("days") or {}
+    for t, mk in days.items():
+        row = dict(have.get(str(int(t))) or {})
+        row.update({k: round(float(v), 2) for k, v in (mk or {}).items() if v is not None and float(v) > 0})
+        if row:
+            have[str(int(t))] = row
+    cut = now - KEEP_MARKET_DAYS * 86400
+    entry["days"] = {k: have[k] for k in sorted(have, key=int) if int(k) >= cut}
+    entry["source"], entry["t"] = source, int(now)
+
+
+def record_market_readings(state: dict, now: int, markets: dict[str, dict]) -> list[str]:
+    """Our first reading after midnight UTC of each venue's own 24-hour figure per market, kept for the
+    day that closed, as volume_ledger.readings keeps the venue's total: call it in the tick that took the
+    hourly sample, so a venue whose total is the sum of its markets (Kora) adds up to that day's reading.
+    Returns the venues recorded."""
+    if now % 86400 >= READING_WINDOW_S:
+        return []
+    day = now - now % 86400 - 86400
+    done = []
+    for slug, mk in markets.items():
+        vals = {k: v for k, v in (mk or {}).items() if v is not None and float(v) > 0}
+        entry = (state.get("market_days") or {}).get(slug) or {}
+        if not vals or str(day) in (entry.get("days") or {}):
+            continue
+        set_market_days(state, slug, "venue_24h", {day: vals}, now)
+        done.append(slug)
+    return done
 
 
 def total_change(state: dict, now: int, figure: str = "spot_volume") -> float | None:
