@@ -93,9 +93,10 @@ def weekly(w: dict | None, now: datetime) -> XPost | None:
 
 
 def venue(published: dict, turn: int, card_v: dict[str, int],
-          checked: set[str] | None = None) -> tuple[XPost | None, int]:
-    """The next venue's card (``channel.pick_venue``), and the turn after it."""
-    v, turn = channel.pick_venue(published, turn, card_v, checked)
+          checked: set[str] | None = None, now: float | None = None) -> tuple[XPost | None, int]:
+    """The next venue's card (``channel.pick_venue``: a headline accepted in the last 30 minutes, so
+    "right now" holds), and the turn after it."""
+    v, turn = channel.pick_venue(published, turn, card_v, checked, now)
     if v is None:
         return None, turn
     name, slug, head = v["name"], v["slug"], v["head"]
@@ -118,8 +119,10 @@ def execution(samples: list[dict], checked: set[str] | None = None) -> XPost | N
     st = channel.execution_stats(samples, checked)
     if st is None:
         return None
+    # 30 Nov 2026: "Share of hours" read wrong, each hour holds a buy and a sell check per size, so a
+    # venue best on every buy and no sell is 50%
     head = [f"Where a CC trade for USDCx got the best price on Canton, {st['span']}, after fees. "
-            "Share of hours by size:", ""]
+            "Share of hourly buy and sell checks:", ""]
     rows = [f"{money(size)}: " + ", ".join(f"{tag(v)} {channel.share(pct)}" for v, pct in ranked[:3])
             for size, ranked, _ in st["rows"]]
     text = _join(head, rows, [])
@@ -130,12 +133,16 @@ def execution(samples: list[dict], checked: set[str] | None = None) -> XPost | N
     edges = ", ".join(f"{edge:.2f}% less at {money(size)}" for size, _, edge in st["rows"])
     note = channel.assumed_fee_note(st).removeprefix("; ")
     joined = "".join(f" {n}." for n in joined)
-    method = (" Buys and sells checked every hour, pool fees, price impact and network fees included"
-              f"{'. ' + note[0].upper() + note[1:] if note else ''}.")
+    fee = f"{'. ' + note[0].upper() + note[1:] if note else ''}."
+    kept, of = st.get("hours") or (0, 0)
+    hours = f" ({kept} of {of} hours counted)" if kept < of else ""
+    method = (f" Buys and sells checked every hour{hours}, pool fees, price impact and network fees included"
+              f"{fee}{channel.named_note(st)}")
+    short = f" Buys and sells checked every hour{hours}, pool fees, price impact and network fees included{fee}"
     live = f"\n\nLive: {SHORT_SITE}/#execution"
     # the method and an assumed fee go first; a venue added this week goes in only where it fits
     options = [f"The runner-up returned a median {edges}.{a}{b}{live}"
-               for a, b in ((joined, method), ("", method), (joined, ""), ("", ""))]
+               for a, b in ((joined, method), ("", method), (joined, short), ("", short), (joined, ""), ("", ""))]
     reply = next((r for r in options if _fits(r)), options[-1])
     return XPost("execution", text, reply) if _fits(text, reply) else None
 
@@ -147,8 +154,8 @@ def pegs(history: dict, tokens: list[dict], symbols: dict[str, str], now: int) -
         return None
     rows = []  # the furthest from $1 first: what a trim to 280 drops is the coins that held
     for inside, name, worst, _ in sorted(st["stable"], key=lambda x: (x[0], -abs(x[2]), x[1])):
-        rows.append(f"{name} {inside * 100:.0f}%" + (f", furthest {signed(worst, 2)} for 30 min"
-                                                      if abs(worst) > channel.PEG_BAND else ""))
+        rows.append(f"{name} {channel.peg_share(inside)}" + (f", furthest {signed(worst, 2)} for 30 min"
+                                                              if abs(worst) > channel.PEG_BAND else ""))
     # the price in Canton's pools and books, not the coin's own peg: the line says where it was read
     text = _join([f"Stablecoin prices in Canton pools and order books, {st['span']}: "
                   "the share of time within 0.5% of $1.", ""], rows, [])
@@ -183,7 +190,7 @@ def build(kind: str, src: dict, state: dict, checked: set[str]) -> XPost | None:
                     int(src["now"].timestamp()))
     if post is None:
         post, state["venue_turn"] = venue(src.get("published") or {}, state.get("venue_turn", 0),
-                                          src.get("card_v") or {}, checked)
+                                          src.get("card_v") or {}, checked, src["now"].timestamp())
     return post
 
 

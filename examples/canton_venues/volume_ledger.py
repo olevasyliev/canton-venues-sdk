@@ -91,6 +91,10 @@ def _daily(hist: dict, slug: str) -> tuple[str | None, dict[int, float]]:
         stuck = round(v, 2) == round(points.get(t - DAY) or 0, 2)
         if source == "defillama" and (stuck or read < t + DAY + OUTSIDE_FINAL_S):
             continue
+        # 30 Nov 2026: Tradecraft's history read before the day closed holds a partial last hour; the
+        # weekly card counts it only from a read after the close (weekly.final_after), and so does this
+        if source != "defillama" and read < t + DAY:
+            continue
         out[t] = float(v)
     return source, out
 

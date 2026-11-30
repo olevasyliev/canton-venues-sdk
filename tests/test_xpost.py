@@ -18,14 +18,22 @@ import xpost  # noqa: E402
 MON = datetime(2026, 11, 9, 9, 5, tzinfo=UTC)
 WED = datetime(2026, 11, 11, 9, 5, tzinfo=UTC)
 CHECKED = {"tradecraft", "cantex", "temple", "rocky"}
-PUB = {"venues": {
-    "temple": {"head": {"rule": "spot_volume", "title": "The largest spot venue on Canton",
-                        "sub": "$19.3M traded in the last 24 hours, 92% of Canton DEX spot volume"}},
-    "tradecraft": {"head": {"rule": "best_count", "title": "Best price on 19 of 32 CC trades at $1K",
-                            "sub": "Pool fees, price impact and network fees included"}},
-    "ekiden": {"head": {"rule": "read", "title": "Ekiden on Canton",
-                        "sub": "$122K of perpetuals traded in the last 24 hours"}}}}
-CARDS = {"temple": 5, "tradecraft": 6, "ekiden": 7}
+WED_T = int(WED.timestamp())
+HEADS = {
+    "temple": {"rule": "spot_volume", "title": "The largest spot venue on Canton",
+               "sub": "$19.3M traded in the last 24 hours, 92% of Canton DEX spot volume"},
+    "tradecraft": {"rule": "best_count", "title": "Best price on 19 of 32 CC trades at $1K",
+                   "sub": "Pool fees, price impact and network fees included"},
+    "ekiden": {"rule": "read", "title": "Ekiden on Canton", "sub": "$122K of perpetuals traded in the last 24 hours"}}
+
+
+def _pub(t: int) -> dict:
+    """published.json as the venue publish guard writes it: each head with when it was accepted (30 Nov 2026)."""
+    return {"venues": {slug: {"t": t, "head": head} for slug, head in HEADS.items()}}
+
+
+PUB = _pub(WED_T - 300)
+CARDS = {"temple": WED_T - 605, "tradecraft": WED_T - 606, "ekiden": WED_T - 607}  # each card's mtime
 WEEK = {"slug": "2026-11-08", "t": 7, "range": "2 to 8 Nov 2026", "total_usd": 142_820_580, "change": -0.05344,
         "shares_shown": ["90.0%", "8.2%", "1.1%", "0.7%"],
         "venues": [{"slug": "temple", "name": "Temple"}, {"slug": "cantex", "name": "Cantex"},
@@ -59,17 +67,17 @@ def test_weekly_post_tags_each_venue_and_says_who_is_left_out():
 
 
 def test_venue_post_reads_the_card_headline_as_a_sentence():
-    post, turn = xpost.venue(PUB, 0, CARDS, CHECKED)
+    post, turn = xpost.venue(PUB, 0, CARDS, CHECKED, WED_T)
     assert post.text == ("Temple (@temple_ny): the largest spot venue on Canton. "
                          "$19.3M traded in the last 24 hours, 92% of Canton DEX spot volume.")
-    assert post.photo.endswith("/venues/temple/card.png?v=5")
-    post, turn = xpost.venue(PUB, turn, CARDS, CHECKED)
+    assert post.photo.endswith(f"/venues/temple/card.png?v={WED_T - 605}")
+    post, turn = xpost.venue(PUB, turn, CARDS, CHECKED, WED_T)
     assert post.text == ("Tradecraft (@TradecraftFi): best price on 19 of 32 CC trades at $1K right now. "
                          "Pool fees, price impact and network fees included.")
-    post, _ = xpost.venue(PUB, turn, CARDS, CHECKED)
+    post, _ = xpost.venue(PUB, turn, CARDS, CHECKED, WED_T)
     assert post.text == "Ekiden (@ekidenfi) on Canton: $122K of perpetuals traded in the last 24 hours."
     # a price headline without a passing quote check is skipped, as in the channel
-    post, _ = xpost.venue(PUB, 1, CARDS, set())
+    post, _ = xpost.venue(PUB, 1, CARDS, set(), WED_T)
     assert post.text.startswith("Ekiden")
 
 
@@ -103,7 +111,8 @@ def test_build_falls_back_to_a_venue_card_and_moves_the_turn():
     src = {"now": WED, "published": PUB, "card_v": CARDS, "samples": []}
     post = xpost.build("execution", src, state, set())  # no passing quote check: no price post
     assert post.kind == "venue" and state["venue_turn"] == 1  # temple (first in the site's order) used
-    post = xpost.build("weekly", {**src, "now": MON, "weekly": {**WEEK, "slug": "2026-11-01"}}, state, CHECKED)
+    post = xpost.build("weekly", {**src, "now": MON, "published": _pub(int(MON.timestamp()) - 300),
+                                  "weekly": {**WEEK, "slug": "2026-11-01"}}, state, CHECKED)
     assert post.kind == "venue" and post.text.startswith("Tradecraft")
     assert xpost.build("weekly", {**src, "now": MON, "weekly": WEEK}, {}, CHECKED).kind == "weekly"
     assert xpost.build("venue", {"now": WED}, {}, CHECKED) is None  # nothing to post at all
@@ -113,7 +122,7 @@ def test_due_once_a_day_every_day_and_messages_say_what_to_do():
     assert xpost.due({}, WED) and not xpost.due({}, WED.replace(hour=8))
     assert not xpost.due({"date": "2026-11-11"}, WED)
     assert set(xpost.SCHEDULE) == set(range(7))
-    post, _ = xpost.venue(PUB, 0, CARDS, CHECKED)
+    post, _ = xpost.venue(PUB, 0, CARDS, CHECKED, WED_T)
     msgs = xpost.messages(post, WED)
     assert [p for _, p in msgs] == [post.photo, None, None]
     assert msgs[0][0].startswith("X post for Wed 11 Nov. Save this card")

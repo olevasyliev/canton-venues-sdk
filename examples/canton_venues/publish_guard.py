@@ -7,13 +7,15 @@ venue's page and card are overwritten, every headline figure is compared with th
 published for it:
 
 - a figure that moves more than ``JUMP_UP`` times up or under ``JUMP_DOWN`` of its last published
-  value, or that was there and is now missing, holds the venue on its last good card and page;
+  value, or that was there and is now missing, holds the venue on its last good card and page; a
+  figure that comes back after being missing is compared with the last value it had (``known``);
 - the new level is published once it has been seen ``CONFIRM_TICKS`` checks in a row (each within
   ``CONFIRM_BAND`` of the first) and at least ``JUMP_WINDOW_S`` has passed since the last good
   publish, so a real move goes out within minutes and a one-tick glitch never does;
 - a venue whose data has not been read successfully for ``STALE_AFTER_S`` is held until it is.
 
-The state is ``venues/published.json``: per venue, the figures and headline now on its card. The
+The state is ``venues/published.json``: per venue, the figures and headline now on its card, when
+they were accepted (``t``), and each figure's last value that was not missing (``known``). The
 daily cross-check (crosscheck.py) compares those figures with outside sources. No LLM anywhere.
 """
 
@@ -83,10 +85,20 @@ class PublishGuard:
         if not prev:
             return None
         odd = {}
-        for name, was in (prev.get("figures") or {}).items():
+        last = prev.get("figures") or {}
+        known = prev.get("known") or {}
+        for name in sorted(set(last) | (set(figures) & set(known))):
             if name.startswith("headline:") and name not in figures:
                 continue  # the lead moved to another rule: nothing to compare
-            if was and was > 0 and _jumped(was, figures.get(name)):
+            was = last.get(name)
+            if not (was and was > 0):
+                # 30 Nov 2026: a figure missing at the last accept came back unchecked, any value at once
+                # (a volume read in the wrong unit after a 15-minute gap would have gone on the card and
+                # into the venue post). It is held against the last value it had, under the same rule.
+                was = known.get(name)
+                if name.startswith("headline:") or figures.get(name) is None or not (was and was > 0):
+                    continue
+            if _jumped(was, figures.get(name)):
                 odd[name] = (was, figures.get(name))
         if not odd:
             prev.pop("pending", None)
@@ -103,8 +115,14 @@ class PublishGuard:
         return f"{_describe(odd)} (seen {pend['n']} of {CONFIRM_TICKS})"
 
     def accept(self, slug: str, figures: dict, head: dict, now: int) -> None:
+        """Publish ``figures``; ``known`` keeps each card figure's last value that was not missing, for
+        ``check`` when it comes back."""
+        prev = self.state["venues"].get(slug) or {}
+        known = dict(prev.get("known") or {})
+        for figs in (prev.get("figures") or {}, figures):
+            known.update({k: v for k, v in figs.items() if v is not None and not k.startswith("headline:")})
         self.state["venues"][slug] = {"t": now, "figures": figures,
-                                      "head": {k: head.get(k) for k in ("rule", "title", "sub")}}
+                                      "head": {k: head.get(k) for k in ("rule", "title", "sub")}, "known": known}
 
     def last_head(self, slug: str) -> dict | None:
         return (self.state["venues"].get(slug) or {}).get("head")

@@ -24,7 +24,10 @@ Each venue's volume for each UTC day comes from the first of these that has it:
    notes, never on the card.
 
 - The big number: the sum over the period for the venues with a figure on all seven days. A venue
-  missing a day is left out and named on the page, never estimated. A zero counts as missing.
+  missing a day is left out and named on the page, never estimated. A zero counts as missing, and
+  so does our reading when it is under a tenth of the venue's neighbouring days (a broken counter).
+  A run before the collector's first hourly sample after midnight publishes nothing while a venue we
+  read hourly lacks only that last day: the next run counts it.
 - Week on week: the same venues over the seven days before, only when each has all seven.
 - Share by venue: each counted venue's seven-day sum over the total.
 - Scope: "Canton DEX spot volume" only when every protocol on DefiLlama's Canton DEX list, on every
@@ -46,6 +49,7 @@ import argparse
 import json
 import logging
 import os
+import statistics
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -72,6 +76,9 @@ SETTLE_S = 600
 FINAL_AFTER_S = 6 * 3600
 BACKFILL_DAYS = 2 * DAYS  # this period and the one before, for week on week
 MIN_PRICE_HOURS = 22      # our CC price readings must cover this many of a day's hours to convert it
+# our reading of a venue's 24-hour counter under this share of its neighbouring days is no figure
+# (``implausible_readings``): a real quiet day on a venue we count is not a tenth of its week
+READING_FLOOR = 0.1
 # our venue slug -> its name in DefiLlama's Canton DEX list (venue_pages.LLAMA_NAMES, by slug)
 LLAMA_SLUG = {"temple": "Temple", "cantex": "Cantex", "rocky": "Rocky Exchange Spot", "pool-party": "Pool Party"}
 # where a day's figure came from, as the page says it
@@ -247,8 +254,13 @@ def final_after(source: str) -> int:
 
 def day_figures(hist: dict, days_cache: dict, slug: str) -> tuple[dict[int, tuple[float, str]], set[int]]:
     """(every day we have a final figure for, with where it came from, best source first; the days
-    whose only figure is not final yet)."""
-    out: dict[int, tuple[float, str]] = {}
+    whose only figure is not final yet). The order is the docstring's: the venue's own day record
+    (weekly/days.json, or Tradecraft's own hourly history summed into the day), then our reading,
+    then the outside record. 30 Nov 2026: our reading used to overwrite Tradecraft's own day, so the
+    card and volume.json (volume_ledger.py) disagreed for the same day. A reading far under the
+    venue's neighbouring days (``implausible_readings``) is no figure: the day is missing."""
+    own: dict[int, tuple[float, str]] = {}
+    outside: dict[int, tuple[float, str]] = {}
     early: set[int] = set()
     series = (hist.get("daily") or {}).get(slug) or {}
     read = series.get("t") or 0
@@ -262,15 +274,37 @@ def day_figures(hist: dict, days_cache: dict, slug: str) -> tuple[dict[int, tupl
             continue
         if v and v > 0:
             if read >= int(t) + DAY + final_after(source):
-                out[int(t)] = (float(v), source)
+                (outside if source == "defillama" else own)[int(t)] = (float(v), source)
             else:
                 early.add(int(t))
-    for t, v in volume_ledger.readings(hist, slug).items():
-        out[t] = (v, "reading")
     for t, rec in (days_cache.get(slug) or {}).items():
         if rec.get("usd") and rec["usd"] > 0:
-            out[int(t)] = (float(rec["usd"]), slug)
-    return out, early - set(out)
+            own[int(t)] = (float(rec["usd"]), slug)
+    reading = {t: (v, "reading") for t, v in volume_ledger.readings(hist, slug).items()}
+    bad = implausible_readings(reading, own, outside)
+    out = {**outside, **reading, **own}
+    for t in bad:
+        log.warning("weekly: %s %s: our reading %.0f is far under its other days, the day is missing",
+                    slug, _iso(t)[:10], reading[t][0])
+        if t not in own:
+            out.pop(t, None)
+    return out, early - set(out) - bad
+
+
+def implausible_readings(reading: dict, own: dict, outside: dict) -> set[int]:
+    """The days whose reading is under ``READING_FLOOR`` of the median of the venue's figures within
+    three days either side (any record). 30 Nov 2026: a reading is a venue's live 24-hour counter, and
+    Rocky's broke on 28 Oct ($740 for a $1.45M day, 0 today); it fills a day whose candle read failed.
+    A zero is no reading already (volume_ledger.readings)."""
+    best = {**outside, **reading, **own}
+    bad = set()
+    for t, (v, _) in reading.items():
+        if t in own:
+            continue
+        near = [best[t + k * DAY][0] for k in (-3, -2, -1, 1, 2, 3) if t + k * DAY in best]
+        if near and v < READING_FLOOR * statistics.median(near):
+            bad.add(t)
+    return bad
 
 
 def week(hist: dict, now: int, days_cache: dict | None = None) -> dict | None:
@@ -281,6 +315,12 @@ def week(hist: dict, now: int, days_cache: dict | None = None) -> dict | None:
     # a venue whose only record is our midnight reading of its 24-hour counter (Kora) counts too
     known = set((hist.get("daily") or {})) | set(days_cache or {}) | {
         v["slug"] for v in VENUES if volume_ledger.readings(hist, v["slug"])}
+    # 30 Nov 2026: the 00:20 run can come before the collector's first hourly sample after midnight, and
+    # a venue counted from our reading (Kora) then lacked its last day and went out as "Not counted" on
+    # a card the 06:20 run only replaces if it runs. While that sample can still come, the card waits.
+    window = volume_ledger.READING_WINDOW_S
+    reading_due = now < end + window and not any(
+        end <= x < end + window for x in (hist.get("hourly") or {}).get("t") or [])
     venues, left_out, pending = [], [], []
     for v in VENUES:
         if v["slug"] not in known:
@@ -288,6 +328,11 @@ def week(hist: dict, now: int, days_cache: dict | None = None) -> dict | None:
         figs, early = day_figures(hist, days_cache or {}, v["slug"])
         missing = [t for t in days if t not in figs]
         if missing and set(missing) <= early:  # only not final yet: the card waits for it
+            pending.append({"slug": v["slug"], "name": v["name"], "days": missing})
+            continue
+        # a venue we read every hour (a reading on another day of the period) whose last day's reading
+        # is not taken yet
+        if missing == [days[-1]] and reading_due and set(volume_ledger.readings(hist, v["slug"])) & set(days):
             pending.append({"slug": v["slug"], "name": v["name"], "days": missing})
             continue
         if missing:

@@ -38,13 +38,15 @@ def test_no_price_post_without_a_passing_check():
 
 
 def test_a_price_headline_card_only_for_a_checked_venue():
+    # each entry with its accept time and a card drawn with it (30 Nov 2026: an old head is not posted)
     heads = {"venues": {
-        "oneswap": {"head": {"rule": "best_quote", "title": "Best price to buy HANDL", "sub": "x"}},
-        "cantex": {"head": {"rule": "best_quote", "title": "Best price to sell CBTC", "sub": "y"}}}}
+        "oneswap": {"t": NOW, "head": {"rule": "best_quote", "title": "Best price to buy HANDL", "sub": "x"}},
+        "cantex": {"t": NOW, "head": {"rule": "best_quote", "title": "Best price to sell CBTC", "sub": "y"}}}}
     checked = {"tradecraft", "cantex", "temple", "rocky"}
-    post, _ = channel.venue_post(heads, 0, {"oneswap": 1, "cantex": 1}, checked)
+    cards = {"oneswap": int(NOW), "cantex": int(NOW)}
+    post, _ = channel.venue_post(heads, 0, cards, checked, NOW)
     assert "Cantex" in post.html  # OneSwap's price headline is passed over: nothing checks its quotes
-    assert channel.venue_post(heads, 0, {"oneswap": 1, "cantex": 1}, set()) == (None, 0)
+    assert channel.venue_post(heads, 0, cards, set(), NOW) == (None, 0)
 
 
 def test_execution_post_counts_only_samples_after_the_fixes_and_checked_winners():

@@ -15,7 +15,10 @@ Capped: ``KEEP_DAILY_DAYS`` of daily points and ``KEEP_HOURLY_S`` of hourly ones
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
+
+log = logging.getLogger("venues.history")
 
 KEEP_DAILY_DAYS = 365
 KEEP_HOURLY_S = 90 * 86400
@@ -52,20 +55,33 @@ def _ts(x) -> int:
     return int(x)
 
 
-def hourly_to_days(histories: list[list]) -> list[list]:
+class Days(list):
+    """``hourly_to_days``'s points, with ``cover``: per day, how many pool-hours carried a figure."""
+
+    cover: dict[int, int]
+
+
+def hourly_to_days(histories: list[list]) -> Days:
     """Sum hourly volume series (one per pool) into complete UTC days: a day is kept only when all 24
-    of its hours are present, so the first and the running day never show as a dip."""
+    of its hours are present, so the first and the running day never show as a dip. ``cover`` counts
+    each day's pool-hours with a figure, so a later read with fewer pools or a null hour is told
+    apart from a fuller one (``set_daily``)."""
     hours: dict[int, float] = {}
+    cover: dict[int, int] = {}
     for h in histories:
         for ts, v in h:
             t = _ts(ts)
             hours[t] = hours.get(t, 0.0) + float(v or 0)
+            if v is not None:
+                cover[t - t % 86400] = cover.get(t - t % 86400, 0) + 1
     days: dict[int, list] = {}
     for t, v in hours.items():
         d = days.setdefault(t - t % 86400, [0.0, set()])
         d[0] += v
         d[1].add(t % 86400 // 3600)
-    return [[d, round(v, 2)] for d, (v, hrs) in sorted(days.items()) if len(hrs) == 24]
+    out = Days([d, round(v, 2)] for d, (v, hrs) in sorted(days.items()) if len(hrs) == 24)
+    out.cover = {d: cover.get(d, 0) for d, _ in out}
+    return out
 
 
 def merge_daily(old: list, new: list, now: int) -> list:
@@ -79,10 +95,35 @@ def merge_daily(old: list, new: list, now: int) -> list:
 def set_daily(state: dict, slug: str, source: str, points: list, now: int) -> None:
     """Merge a fresh read of a venue's daily record. ``t`` is when it was read: the weekly card
     (weekly.py) counts a day only from a read made after that day ended, since an outside record
-    shows the running day as a partial figure until it closes."""
+    shows the running day as a partial figure until it closes.
+
+    Points with ``cover`` (``hourly_to_days``) keep it beside the series. 30 Nov 2026: a Tradecraft
+    read that returned fewer pools, or a null hour, rewrote a good closed day lower, and the volume
+    ledger counts that day as Tradecraft's own; a day already read with more pool-hours is not
+    replaced by a smaller figure from a read with fewer."""
     prev = (state.setdefault("daily", {}).get(slug) or {})
-    keep = prev.get("points") if prev.get("source") == source else []
-    state["daily"][slug] = {"source": source, "t": int(now), "points": merge_daily(keep, points, now)}
+    same = prev.get("source") == source
+    keep = prev.get("points") if same else []
+    old_cover = {int(t): n for t, n in (prev.get("cover") or {}).items()} if same else {}
+    cover = getattr(points, "cover", None)
+    entry: dict = {"source": source, "t": int(now)}
+    if cover is not None:
+        old = {int(t): v for t, v in keep or []}
+        kept_new = []
+        for t, v in points:
+            t = int(t)
+            if t in old and v < old[t] and cover.get(t, 0) < old_cover.get(t, 0):
+                log.warning("%s %s: kept %s from %d pool-hours over %s from %d", slug, t, old[t],
+                            old_cover[t], v, cover.get(t, 0))
+                continue
+            kept_new.append([t, v])
+            old_cover[t] = cover.get(t, 0)
+        points = kept_new
+    entry["points"] = merge_daily(keep, points, now)
+    if old_cover:
+        days = {t for t, _ in entry["points"]}
+        entry["cover"] = {str(t): n for t, n in sorted(old_cover.items()) if t in days}
+    state["daily"][slug] = entry
 
 
 def total_change(state: dict, now: int, figure: str = "spot_volume") -> float | None:

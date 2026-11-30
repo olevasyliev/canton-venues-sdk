@@ -36,13 +36,18 @@ def test_weekly_post_only_for_the_week_that_just_closed():
 
 
 def test_venue_post_takes_turns_and_skips_venues_without_a_card():
-    pub = {"venues": {"temple": {"head": {"rule": "spot_volume", "title": "The largest spot venue", "sub": "$29.7M"}},
-                      "rocky": {"head": {"rule": "perp_volume", "title": "The largest perps venue", "sub": "$7.1M"}}}}
-    post, turn = channel.venue_post(pub, 0, {"temple": 5, "rocky": 6})
-    assert post.photo.endswith("/venues/temple/card.png?v=5") and "<b>Temple</b>" in post.html
-    post, turn = channel.venue_post(pub, turn, {"temple": 5, "rocky": 6})  # cantex has no head: skipped
+    # 30 Nov 2026: each entry carries its accept time ``t`` (publish_guard.accept), as published.json does
+    now = int(MON.timestamp())
+    pub = {"venues": {"temple": {"t": now - 300, "head": {"rule": "spot_volume", "title": "The largest spot venue",
+                                                          "sub": "$29.7M"}},
+                      "rocky": {"t": now - 300, "head": {"rule": "perp_volume", "title": "The largest perps venue",
+                                                         "sub": "$7.1M"}}}}
+    cards = {"temple": now - 600, "rocky": now - 600}
+    post, turn = channel.venue_post(pub, 0, cards, now=now)
+    assert post.photo.endswith(f"/venues/temple/card.png?v={now - 600}") and "<b>Temple</b>" in post.html
+    post, turn = channel.venue_post(pub, turn, cards, now=now)  # cantex has no head: skipped
     assert "<b>Rocky</b>" in post.html
-    post, _ = channel.venue_post(pub, turn, {"temple": 5, "rocky": 6})
+    post, _ = channel.venue_post(pub, turn, cards, now=now)
     assert "<b>Temple</b>" in post.html  # round again
     assert channel.venue_post({}, 0, {}) == (None, 0)
 
@@ -74,7 +79,9 @@ def test_pegs_post_skips_thin_pools_and_names_the_worst_reading():
     tokens = [{"key": "USDCX", "symbol": "USDCx", "liquidity_usd": 1_600_000},
               {"key": "USX", "symbol": "USX", "liquidity_usd": 6_000}]
     post = channel.pegs_post(hist, tokens, {"USDCX": "USDCx", "CC": "CC"}, now)
-    assert "USDCx: within 0.5% of $1 100% of the time, furthest −1.20% held 30 min" in post.html
+    # 30 Nov 2026: 7 of 2,016 readings outside the band used to round to "100%" beside the furthest
+    # held; a share that is not every reading never reads 100%
+    assert "USDCx: within 0.5% of $1 99.6% of the time, furthest −1.20% held 30 min" in post.html
     assert "USX" not in post.html and "CC −0.40% vs global CC markets" in post.html
     assert channel.pegs_post({"t": ts[-10:], "premium": {}}, tokens, {}, now) is None
 

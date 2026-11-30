@@ -83,5 +83,7 @@ def test_channel_caps_a_day_and_keeps_its_own_crossing():
     assert al.channel(state, [c], day + 3600) == []             # c inside its cooldown from the drop
     assert al.channel(state, [], day + 3700) == []
     d = al.Alert("peg:D:above", "peg", "d", "<b>D</b>", loud=True)
-    assert al.channel(state, [c, d], day + 86400 + 30) == [c, d]  # a new day: the cap resets
+    # a new day: the cap resets. The peg goes out on its second loud reading in a row (30 Nov 2026)
+    assert al.channel(state, [c, d], day + 86400 + 30) == [c]
+    assert al.channel(state, [c, d], day + 86400 + 330) == [d]
     assert "💵 <b>D</b>" in al.channel_html([d])

@@ -30,6 +30,13 @@ LOUD_PEG = 0.01
 LOUD_PREMIUM = 0.015
 LOUD_ROUTE_USD = 25
 CHANNEL_PER_DAY = 2
+# 30 Nov 2026: a peg or premium alert reached the channel on one five-minute reading (one tick's CC
+# price without Temple's book moves every CC-routed stablecoin at once), while the Friday post holds
+# that one odd reading is not a depeg. For the channel these must be loud on two evaluations in a row,
+# at most ``CONFIRM_GAP_S`` apart; the site's feed still gets them on the first. Hourly moves already
+# compare with an hour before, and a route's net is its own check.
+CONFIRM_KINDS = {"peg", "premium"}
+CONFIRM_GAP_S = 15 * 60
 EMOJI = {"peg": "💵", "premium": "🌍", "move": "⚡️", "route": "🔁"}
 
 
@@ -126,9 +133,14 @@ def fire(state: dict, current: list[Alert], now: int) -> list[Alert]:
 
 def channel(state: dict, current: list[Alert], now: int) -> list[Alert]:
     """The loud alerts to post now; updates ``state`` (its own crossing and cooldown, apart from the
-    site's, so an alert that was quiet and grows loud still reaches the channel) in place. Past the
-    day's cap the rest are dropped, not queued: they are on the site."""
-    new = fire(state, [a for a in current if a.loud], now)
+    site's, so an alert that was quiet and grows loud still reaches the channel) in place. A peg or
+    premium alert counts only once it was loud on the evaluation before too (``CONFIRM_KINDS``). Past
+    the day's cap the rest are dropped, not queued: they are on the site."""
+    loud = [a for a in current if a.loud]
+    prev = state.get("loud_seen") or {}
+    before = set(prev.get("keys") or []) if now - prev.get("t", 0) <= CONFIRM_GAP_S else set()
+    state["loud_seen"] = {"t": now, "keys": sorted(a.key for a in loud if a.kind in CONFIRM_KINDS)}
+    new = fire(state, [a for a in loud if a.kind not in CONFIRM_KINDS or a.key in before], now)
     day = now - now % 86400
     sent = [t for t in state.get("sent", []) if t >= day]
     out = new[:max(0, CHANNEL_PER_DAY - len(sent))]

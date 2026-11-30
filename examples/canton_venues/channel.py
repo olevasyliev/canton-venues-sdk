@@ -16,14 +16,19 @@ from __future__ import annotations
 
 import html
 import json
+import logging
+import math
 import statistics
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from model import REFERENCES, STABLES, idle
+from model import REFERENCES, STABLES, fee_known, idle
 from venue_pages import VENUES
+
+log = logging.getLogger("venues.channel")
 
 SITE = "https://cantonvenues.com"
 SEND_HOUR_UTC = 9
@@ -47,12 +52,38 @@ CHECKABLE_LEADS = {"spot_volume", "kind_volume", "perp_volume", "tvl", "tokens",
 MIN_LIQUIDITY_USD = 100_000   # a stablecoin or token below this is not news for the channel
 PEG_BAND = 0.005
 HELD_SAMPLES = 6              # five-minute readings: a peg gap counts once it holds 30 minutes
+TICK_S = 300                  # the collector's reading interval
+# 30 Nov 2026: a coin's share went out as "last 7 days" from as few as 100 readings (9 hours) when its
+# premium was unreadable the rest of the week; a coin read on fewer of the window's ticks is left out
+PEG_MIN_COVER = 0.8
 WEEK_S = 7 * 86400
 MIN_EXEC_HOURS = 24           # less history than this and the execution post waits
 EXEC_PAIR = "USDCX"           # CC against USDCx, the pair every CC venue quotes
 EXEC_SIZES = (1_000, 10_000, 50_000)
+# 30 Nov 2026: an hour missing a venue that normally competes (Temple's book unread, Rocky down) was
+# counted as a win for whoever was left. The deep set is the venues compared in this share of the
+# week's hours; an hour without one of them is not counted, and the method line says how many were.
+DEEP_SHARE = 0.9
+# 30 Nov 2026: Temple unread for the first 40 hours of a week read as "Temple joined the comparison on
+# 16 Nov". A venue is new only when it was absent from every sample for this long before it appeared.
+JOINED_MIN_S = 3 * 86400
+# 30 Nov 2026: checks won by a venue outside ``checked`` were dropped and the rest scaled back to 100%
+# (Pool Party best in half the $1K checks made Temple's 25% read 50%). Shares are now over every check;
+# the unchecked winners are one remainder, "other venues", never named. Past ``OTHER_MAX_PCT`` the named
+# shares themselves rest on quotes nobody checked (a wrong unchecked quote moves them by more than
+# that), so the size's row is not built; a post with no row left is not built either.
+OTHER = "other"
+OTHER_MAX_PCT = 5.0
+# 30 Nov 2026: published.json keeps a venue's last accepted headline while it is down or held, so a
+# days-old "$4.3M traded in the last 24 hours" (Rocky, down 18-20 Oct) could be posted as current. A
+# headline accepted longer ago than this is not posted, nor one whose card was drawn more than a slow
+# refresh (three five-minute ticks, plus one tick of slack) before it.
+HEAD_MAX_AGE_S = 30 * 60
+CARD_LAG_S = 4 * TICK_S
+PRICE_HEADS = {"best_count", "best_quote"}  # headlines about this hour's prices, net of network fees
 NAMES = {"cantex": "Cantex", "tradecraft": "Tradecraft", "rocky": "Rocky", "temple": "Temple",
-         "oneswap": "OneSwap", "poolparty": "Pool Party", "ekiden": "Ekiden", "kora": "Kora"}
+         "oneswap": "OneSwap", "poolparty": "Pool Party", "ekiden": "Ekiden", "kora": "Kora",
+         OTHER: "other venues"}
 
 
 @dataclass(frozen=True)
@@ -104,9 +135,13 @@ def _span(seconds: float) -> str:
 
 def held_worst(pts: list[tuple[int, float]], n: int) -> tuple[int, float]:
     """The furthest from zero a reading stayed for ``n`` samples in a row (its start, its smallest
-    size in that run): one odd five-minute reading is not a depeg."""
+    size in that run): one odd five-minute reading is not a depeg. The run must be ``n`` readings in
+    about as many ticks (30 Nov 2026: ``pts`` skips unreadable ticks, so six readings hours apart
+    read as "held 30 min")."""
     best = (pts[0][0], 0.0)
     for i in range(len(pts) - n + 1):
+        if pts[i + n - 1][0] - pts[i][0] > (n + 1) * TICK_S:
+            continue
         run = [v for _, v in pts[i:i + n]]
         if all(v > 0 for v in run) or all(v < 0 for v in run):
             v = min(run, key=abs)
@@ -135,18 +170,43 @@ def weekly_post(w: dict | None, now: datetime) -> Post | None:
 
 # === Tuesday, Thursday: one venue ==========================================
 
+def _stale_head(entry: dict, card_t: int, now: float) -> str | None:
+    """Why a venue's accepted headline is not current enough to post (``HEAD_MAX_AGE_S``,
+    ``CARD_LAG_S``), or None."""
+    t = entry.get("t")
+    if not isinstance(t, (int, float)):
+        return "its headline has no time"
+    if now - t > HEAD_MAX_AGE_S:
+        return f"its headline was accepted {int((now - t) // 60)} min ago"
+    if card_t < t - CARD_LAG_S:
+        return f"its card is {int((t - card_t) // 60)} min older than its headline"
+    return None
+
+
 def pick_venue(published: dict, turn: int, card_v: dict[str, int],
-               checked: set[str] | None = None) -> tuple[dict | None, int]:
-    """The next venue, in the site's order, that has a published headline and card, and the turn after
-    it; a card whose headline is a price claim only for a venue whose prices are checked. The venue as
-    ``{"slug", "name", "head", "photo"}``, or None with the turn unchanged."""
+               checked: set[str] | None = None, now: float | None = None) -> tuple[dict | None, int]:
+    """The next venue, in the site's order, that has a current published headline and card (accepted
+    within ``HEAD_MAX_AGE_S`` of ``now``, the clock by default), and the turn after it; a card whose
+    headline is a price claim only for a venue whose prices are checked, and a best price only for a
+    venue whose network fee is known. The venue as ``{"slug", "name", "head", "photo"}``, or None with
+    the turn unchanged."""
+    now = time.time() if now is None else now
     order = [v["slug"] for v in VENUES]
     heads = (published or {}).get("venues") or {}
     for i in range(len(order)):
         slug = order[(turn + i) % len(order)]
-        head = (heads.get(slug) or {}).get("head")
+        entry = heads.get(slug) or {}
+        head = entry.get("head")
         if not head or slug not in card_v or (head.get("rule") not in CHECKABLE_LEADS
                                               and slug.replace("-", "") not in (checked or set())):
+            continue
+        # 30 Nov 2026: model.NETWORK_FEE allows a best-price claim only on a measured or documented
+        # fee; Kora's and Rocky's are assumed, and nothing in the venue post says so
+        if head.get("rule") in PRICE_HEADS and not fee_known(slug.replace("-", "")):
+            log.info("venue post: %s passed over, its best-price headline rests on an assumed network fee", slug)
+            continue
+        if why := _stale_head(entry, card_v[slug], now):
+            log.info("venue post: %s passed over, %s", slug, why)
             continue
         name = next(v["name"] for v in VENUES if v["slug"] == slug)
         return ({"slug": slug, "name": name, "head": head,
@@ -155,9 +215,9 @@ def pick_venue(published: dict, turn: int, card_v: dict[str, int],
 
 
 def venue_post(published: dict, turn: int, card_v: dict[str, int],
-               checked: set[str] | None = None) -> tuple[Post | None, int]:
+               checked: set[str] | None = None, now: float | None = None) -> tuple[Post | None, int]:
     """The next venue's card and headline (``pick_venue``), and the turn after it."""
-    v, turn = pick_venue(published, turn, card_v, checked)
+    v, turn = pick_venue(published, turn, card_v, checked, now)
     if v is None:
         return None, turn
     name, slug, head = v["name"], v["slug"], v["head"]
@@ -169,70 +229,115 @@ def venue_post(published: dict, turn: int, card_v: dict[str, int],
 # === Wednesday: best execution over the week ===============================
 
 def read_exec(directory: Path, now: int) -> list[dict]:
-    """The hourly samples (exec_history.py) of the last seven days."""
-    out = []
+    """The hourly samples (exec_history.py) of the last seven days. A line that does not parse (a
+    write cut short) is skipped and logged once: 30 Nov 2026, one such line raised here and stopped
+    every X draft and Wednesday's post for as long as its file stayed in the window."""
+    out, bad = [], []
     for k in range(8):
         path = directory / (datetime.fromtimestamp(now - k * 86400, UTC).strftime("%Y-%m-%d") + ".jsonl")
         if not path.exists():
             continue
-        for line in path.read_text().splitlines():
-            s = json.loads(line)
-            if s["t"] >= now - WEEK_S:
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                s = json.loads(line)
+                ok = isinstance(s, dict) and isinstance(s.get("t"), (int, float)) and isinstance(s.get("rows"), list)
+            except ValueError:
+                ok = False
+            if not ok:
+                bad.append(f"{path.name}:{n}")
+            elif s["t"] >= now - WEEK_S:
                 out.append(s)
+    if bad:
+        log.warning("exec history: %d unreadable line(s) skipped: %s", len(bad), ", ".join(bad[:5]))
     return sorted(out, key=lambda s: s["t"])
+
+
+def _compared(s: dict) -> set[str]:
+    return set((s.get("venues") or {}).get(EXEC_PAIR) or [])
 
 
 def execution_stats(samples: list[dict], checked: set[str] | None = None) -> dict | None:
     """For a CC order at each size: which venue returned the most, net of network fees, how often.
-    Samples from ``EXEC_SINCE`` on; with ``checked``, a sample a venue outside it won is not counted.
+    Samples from ``EXEC_SINCE`` on, and only the hours in which every venue of the deep set
+    (``DEEP_SHARE``) was read. A share is over every check of its size; with ``checked``, the checks a
+    venue outside it won are one remainder (``OTHER``), and a size where that remainder passes
+    ``OTHER_MAX_PCT`` has no row. ``checked`` is today's set, applied to the whole week.
     ``{"span", "rows": [(size, [(venue, percent), ...], median edge in %)], "assumed": [names],
-    "fee": the assumed fee or None}``; None with too little history."""
+    "fee": the assumed fee or None, "joined", "hours": (counted, of), "named_today", "other"}``; None
+    with too little history or no row."""
     samples = [s for s in samples if s["t"] >= EXEC_SINCE]
     if len(samples) < MIN_EXEC_HOURS:
         return None
+    seen = Counter(v for s in samples for v in _compared(s))
+    deep = {v for v, k in seen.items() if k >= DEEP_SHARE * len(samples)}
+
+    def complete(s: dict) -> bool:
+        # ``read`` (the venues read that tick, from 30 Nov 2026) where the sample has it: a venue read
+        # but quoting nothing on the pair is a real absence, not a gap
+        got = set(s["read"]) if isinstance(s.get("read"), list) else _compared(s)
+        return deep <= got
+
+    kept = [s for s in samples if complete(s)]
+    if len(kept) < len(samples):
+        log.info("execution: %d of %d hours left out, a venue of %s not read", len(samples) - len(kept),
+                 len(samples), ", ".join(sorted(deep)))
+    if len(kept) < MIN_EXEC_HOURS:
+        return None
     wins: dict[int, Counter] = defaultdict(Counter)
     edges: dict[int, list[float]] = defaultdict(list)
-    for s in samples:
+    for s in kept:
         for pair, _side, size, _best, _edge, best_net, edge_net in s["rows"]:
-            if pair == EXEC_PAIR and size in EXEC_SIZES and best_net and (checked is None or best_net in checked):
-                wins[size][best_net] += 1
-                edges[size].append(edge_net)
-    if not wins:
-        return None
+            if pair == EXEC_PAIR and size in EXEC_SIZES and best_net:
+                named = checked is None or best_net in checked
+                wins[size][best_net if named else OTHER] += 1
+                if named:
+                    edges[size].append(edge_net)
     rows = []
     for size in EXEC_SIZES:
-        c = wins.get(size)
-        if c:
-            n = sum(c.values())
-            rows.append((size, [(v, k * 100 / n) for v, k in c.most_common()],
-                         statistics.median(edges[size]) / 100))
+        c = Counter(wins.get(size) or {})
+        n = sum(c.values())
+        if not n:
+            continue
+        other = c.pop(OTHER, 0) * 100 / n
+        if other > OTHER_MAX_PCT or not c:
+            log.info("execution: no $%d row, venues outside today's check won %.1f%% of its checks", size, other)
+            continue
+        ranked = sorted([(v, k * 100 / n) for v, k in c.items()] + ([(OTHER, other)] if other else []),
+                        key=lambda x: (-x[1], x[0] == OTHER))
+        rows.append((size, ranked, statistics.median(edges[size]) / 100))
+    if not rows:
+        return None
     # a venue first compared a day or more into the window: the week's share understates it (Kora, added
-    # 23.11, showed 5% for the week and 24% over its own hours), so its share over those hours goes alongside
+    # 23.11, showed 5% for the week and 24% over its own hours), so its share over those hours goes
+    # alongside. New means absent from every sample for ``JOINED_MIN_S`` first, not back from an outage
     first: dict[str, int] = {}
     for s in samples:
-        for v in (s.get("venues") or {}).get(EXEC_PAIR, []):
+        for v in _compared(s):
             first.setdefault(v, s["t"])
     joined = []
     for v, t0 in sorted(first.items(), key=lambda x: x[1]):
-        if t0 - samples[0]["t"] < 86400 or (checked is not None and v not in checked):
+        if t0 - samples[0]["t"] < JOINED_MIN_S or (checked is not None and v not in checked):
             continue
-        own = [s for s in samples if v in (s.get("venues") or {}).get(EXEC_PAIR, [])]
+        own = [s for s in kept if v in _compared(s)]
         won = []
         for size in EXEC_SIZES:
             c = Counter(bn for s in own for pair, _side, sz, _b, _e, bn, _en in s["rows"]
-                        if pair == EXEC_PAIR and sz == size and bn and (checked is None or bn in checked))
+                        if pair == EXEC_PAIR and sz == size and bn)
             if c[v]:
                 won.append((size, c[v] * 100 / sum(c.values())))
         if won:
             joined.append((v, t0, won))
     # the venues compared on the pair whose network fee is assumed, named in the closing line
     fees = samples[-1].get("network_fee") or {}
-    compared = {v for s in samples for v in (s.get("venues") or {}).get(EXEC_PAIR, [])}
+    compared = {v for s in samples for v in _compared(s)}
     assumed = sorted(NAMES.get(v, v) for v, f in fees.items()
                      if f.get("basis") == "assumed" and (v in compared or not compared))
     return {"span": _span(samples[-1]["t"] - samples[0]["t"]), "rows": rows, "assumed": assumed,
             "fee": next((f for f in fees.values() if f.get("basis") == "assumed"), None) if assumed else None,
-            "joined": joined}
+            "joined": joined, "hours": (len(kept), len(samples)), "named_today": checked is not None,
+            "other": any(v == OTHER for _, ranked, _ in rows for v, _ in ranked)}
 
 
 def share(pct: float) -> str:
@@ -243,6 +348,18 @@ def share(pct: float) -> str:
     if 99 < pct < 100:
         return "99%"
     return f"{int(pct + 0.5)}%"
+
+
+def peg_share(frac: float) -> str:
+    """The share of readings within the band, never rounded up: 100% only when every reading was in
+    (30 Nov 2026: six readings out of 2,016 read "100%" beside "furthest −1.20% held 30 min"), one
+    decimal from 99% so a coin that held 99.7% and one that held 99.0% read apart."""
+    pct = frac * 100
+    if pct >= 100:
+        return "100%"
+    if pct >= 99:
+        return f"{math.floor(pct * 10) / 10:.1f}%"
+    return "under 1%" if 0 < pct < 1 else f"{math.floor(pct)}%"
 
 
 def joined_note(st: dict, short: bool = False) -> list[str]:
@@ -284,10 +401,24 @@ def execution_post(samples: list[dict], checked: set[str] | None = None) -> Post
         lines.append(line)
     if st.get("joined"):
         lines += [""] + [n + "." for n in joined_note(st)]
-    note = ("Buys and sells of CC for USDCx, checked every hour. Pool fees, price impact and each venue's "
-            "network fee included") + assumed_fee_note(st)
-    lines += ["", note + ".", f'🔗 <a href="{SITE}/#execution">Live best execution</a>']
+    note = ("Buys and sells of CC for USDCx, checked every hour" + hours_note(st)
+            + ". Pool fees, price impact and each venue's network fee included") + assumed_fee_note(st)
+    lines += ["", note + "." + named_note(st), f'🔗 <a href="{SITE}/#execution">Live best execution</a>']
     return Post("execution", "\n".join(lines))
+
+
+def hours_note(st: dict) -> str:
+    """"; 150 of 168 hours counted, the rest missed a venue's prices", or "" when every hour counts."""
+    kept, of = st.get("hours") or (0, 0)
+    return f"; {kept} of {of} hours counted, the rest missed a venue's prices" if kept < of else ""
+
+
+def named_note(st: dict) -> str:
+    """Who may be named, as of today (30 Nov 2026: the set applies to the whole week's hours)."""
+    if not st.get("named_today"):
+        return ""
+    return (" Venues are named only when their quotes passed today's check"
+            + ("; the rest are counted as other venues." if st.get("other") else "."))
 
 
 # === Friday: pegs and premiums over the week ===============================
@@ -313,19 +444,23 @@ def pegs_stats(history: dict, tokens: list[dict], symbols: dict[str, str], now: 
     span = _span(ts[-1] - ts[lo])
     stable, ref = [], []
     for key, col in (history.get("premium") or {}).items():
+        ticks = [t for t in ts[lo:] if t >= since.get(key, 0)]
         pts = [(t, v) for t, v in zip(ts[lo:], col[lo:]) if v is not None and t >= since.get(key, 0)]
         if len(pts) < 100 or key in quiet:
             continue
+        if len(pts) < PEG_MIN_COVER * len(ticks):
+            log.info("pegs: %s left out, read on %d of %d ticks", key, len(pts), len(ticks))
+            continue
         name = symbols.get(key, key)
+        # a shorter run than the post's span, from its last method step: the line says since when
+        after = (f" (since {datetime.fromtimestamp(since[key], UTC).strftime('%-d %b')})"
+                 if since.get(key, 0) > ts[lo] + 86400 else "")
         if key in STABLES and liq.get(key, 0) >= MIN_LIQUIDITY_USD:
             inside = sum(abs(v) <= PEG_BAND for _, v in pts) / len(pts)
             worst_t, worst = held_worst(pts, HELD_SAMPLES)
-            stable.append((inside, name, worst, worst_t))
+            stable.append((inside, name + after, worst, worst_t))
         elif key in REFERENCES and (key == "CC" or liq.get(key, 0) >= MIN_LIQUIDITY_USD):
-            label = REFERENCES[key][1]
-            if since.get(key, 0) > ts[lo] + 86400:  # a shorter run than the post's span
-                label += f" (since {datetime.fromtimestamp(since[key], UTC).strftime('%-d %b')})"
-            ref.append((name, label, statistics.median(v for _, v in pts)))
+            ref.append((name, REFERENCES[key][1] + after, statistics.median(v for _, v in pts)))
     if not stable and not ref:
         return None
     return {"span": span, "stable": sorted(stable, key=lambda x: (-x[0], x[1])),
@@ -339,7 +474,7 @@ def pegs_post(history: dict, tokens: list[dict], symbols: dict[str, str], now: i
         return None
     lines = [f"💵 <b>Stablecoins on Canton</b>, {st['span']}"]
     for inside, name, worst, worst_t in st["stable"]:
-        line = f"{html.escape(name)}: within 0.5% of $1 {inside * 100:.0f}% of the time"  # Telegram HTML
+        line = f"{html.escape(name)}: within 0.5% of $1 {peg_share(inside)} of the time"  # Telegram HTML
         if abs(worst) > PEG_BAND:
             line += f", furthest {signed(worst, 2)} held 30 min ({_day(worst_t)})"
         lines.append(line)
