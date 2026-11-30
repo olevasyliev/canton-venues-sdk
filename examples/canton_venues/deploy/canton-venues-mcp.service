@@ -14,6 +14,23 @@ Restart=always
 RestartSec=10
 MemoryMax=200M
 CPUQuota=25%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. Internet-facing: it reads the web
+# root's API files and the market archive, and writes only its call log (mcp-calls.jsonl, rotated to
+# mcp-calls.jsonl.1 by a rename in the same directory, so the directory is writable, not just the
+# file). The web root, /opt (the .env, the venv, the releases) and the rest are read-only to it. A call
+# log in a directory of its own would narrow this to that directory (a change in mcp_server.py).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues-state
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount
 
 [Install]
 WantedBy=multi-user.target

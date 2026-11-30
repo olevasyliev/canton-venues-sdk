@@ -1,3 +1,15 @@
+# Follow-up that needs the founder (30 Nov 2026, audit C-4), not done here because it changes owners
+# and the .env on the server: this is the one service strangers post to, and it runs as root with the
+# whole shared .env (the Telegram bot token, Cantex, Temple, OneSwap and Arkiv keys). The fix:
+#   1. a system user of its own (useradd --system --no-create-home canton-contact), owner of
+#      /opt/canton-venues/contact.jsonl and nothing else;
+#   2. an env file of its own, /opt/canton-venues/contact.env (root, chmod 600: systemd reads it before
+#      it drops to the user), holding TELEGRAM_BOT_TOKEN and CONTACT_CHAT_ID only;
+#   3. here: User=canton-contact, EnvironmentFile=-/opt/canton-venues/contact.env in place of .env.
+# The MCP server loads no .env already, but as root it can read it: a user of its own (canton-mcp,
+# reading the web root, writing only its call log) leaves it holding no secret at all. The collector
+# and the timers keep the main .env, each later with only what its unit's comment names.
+
 [Unit]
 Description=Canton Venues contact form: stores each message and forwards it to Telegram
 After=network-online.target
@@ -13,6 +25,22 @@ Restart=always
 RestartSec=10
 MemoryMax=60M
 CPUQuota=10%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It writes one file, contact.jsonl,
+# and that file alone is writable (deploy.sh creates it when missing; a service sealed like this cannot).
+# The file is made writable when the service starts: move or rotate it only with the service stopped,
+# then start it again. A message that cannot be stored is still forwarded (contact.py).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/opt/canton-venues/contact.jsonl
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount
 
 [Install]
 WantedBy=multi-user.target

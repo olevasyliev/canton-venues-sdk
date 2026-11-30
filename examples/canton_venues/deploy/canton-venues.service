@@ -11,8 +11,31 @@ EnvironmentFile=-/opt/canton-venues/.env
 ExecStart=/opt/canton-venues/.venv/bin/python collect.py --out /var/www/canton-venues --interval 300
 Restart=always
 RestartSec=30
+# Python ends at SIGTERM at once; a stop stuck past this (a hung read) is killed rather than holding a
+# deploy's restart for systemd's default 90 s (30 Nov 2026)
+TimeoutStopSec=20
 MemoryMax=300M
 CPUQuota=25%
+# Hardening, 30 Nov 2026 (audit C-4). Still root with the shared .env: a user of its own and a split
+# .env need the founder (canton-venues-contact.service says how). Everything is read-only but the
+# paths below; /home and /root are hidden, /tmp is private. No mount calls: root keeps CAP_SYS_ADMIN,
+# which could remount the read-only paths otherwise (systemd.exec(5) on ReadWritePaths=).
+# The collector writes the site (api/v1, venue pages and cards, the publish guard) and its records
+# off the web root (exec history, market archive, pools_still, exit_worst, cc_instrument, supply,
+# channel and X state). Fonts come from the release (fonts/), packages from the venv: both read-only.
+# "-": a missing path never stops the start. Check: systemd-analyze verify, then a restart.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues -/var/www/canton-venues-state
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount
 
 [Install]
 WantedBy=multi-user.target

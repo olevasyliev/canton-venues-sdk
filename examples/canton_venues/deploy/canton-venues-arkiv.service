@@ -13,3 +13,17 @@ ExecStart=/opt/canton-venues/.venv/bin/python arkiv_log.py --api /var/www/canton
 TimeoutStartSec=300
 MemoryMax=150M
 CPUQuota=20%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It reads the API files and writes
+# arkiv.json beside them (a temp file, then a rename: the directory is writable, not just the file).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues/api/v1
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount

@@ -10,7 +10,11 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = [
-    "cantex-sdk @ git+https://github.com/caviarnine/cantex_sdk",
+    # Pinned 30 Nov 2026 to the head of its default branch (main, = tag v0.4.3), from
+    # `git ls-remote https://github.com/caviarnine/cantex_sdk`: unpinned, every deploy's pip run (as
+    # root, on the server) could install whatever that third-party repo's main held that day (audit C-5).
+    # To bump: read the diff since this commit, run the tests, put the new SHA here.
+    "cantex-sdk @ git+https://github.com/caviarnine/cantex_sdk@af10dd7baeed6ba0ddebc5364fb9f50dea62ae5e",
     "httpx>=0.27",
 ]
 

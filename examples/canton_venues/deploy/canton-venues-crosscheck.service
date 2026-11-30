@@ -13,3 +13,17 @@ ExecStart=/opt/canton-venues/.venv/bin/python crosscheck.py --published /var/www
 TimeoutStartSec=600
 MemoryMax=100M
 CPUQuota=10%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It reads the web root and writes
+# only crosscheck.json in the state directory (a temp file, then a rename).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues-state
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount

@@ -31,10 +31,22 @@ books unread, failing ticks, an empty snapshot. Every message ends with what to 
 or not and from the first half hour, is in summary.json, which the maintainer's session-start report
 reads.
 
+Since 2026-11-30 it also looks at the box it runs on (audit C-6), four checks summary.json cannot show,
+each its own incident: one message when it starts, ending with what to do, one when it clears, no
+reminders. Each is switched off by its env var set to 0 (``BOX``):
+
+- free disk under 2 GB or 5% on the disk holding the state directory (``WATCHDOG_DISK``);
+- the quote service (canton-venues-mcp) not answering a local quote on two runs in a row
+  (``WATCHDOG_MCP``): /api/v1/quote, /api/v1/check and every MCP tool run on it;
+- exit.json, execution.json, pools.json or tokens.json written over 30 min before a fresh snapshot
+  (``WATCHDOG_FILES``): the tick writes them first, some inside a try/except that only logs;
+- a canton-venues unit marked failed for over an hour (``WATCHDOG_UNITS``): an hourly job that
+  failed once and passed its next run is not told.
+
 The bot and chat are the pair contact.py and crosscheck.py use (TELEGRAM_BOT_TOKEN, CONTACT_CHAT_ID
-from the server's .env). What was last sent lives in ``--state`` (off the web root), so a restart
-never repeats an alert. Written after the 13–14 Oct outage: a new empty Cantex pool failed every
-tick for 22 hours and nothing told us.
+from the server's .env). What was last sent lives in ``--state`` (off the web root; the box's
+incidents under ``box``), so a restart never repeats an alert. Written after the 13–14 Oct outage: a
+new empty Cantex pool failed every tick for 22 hours and nothing told us.
 
     python watchdog.py --state /var/www/canton-venues-state/watchdog.json
     python watchdog.py --state ... --dry-run      # print, send nothing, keep the state
@@ -46,8 +58,12 @@ import argparse
 import html
 import json
 import logging
+import os
+import shutil
+import subprocess
+import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -75,6 +91,35 @@ FLAKY_TICKS_1H = 3
 # trouble keys that are not a venue (a core venue's key is its bare id)
 NOT_VENUE = ("temple_book", "error", "flaky", "empty", "unreadable")
 NAMES = {"poolparty": "Pool Party", "oneswap": "OneSwap", "rocky_perp": "Rocky perps"}
+
+# --- the box itself (30 Nov 2026, audit C-6) ------------------------------------------------------
+API_DIR = Path("/var/www/canton-venues/api/v1")
+# the disk is shared with other projects (38 GB, 79% used on 30 Nov 2026); a full one stops the
+# collector at its next write and can tear the market archive mid-append
+DISK_MIN_FREE = 2 * 1024**3
+DISK_MIN_SHARE = 0.05
+# The founder declined "watch /mcp" on 3 Nov 2026: a probe of the public endpoint. This is not that:
+# one GET on 127.0.0.1, never through nginx (so in no access log), of the paid quote path's own code,
+# the process behind /api/v1/quote, /api/v1/check and every MCP tool. One failure is a restart (every
+# deploy restarts it); two runs in a row (ten minutes apart) is an incident.
+MCP_URL = "http://127.0.0.1:8097/quote?sell=CC&buy=USDCx&amount_usd=1000"
+# written by every tick before summary.json, exit.json inside a try/except that only logs (collect.py):
+# a fresh snapshot with one of these this much older means its write failed and only the journal knows
+WATCHED_FILES = ("exit.json", "execution.json", "pools.json", "tokens.json")
+FILE_BEHIND_S = 30 * 60
+# a oneshot stays "failed" until its next run: an hour and more is a job that failed twice in a row
+# (hourly: quote check, Arkiv) or a daily one that failed; one hourly failure is not worth a message
+UNIT_HOLD_S = 65 * 60
+UNIT_NAMES = {"canton-venues.service": "the collector", "canton-venues-mcp.service": "the quote and MCP server",
+              "canton-venues-contact.service": "the contact form",
+              "canton-venues-quotecheck.service": "the hourly quote check, which the channel's alerts wait on",
+              "canton-venues-arkiv.service": "the hourly Arkiv log", "canton-venues-crosscheck.service":
+              "the daily cross-check", "canton-venues-weekly.service": "the weekly card",
+              "canton-venues-study.service": "the daily spread study"}
+# check -> (env var that turns it off when 0, runs in a row before it is an incident, seconds held)
+BOX = {"disk": ("WATCHDOG_DISK", 1, 0), "mcp": ("WATCHDOG_MCP", 2, 0),
+       "files": ("WATCHDOG_FILES", 1, 0), "units": ("WATCHDOG_UNITS", 1, UNIT_HOLD_S)}
+BOX_ACT = "\nWhat to do: open a Canton session so it gets looked at."
 
 
 def _name(v: str) -> str:
@@ -214,49 +259,225 @@ def check(summary: dict | None, state: dict, now: datetime,
     return "\n".join(lines) + ACT, {"alerted": now_s, "kind": "stale", "last_t": last}
 
 
+# --- the box itself (30 Nov 2026) -----------------------------------------------------------------
+# Each check gives its troubles (key -> line), {} when all is well, or None when it could not look
+# (no such directory, no systemctl): an incident already told then stands as it was, never "cleared".
+
+def disk_trouble(path: Path) -> dict[str, str] | None:
+    try:
+        u = shutil.disk_usage(path)
+    except OSError:
+        return None
+    if u.free >= DISK_MIN_FREE and u.free >= DISK_MIN_SHARE * u.total:
+        return {}
+    return {"disk": f"{u.free / 1024**3:.1f} GB free of {u.total / 1024**3:.0f} GB ({u.free / u.total:.0%}) "
+                    "on the disk holding the site's records."}
+
+
+def mcp_trouble(url: str = MCP_URL) -> dict[str, str]:
+    # no proxy, whatever the environment says: this is the service on this box
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=10) as r:
+            if r.status == 200:
+                return {}
+            why = f"HTTP {r.status}"
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read().decode(errors="replace")[:200]
+        except Exception:  # noqa: BLE001
+            body = ""
+        why = f"HTTP {exc.code}" + (f" {body}" if body else "")
+    except Exception as exc:  # noqa: BLE001
+        why = f"{type(exc).__name__}: {getattr(exc, 'reason', '') or exc}"
+    return {"mcp": f"A quote asked on the box itself failed: {html.escape(why[:300])}."}
+
+
+def files_trouble(api: Path, summary: dict | None, now_s: float) -> dict[str, str] | None:
+    t = (summary or {}).get("t")
+    if not isinstance(t, int | float) or now_s - t > STALE_S or not api.is_dir():
+        return None  # the snapshot is old itself (told above), or this box has no API files
+    out = {}
+    for name in WATCHED_FILES:
+        try:
+            written = (api / name).stat().st_mtime
+        except OSError:
+            out[f"files:{name}"] = f"{name} is missing."
+            continue
+        if t - written > FILE_BEHIND_S:
+            out[f"files:{name}"] = f"{name} last written {_when(written)}, {_ago(t - written)} before the snapshot."
+    return out
+
+
+def units_trouble(run_cmd: Callable = subprocess.run) -> dict[str, str] | None:
+    try:
+        r = run_cmd(["systemctl", "--failed", "--no-legend", "--plain", "--no-pager", "canton-venues*"],
+                    capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None  # no systemctl here (a laptop, a container): nothing known
+    if r.returncode != 0:
+        return None
+    out = {}
+    for line in r.stdout.splitlines():
+        unit = (line.replace("●", " ").split() or [""])[0]
+        if unit.startswith("canton-venues"):
+            what = UNIT_NAMES.get(unit)
+            out[f"units:{unit}"] = html.escape(unit) + (f" ({what})" if what else "") + " is marked failed."
+    return out
+
+
+def check_on(name: str, env: Mapping[str, str] = os.environ) -> bool:
+    return env.get(BOX[name][0], "1").strip().lower() not in ("0", "off", "no", "false")
+
+
+def probe_box(summary: dict | None, now: datetime, state_dir: Path, api: Path = API_DIR,
+              mcp_url: str = MCP_URL, env: Mapping[str, str] = os.environ,
+              run_cmd: Callable = subprocess.run) -> dict[str, dict[str, str] | None]:
+    """What each check that is on finds now (a check switched off is left out)."""
+    found: dict[str, dict[str, str] | None] = {}
+    if check_on("disk", env):
+        found["disk"] = disk_trouble(state_dir)
+    if check_on("mcp", env):
+        found["mcp"] = mcp_trouble(mcp_url)
+    if check_on("files", env):
+        found["files"] = files_trouble(api, summary, now.timestamp())
+    if check_on("units", env):
+        found["units"] = units_trouble(run_cmd)
+    return found
+
+
+def _box_text(check: str, lines: list[str]) -> str:
+    body = "\n".join(lines)
+    if check == "disk":
+        return (f"<b>cantonvenues.com: the server's disk is nearly full</b>\n{body}\nA full disk stops the "
+                "collector at its next write; the box's other projects share this disk." + BOX_ACT)
+    if check == "mcp":
+        return (f"<b>cantonvenues.com: the quote service is not answering</b>\n{body}\n/api/v1/quote, "
+                "/api/v1/check and the MCP tools (Claude, ChatGPT) run on it." + ACT)
+    if check == "files":
+        return (f"<b>cantonvenues.com: part of the data is not refreshing</b>\n{body}\nThe snapshot is fresh, "
+                "so the site looks live while these files are old." + ACT)
+    return f"<b>cantonvenues.com: a background job failed</b>\n{body}" + BOX_ACT
+
+
+def _box_clear(check: str, keys: list[str], since: float, now_s: float) -> str:
+    took = _ago(now_s - since)
+    if check == "disk":
+        return f"<b>cantonvenues.com: disk space is fine again</b>\nOver 2 GB and 5% free; short for {took}."
+    if check == "mcp":
+        return f"<b>cantonvenues.com: the quote service answers again</b>\nOut for {took}."
+    names = ", ".join(html.escape(k.partition(":")[2]) for k in keys)
+    if check == "files":
+        return f"<b>cantonvenues.com: the data is whole again</b>\n{names} written again, after {took}."
+    return f"<b>cantonvenues.com: no failed job now</b>\n{names} ran again, {took} after it was first seen failed."
+
+
+def box_check(prev: dict, found: dict[str, dict[str, str] | None], now_s: float
+              ) -> tuple[list[tuple[str, dict]], dict]:
+    """The box's incidents: the messages to send, each with the state entries to put back if it is not
+    delivered (so the next run tries again), and the state to keep. An entry is ``{"since", "n"}``
+    (first seen, runs in a row) and ``told`` once its message went out."""
+    new = {k: v for k, v in prev.items() if found.get(k.partition(":")[0]) is None}  # checks that did not look
+    messages: list[tuple[str, dict]] = []
+    for check, troubles in found.items():
+        if troubles is None:
+            continue
+        _, runs, hold = BOX[check]
+        told: list[str] = []
+        undo: dict = {}
+        for key, line in sorted(troubles.items()):
+            p = prev.get(key) or {}
+            e = {"since": p.get("since", now_s), "n": p.get("n", 0) + 1}
+            if p.get("told"):
+                e["told"] = p["told"]
+            elif e["n"] >= runs and now_s - e["since"] >= hold:
+                undo[key] = dict(e)
+                e["told"] = now_s
+                told.append(line)
+            new[key] = e
+        if told:
+            messages.append((_box_text(check, told), undo))
+        gone = sorted(k for k, p in prev.items() if k.partition(":")[0] == check and k not in troubles)
+        cleared = [k for k in gone if prev[k].get("told")]  # never told: a blip, dropped without a word
+        if cleared:
+            since = min(prev[k].get("since", now_s) for k in cleared)
+            messages.append((_box_clear(check, cleared, since, now_s), {k: prev[k] for k in cleared}))
+    return messages, new
+
+
 def run(state_path: Path, now: datetime | None = None,
         get: Callable[[], tuple[dict | None, str | None]] = fetch,
-        deliver: Callable[[str], bool] = send) -> str | None:
-    """One check; sends at most one message and keeps the state for the next run."""
+        deliver: Callable[[str], bool] = send,
+        box: Callable[[dict | None, datetime], dict] | None = None) -> str | None:
+    """One check; sends at most one message about the site (and one per incident of the box when ``box``
+    looks at it) and keeps the state for the next run. Returns the site's message when it was sent."""
     now = now or datetime.now(UTC)
     try:
         state = json.loads(state_path.read_text())
     except (OSError, ValueError):
         state = {}
+    if not isinstance(state, dict):
+        state = {}
+    held = state.get("box") if isinstance(state.get("box"), dict) else {}
+    site = {k: v for k, v in state.items() if k != "box"}
     summary, error = get()
-    text, new_state = check(summary, state, now, error)
+    text, new_site = check(summary, site, now, error)
+    sent = None
     if text is None:
-        log.info("nothing to send: %s", "fresh" if not new_state else "stale, already reported")
+        log.info("nothing to send: %s", "fresh" if not new_site else "stale, already reported")
     elif deliver(text):
         log.info("sent: %s", text.splitlines()[0])
+        sent = text
     else:
         # not delivered: keep the old state, so the next run tries again
         log.warning("not sent, will retry next run: %s", text.splitlines()[0])
-        return None
+        new_site = site
+    new_box = held
+    if box is not None:
+        messages, new_box = box_check(held, box(summary, now), now.timestamp())
+        for msg, undo in messages:
+            if deliver(msg):
+                log.info("sent: %s", msg.splitlines()[0])
+            else:
+                log.warning("not sent, will retry next run: %s", msg.splitlines()[0])
+                new_box.update(undo)
+    new_state = new_site | ({"box": new_box} if new_box else {})
     if new_state != state:
         tmp = state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(new_state))
         tmp.replace(state_path)
-    return text
+    return sent
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--state", type=Path, required=True, help="what was last sent, kept between runs")
     ap.add_argument("--url", default=URL, help="the live summary.json")
+    ap.add_argument("--api", type=Path, default=API_DIR, help="the API files on this box (their age)")
+    ap.add_argument("--mcp-url", default=MCP_URL, help="a quote from the local MCP server")
     ap.add_argument("--dry-run", action="store_true", help="print the message, send nothing")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+    def box(summary: dict | None, now: datetime) -> dict:
+        return probe_box(summary, now, args.state.parent, args.api, args.mcp_url)
+
     if args.dry_run:
         try:
             state = json.loads(args.state.read_text())
         except (OSError, ValueError):
             state = {}
         summary, error = fetch(args.url)
-        text, _ = check(summary, state, datetime.now(UTC), error)
+        now = datetime.now(UTC)
+        text, _ = check(summary, {k: v for k, v in state.items() if k != "box"}, now, error)
         print(text if text is not None else f"nothing to send; snapshot {_when((summary or {}).get('t', 0))}")
+        found = box(summary, now)
+        print("box:", json.dumps(found))
+        held = state.get("box") if isinstance(state.get("box"), dict) else {}
+        for msg, _ in box_check(held, found, now.timestamp())[0]:
+            print(msg)
         return
-    run(args.state, get=lambda: fetch(args.url))
+    run(args.state, get=lambda: fetch(args.url), box=box)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 [Unit]
-Description=Canton Venues watchdog: one Telegram message to the owner when the live snapshot is over 30 min old, one when it is fresh again
+Description=Canton Venues watchdog: one Telegram message to the owner when the live snapshot is over 30 min old, one when it is fresh again; also the box (disk, the quote service, stale API files, failed units)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,9 +7,30 @@ Wants=network-online.target
 Type=oneshot
 WorkingDirectory=/opt/canton-venues/current/examples/canton_venues
 Environment=PYTHONUNBUFFERED=1
-# TELEGRAM_BOT_TOKEN and CONTACT_CHAT_ID (the owner's chat with @cantonvenuesbot), as contact.py (chmod 600)
+# TELEGRAM_BOT_TOKEN and CONTACT_CHAT_ID (the owner's chat with @cantonvenuesbot), as contact.py (chmod 600).
+# WATCHDOG_DISK, WATCHDOG_MCP, WATCHDOG_FILES, WATCHDOG_UNITS=0 there (or Environment= here) turn
+# off that check of the box (watchdog.py, 30 Nov 2026)
 EnvironmentFile=-/opt/canton-venues/.env
 ExecStart=/opt/canton-venues/.venv/bin/python watchdog.py --state /var/www/canton-venues-state/watchdog.json
-TimeoutStartSec=60
+# 30 Nov 2026: the box's checks add a 10 s probe, a systemctl call and up to a few more messages at
+# 15 s each when Telegram is slow; past this the run is killed and marked failed
+TimeoutStartSec=180
 MemoryMax=60M
 CPUQuota=10%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It writes only watchdog.json in the
+# state directory (a temp file, then a rename). Its checks of the box read and write nothing else:
+# free disk is a statfs, the API files' age a stat, the quote probe a GET to 127.0.0.1 (AF_INET),
+# and systemctl --failed asks systemd over its socket in /run (AF_UNIX; a socket is reachable on a
+# read-only mount).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues-state
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount

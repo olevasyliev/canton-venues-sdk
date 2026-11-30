@@ -14,3 +14,17 @@ ExecStart=/opt/canton-venues/.venv/bin/python quotecheck.py --api /var/www/canto
 TimeoutStartSec=900
 MemoryMax=150M
 CPUQuota=20%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It writes quotecheck.json in the
+# API directory and quote_check.json and quotecheck_alerts.json in the state directory.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues/api/v1 -/var/www/canton-venues-state
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount

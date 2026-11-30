@@ -11,3 +11,17 @@ ExecStart=/opt/canton-venues/.venv/bin/python weekly.py --api /var/www/canton-ve
 TimeoutStartSec=1200
 MemoryMax=200M
 CPUQuota=25%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It writes the weekly pages and card
+# (weekly/), api/v1/volume.json, and the venues' trade counts in the state directory.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues -/var/www/canton-venues-state
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount

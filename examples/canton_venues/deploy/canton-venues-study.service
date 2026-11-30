@@ -13,3 +13,18 @@ ExecStart=/opt/canton-venues/.venv/bin/python spread_study.py --out /var/www/can
 TimeoutStartSec=5400
 MemoryMax=300M
 CPUQuota=25%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It writes spreads.json under the
+# web root, and it drives a Collector, whose reads write cc_instrument.json and supply.json to the
+# state directory: the collector's two paths, so a collector change never breaks the study.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues -/var/www/canton-venues-state
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount

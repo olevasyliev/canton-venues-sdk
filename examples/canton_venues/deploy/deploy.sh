@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy Canton Venues from a git ref, never from the working tree.
 #   examples/canton_venues/deploy/deploy.sh [ref]     (default: HEAD)
-# No secrets: every source the collector reads is public.
+# Prints no secrets: the server's .env stays on the server and nothing here reads it.
 set -euo pipefail
 
 SERVER="${VENUES_SERVER:-root@46.225.216.13}"
@@ -42,14 +42,16 @@ ssh "$SERVER" "
     current/examples/canton_venues/deploy/canton-venues-watchdog.service current/examples/canton_venues/deploy/canton-venues-watchdog.timer \
     current/examples/canton_venues/deploy/canton-venues-quotecheck.service current/examples/canton_venues/deploy/canton-venues-quotecheck.timer \
     current/examples/canton_venues/deploy/canton-venues-arkiv.service current/examples/canton_venues/deploy/canton-venues-arkiv.timer /etc/systemd/system/
-  # (re)install the vhost only when the repo's conf-version changes; certbot then adds TLS
-  if ! grep -q \"\$(head -1 current/examples/canton_venues/deploy/nginx.conf)\" /etc/nginx/sites-available/canton-venues 2>/dev/null; then
-    install -m 644 current/examples/canton_venues/deploy/nginx.conf /etc/nginx/sites-available/canton-venues
-    ln -sfn /etc/nginx/sites-available/canton-venues /etc/nginx/sites-enabled/canton-venues
-    nginx -t && systemctl reload nginx
-    certbot --nginx -d $HOST -d www.$HOST --keep-until-expiring --non-interactive --agree-tos --register-unsafely-without-email --redirect
-    certbot --nginx -d $OLD_HOST --non-interactive --agree-tos --register-unsafely-without-email --reinstall --redirect
-  fi
+  # the units' ReadWritePaths (30 Nov 2026) name these: a hardened service cannot create them itself,
+  # so they are made here when missing (never truncated, never re-owned)
+  mkdir -p /var/www/canton-venues-state
+  test -e /opt/canton-venues/contact.jsonl || install -m 600 /dev/null /opt/canton-venues/contact.jsonl
+  # the release is read-only to the hardened services, so Python could not cache its bytecode there and
+  # would compile collect.py and the rest on every start and every timer run: compiled once here
+  /opt/canton-venues/.venv/bin/python -m compileall -q current/examples/canton_venues >/dev/null || true
+  # (re)install the vhost only when the repo's conf-version changes; certbot then adds TLS. vhost.sh
+  # keeps the working config live until certbot is done and puts it back if anything fails (exit 1)
+  bash current/examples/canton_venues/deploy/vhost.sh $HOST $OLD_HOST
   systemctl daemon-reload
   systemctl enable canton-venues canton-venues-mcp canton-venues-contact >/dev/null 2>&1
   # the study timer is enabled once and never restarted here: it only writes spreads.json

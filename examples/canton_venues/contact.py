@@ -1,8 +1,9 @@
 """Canton Venues contact form: one POST endpoint, no address on the page.
 
 Each message is appended to a JSON-lines file and, when ``CONTACT_CHAT_ID`` is set,
-forwarded by the site's Telegram bot to that chat. The file is the record; Telegram
-is the notification, so a failed send loses nothing.
+forwarded by the site's Telegram bot to that chat (past Telegram's length limit, in
+numbered parts). The file is the record; Telegram is the notification, so a failed
+send loses nothing.
 
 Two forms post here: the dashboard's contact form (a message) and the build page's
 "Register your app" (``kind: "register"``: the app, what it uses, what it wants next,
@@ -22,6 +23,7 @@ import html
 import json
 import logging
 import os
+import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +36,15 @@ MAX_BODY = 16_000
 LIMITS = {"name": 120, "contact": 200, "message": 4000, "app": 120, "url": 300, "uses": 200, "line": 280,
           "wants": 200, "plan": 20}
 PLAN_NAMES = {"pro": "Pro, $199 a month", "partner": "Data partner, from $3,999 a month"}
+# Telegram's sendMessage takes 1-4096 characters (Bot API docs, counted after entities are parsed; read
+# here as UTF-16 units, the stricter count). Until 30 Nov 2026 a longer message got a 400 and only a log
+# line: a filled register form comes to ~5,300 characters, a pricing request to ~4,400 (audit C-9). It
+# now goes out in parts of at most CHUNK, numbered "(1/3) ". Bound: the fields are cut to LIMITS (5,300
+# characters at most, the register form), and escaping makes a character at most 6 ("&quot;"), so a
+# message is at most ~32K, 9 parts (nginx also caps the body at 16k, as MAX_BODY does here).
+CHUNK = 4000
+# a tag (the header's <b>...</b>, whole in the first part) or an entity is never cut
+_ATOM = re.compile(r"<[^>]*>|&#?\w+;|.", re.S)
 
 
 def clean(form: dict, key: str) -> str:
@@ -89,18 +100,56 @@ def notify_text(entry: dict) -> str:
             f"{q(entry['message'])}")
 
 
-def notify(entry: dict) -> None:
+def _units(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
+def split_text(text: str, limit: int = CHUNK) -> list[str]:
+    """``text`` (Telegram HTML, already escaped) in parts of at most ``limit`` UTF-16 units with their
+    "(i/n) " number, cut after a line break or a space where one falls in the second half of a part,
+    never inside a tag or an entity. One part when it fits, unnumbered."""
+    if _units(text) <= limit:
+        return [text]
+    room = limit - len("(99/99) ")
+    atoms = _ATOM.findall(text)
+    parts, start = [], 0
+    while start < len(atoms):
+        size, end = 0, start
+        while end < len(atoms) and size + _units(atoms[end]) <= room:
+            size += _units(atoms[end])
+            end += 1
+        end = max(end, start + 1)  # an atom past the limit alone goes out alone (none is, here)
+        if end < len(atoms):
+            half = start + (end - start) // 2
+            for sep in ("\n", " "):
+                cut = next((i for i in range(end - 1, half, -1) if atoms[i] == sep), None)
+                if cut is not None:
+                    end = cut + 1
+                    break
+        parts.append("".join(atoms[start:end]))
+        start = end
+    return [f"({i}/{len(parts)}) {p}" for i, p in enumerate(parts, 1)]
+
+
+def notify(entry: dict) -> bool:
+    """Forward one entry to the owner's chat; True when every part went out."""
     token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("CONTACT_CHAT_ID")
     if not (token and chat):
-        return
-    text = notify_text(entry)
-    try:  # over IPv4: the server's IPv6 route to Telegram stalls, which held the visitor ~10 s (tgapi)
-        status = tgapi.call(token, "sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML",
-                                                   "disable_web_page_preview": "true"}, timeout=10)
-        if status != 200:
-            log.warning("telegram: HTTP %s", status)
-    except Exception as exc:  # noqa: BLE001 - the message is already on disk
-        log.warning("telegram: %s", type(exc).__name__)
+        return False
+    parts = split_text(notify_text(entry))
+    for i, text in enumerate(parts, 1):
+        try:  # over IPv4: the server's IPv6 route to Telegram stalls, which held the visitor ~10 s (tgapi)
+            status = tgapi.call(token, "sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML",
+                                                       "disable_web_page_preview": "true"}, timeout=10)
+            why = None if status == 200 else f"HTTP {status}"
+        except Exception as exc:  # noqa: BLE001 - the message is already on disk
+            why = type(exc).__name__
+        if why:
+            # the rest would most likely fail the same way, each holding the visitor up to 10 s
+            log.warning("telegram: part %d/%d not sent (%s)%s; the whole message is in the log file", i,
+                        len(parts), why, ", the rest skipped" if i < len(parts) else "")
+            return False
+    return True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -130,9 +179,17 @@ class Handler(BaseHTTPRequestHandler):
         if entry is None:
             return self._reply(422, {"ok": False, "error": why})
         entry = {"t": int(time.time()), **entry, "ip": self.headers.get("X-Real-IP", "")}
-        with self.log_path.open("a") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        notify(entry)
+        stored = True
+        try:
+            with self.log_path.open("a") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            # 30 Nov 2026: the unit makes only this file writable; a lead that cannot be kept is still
+            # forwarded, and the visitor is told it failed only when neither worked
+            stored = False
+            log.error("%s not written (%s): forwarding only", self.log_path, type(exc).__name__)
+        if not notify(entry) and not stored:
+            return self._reply(500, {"ok": False, "error": "not saved, please try again later"})
         self._reply(200, {"ok": True})
 
     def log_message(self, fmt, *args) -> None:  # nginx already logs every request
