@@ -1501,6 +1501,13 @@ def site_nav() -> str:
     return links.replace('href="#', 'href="/#')
 
 
+def site_icons() -> str:
+    """The dashboard's icon group on the right of the header (Telegram, X, the theme switch, the
+    burger), taken from site/index.html like the menu, so the two headers cannot drift apart."""
+    src = (HERE / "site" / "index.html").read_text()
+    return re.search(r'<div class="hicons">.*?</div>', src, re.DOTALL).group(0)
+
+
 def nav_venues(prefix: str = "/") -> str:
     """The "Venues" menu: every venue page and the index. The dashboard carries the same block,
     written out in site/index.html (a test keeps the two equal)."""
@@ -1566,11 +1573,12 @@ X_ICON = ('<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path
 
 e = html.escape
 
-# the Venues menu, the theme switch and the burger: the same behaviour as the dashboard's
+# the Venues and Markets menus, the theme switch and the burger: the same behaviour as the dashboard's
 NAV_JS = """
 (function () {
   var b = document.getElementById("theme"), h = document.querySelector(".head"), m = document.getElementById("burger");
-  var dd = document.getElementById("ddvenues"), ddb = dd.querySelector(".ddb");
+  var dds = [].slice.call(document.querySelectorAll(".head .dd"));
+  function ddSet(dd, o) { dd.classList.toggle("open", o); dd.querySelector(".ddb").setAttribute("aria-expanded", o ? "true" : "false"); }
   function label() { var d = document.documentElement.getAttribute("data-theme") === "dark"; b.innerHTML = d ? SUN : MOON; b.title = d ? "Light theme" : "Dark theme"; }
   label();
   b.addEventListener("click", function () {
@@ -1581,9 +1589,16 @@ NAV_JS = """
     if (window.charts) window.charts();
   });
   m.addEventListener("click", function () { var o = h.classList.toggle("open"); m.setAttribute("aria-expanded", o ? "true" : "false"); });
-  ddb.addEventListener("click", function (ev) { ev.stopPropagation(); var o = dd.classList.toggle("open"); ddb.setAttribute("aria-expanded", o ? "true" : "false"); });
-  document.addEventListener("click", function (ev) { if (!dd.contains(ev.target)) { dd.classList.remove("open"); ddb.setAttribute("aria-expanded", "false"); } });
-  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") { dd.classList.remove("open"); ddb.setAttribute("aria-expanded", "false"); } });
+  dds.forEach(function (dd) {
+    dd.querySelector(".ddb").addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var o = !dd.classList.contains("open");
+      dds.forEach(function (x) { ddSet(x, x === dd && o); });
+    });
+    dd.querySelector(".ddm").addEventListener("click", function (ev) { if (ev.target.closest("a")) ddSet(dd, false); });
+  });
+  document.addEventListener("click", function (ev) { dds.forEach(function (dd) { if (!dd.contains(ev.target)) ddSet(dd, false); }); });
+  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") dds.forEach(function (dd) { ddSet(dd, false); }); });
 })();
 """
 
@@ -1632,10 +1647,7 @@ def _shell(title: str, desc: str, canonical: str, image: str | None, body: str, 
     <nav class="nav" id="nav" aria-label="Sections">
       {site_nav()}
     </nav>
-    <a class="tg" href="https://t.me/cantonvenues" target="_blank" rel="noopener" aria-label="Telegram channel"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.7.8l-4.8-3.5-2.3 2.2c-.3.3-.5.5-1 .5l.3-4.9 8.9-8c.4-.3-.1-.5-.6-.2L6.5 13.2 1.8 11.7c-1-.3-1-1 .2-1.5L20.5 3c.9-.3 1.6.2 1.4 1.3z"/></svg><span>Telegram</span></a>
-    <a class="tg x" href="https://x.com/cantonvenues" target="_blank" rel="noopener" aria-label="Canton Venues on X"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></a>
-    <button class="theme" id="theme" type="button" aria-label="Switch theme"></button>
-    <button class="burger" id="burger" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    {site_icons()}
   </div>
 </header>
 <main class="wrap">

@@ -737,6 +737,27 @@ def test_the_venues_menu_is_the_same_on_the_dashboard_and_every_page(tmp_path):
     assert 'class="plain" href="venues/${VP[x.id]}/"' in dash and '"color:" + VC[x.id]' not in dash
 
 
+def test_the_header_is_the_dashboards_on_every_page_with_markets_in_a_menu_and_the_icons_in_one_group():
+    dash = (Path(vp.HERE) / "site" / "index.html").read_text()
+    shell = vp._shell("x", "y", "https://cantonvenues.com/x/", None, "", T)
+    # Telegram, X, the theme switch and the burger: one group, the same block on every page
+    icons = vp.site_icons()
+    head = shell.split('<header class="head">', 1)[1].split("</header>", 1)[0]
+    assert icons in dash and icons in head
+    for part in ('id="theme"', 'id="burger"', 'href="https://t.me/cantonvenues"', 'href="https://x.com/cantonvenues"'):
+        assert icons.count(part) == 1 and head.count(part) == 1
+    # the market sections sit in the Markets menu; the line has no quieter second tier
+    menu = re.search(r'<div class="ddm" id="ddmarketsmenu">(.*?)</div>', dash).group(1)
+    assert re.findall(r'href="#(\w+)"', menu) == ["premium", "heatmap", "perps", "yields", "study", "desk", "alerts"]
+    assert 'class="sec"' not in dash and "a.sec" not in dash
+    nav = re.search(r'<nav class="nav" id="nav"[^>]*>(.*?)</nav>', dash, re.DOTALL).group(1)
+    assert nav.count('<div class="dd"') == 2 and vp.site_nav().count('<div class="dd"') == 2
+    for section in re.findall(r'href="#(\w+)"', nav):  # every in-page link lands on a section
+        assert f'id="{section}"' in dash, section
+    # both pages drive every menu in the header, not one by id
+    assert 'querySelectorAll(".head .dd")' in dash and 'querySelectorAll(".head .dd")' in vp.NAV_JS
+
+
 def test_venues_index_is_a_table_without_thumbnails(tmp_path):
     pytest.importorskip("PIL")
     vp.build(tmp_path, data(), T)
