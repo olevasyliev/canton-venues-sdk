@@ -1973,7 +1973,10 @@ class Collector:
                  # the Overview's books and reserves (this tick's pools.json), the venues' own day records and
                  # the published volume ledger, whose rows its seven days and recent daily bars are
                  "pools": pools_doc, "days": self._file_record(self.out / "weekly" / "days.json"),
-                 "ledger": self._file_record(self.api / "volume.json")}
+                 "ledger": self._file_record(self.api / "volume.json"),
+                 # this tick's frozen feeds by their own as-of time (summary.json gets them after the pages):
+                 # a venue not read for one says since when on its page
+                 "stale_feeds": dict(self.stale_feeds)}
         if venues is not None:  # without this tick's venue rows the pages and their history wait a tick
             try:  # one hourly reading of every venue's figures, for its page's charts
                 live = {s: f for s, f in venue_pages.facts(pages).items() if f["status"] in venue_pages.LIVE}

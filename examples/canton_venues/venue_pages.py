@@ -1885,9 +1885,18 @@ def venue_page(f: dict, head: dict, t: int, card_v: int | None = None,
         parts.append(stats_row(f))
 
     # the share card right under the figures, where a visitor who came from a post sees it
+    parts.append(share_html(f, head, cv))
+
+    return _venue_sections(f, head, t, parts, url, title, desc, image, scope, overview)
+
+
+def share_html(f: dict, head: dict, cv: int) -> str:
+    """The Share section: the card, the X intent with the card's own words, download, the venue's site and
+    its X account."""
+    v = f["venue"]
     handle = (f'<a class="btn" href="https://x.com/{e(v["x"])}" target="_blank" rel="noopener">{X_ICON}@{e(v["x"])}</a>'
               if v.get("x") else "")
-    parts.append(f"""  <section class="block">
+    return f"""  <section class="block">
     <h2>Share {e(f['name'])}</h2>
     <p class="sub">The card updates with the data. Shared on X, it shows as the preview.</p>
     <div class="vtop">
@@ -1899,9 +1908,7 @@ def venue_page(f: dict, head: dict, t: int, card_v: int | None = None,
       {handle}
     </div>
   </div>
-  </section>""")
-
-    return _venue_sections(f, head, t, parts, url, title, desc, image, scope, overview)
+  </section>"""
 
 
 def stats_row(f: dict) -> str:
@@ -2034,10 +2041,13 @@ TYPE_SHORT = {"Spot order book": "Order book", "Spot AMM": "AMM", "Perpetuals": 
               "Spot order book + Perpetuals": "Order book + perps"}
 
 
-def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None) -> str:
+def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
+               not_read: dict | None = None) -> str:
     """Every venue we track in one table, the dashboard's way: name, type, its best fact, volume,
     liquidity, open interest and a 30-day volume line where a daily record exists; then the venues
-    that trade on Canton but publish nothing we can read yet (``COMING``)."""
+    that trade on Canton but publish nothing we can read yet (``COMING``). A venue with a page that is
+    not read this tick (``not_read``: slug -> its facts and ``not_read_info``) is listed last, marked
+    "Not read", with no figure."""
     def vol(f):  # the figure the Volume column shows: spot, or perps for a perps-only venue
         return f.get("spot_volume") if f.get("spot_volume") is not None else (f.get("perp_volume") or 0)
 
@@ -2069,9 +2079,11 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None)
             liq = money(f["tvl"])
         elif f.get("deepest") and f["deepest"].get("usd") and not f.get("keyed"):
             # an order book's resting dollars are not pool liquidity: labelled, never bare
-            n = f["deepest"].get("books") or 1
+            # its own name: ``n`` is the row's rank (until 30 Nov 2026 this overwrote it, and the index ranked
+            # every venue with a book-depth cell #1)
+            nbooks = f["deepest"].get("books") or 1
             liq = (f'{money(f["deepest"]["usd"])}<div class="muted depthnote">book depth within 1%'
-                   f'{f", {n} books" if n > 1 else ""}</div>')
+                   f'{f", {nbooks} books" if nbooks > 1 else ""}</div>')
         elif f.get("perp_depth"):
             liq = f'{money(f["perp_depth"]["usd"])}<div class="muted depthnote">perps book depth within 1%</div>'
         else:
@@ -2085,6 +2097,18 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None)
                     f'<td class="l lead hide-sm">{lead}</td><td class="num">{v24}</td>'
                     f'<td class="num hide-sm">{perps}</td><td class="num hide-sm">{liq}</td>'
                     f'<td class="num hide-sm">{oi}</td><td class="hide-sm" style="width:150px">{spark}</td></tr>')
+    for s, x in sorted((not_read or {}).items(), key=lambda kv: kv[1]["f"]["name"]):
+        f = x["f"]
+        mark = f'<span class="vst down">Not read</span>'
+        when = (f' <span class="muted">feed still since {e(_day(x["stale"]))}</span>' if x.get("stale") else
+                f' <span class="muted">since {e(_day(x["since"]))}</span>' if x.get("since") else "")
+        name = (f'<a class="plain" href="{e(s)}/"><b>{e(f["name"])}</b></a>'
+                f'<div class="tagline">{mark}{when}</div>')
+        rows.append(f'<tr class="click" data-href="{e(s)}/"><td class="l rank num"></td><td class="l">{name}</td>'
+                    f'<td class="l hide-sm"><span class="vchip">{e(TYPE_SHORT.get(f["kind"], f["kind"]))}</span></td>'
+                    f'<td class="l lead hide-sm">{mark}{when}</td><td class="num"><span class="muted">not read</span></td>'
+                    f'<td class="num hide-sm"></td><td class="num hide-sm"></td><td class="num hide-sm"></td>'
+                    f'<td class="hide-sm" style="width:150px">{spark_svg([])}</td></tr>')
     n = len(all_facts)
     checked = (" A lead that says on Canton covers every Canton DEX with public market data."
                if any(heads[s].get("scope") == "canton" for s in order) else "")
@@ -2142,6 +2166,89 @@ def drop_removed_sections(page: str) -> str:
     return _REMOVED.sub("", page)
 
 
+# === a venue not read this tick ============================================
+# Its page stays as last written (the figures of our last read), marked on every tick from what is known:
+# the head's title and descriptions, the header (a "Not read" chip in the site's down colour, one line
+# saying since when and why, no hero figure), the Share section with a card that shows no figure, and a
+# 24h volume of $0.00 shown as unknown. A venue the publish guard holds is read: its page is kept as it
+# was, unmarked. The first tick it is read again its page and card are written as usual (30 Nov 2026:
+# Pool Party, its feed frozen since 2 Nov, kept a page of 18:03 UTC that said "Live" and "$0.00").
+NOT_READ_MARK = 'id="notread"'
+_UPDATED = re.compile(r"<p>Updated (\d{1,2} \w{3} \d{4}, \d{2}:\d{2}) UTC\.</p>")
+_ZERO_TILE = re.compile(r'(<div class="k">[^<]*[Vv]olume[^<]*</div><div class="v num)( unk)?">\$0\.00</div>')
+_ZERO_DD = re.compile(r"(<dt>24h volume</dt>)<dd>\$0\.00</dd>")
+
+
+def page_time(page: str) -> int | None:
+    """When a page was written, from its footer ("Updated 30 Nov 2026, 18:03 UTC.")."""
+    m = _UPDATED.search(page)
+    if not m:
+        return None
+    return int(datetime.strptime(m.group(1), "%d %b %Y, %H:%M").replace(tzinfo=UTC).timestamp())
+
+
+def not_read_info(f: dict, data: dict, fresh: dict | None, page_t: int | None) -> dict:
+    """Why and since when a venue is not read, in the site's words: its feed's own as-of time when the
+    collector found it frozen (summary.json ``stale_feeds``), else its last successful read (``fresh``,
+    then summary.json ``optional_down`` / ``down_since``), else when its kept page was written."""
+    rid, name = f["id"], f["name"]
+    summary = data.get("summary") or {}
+    stale = (data.get("stale_feeds") or summary.get("stale_feeds") or {}).get(rid)
+    last = ((fresh or {}).get(rid) or (summary.get("optional_down") or {}).get(rid)
+            or (summary.get("down_since") or {}).get(rid) or page_t)
+    if stale:
+        why = f"{name}'s public feed has stood still since {stamp(stale)}, so we are not reading it."
+        card = f"Not read: its public feed has stood still since {_day(stale)}"
+    elif last and page_t and abs(last - page_t) <= 900:
+        why = f"We have not been able to read {name} since our last read, on {stamp(page_t)}."
+        card = f"Not read since {stamp(last)}"
+    elif last:
+        why = f"We have not been able to read {name} since {stamp(last)}."
+        card = f"Not read since {stamp(last)}"
+    else:
+        why, card = f"We are not reading {name} right now.", "Not read right now"
+    if page_t:
+        why += (" The figures below are from it." if not stale and last and abs(last - page_t) <= 900 else
+                f" The figures below are from our last read, on {stamp(page_t)}"
+                + (", and are as old as its feed." if stale and page_t > stale + 3600 else "."))
+    head = {"rule": "read", "title": f"{name} on Canton", "sub": card, "value": None, "big": None, "cap": None}
+    return {"stale": stale, "since": stale or last, "text": why, "head": head,
+            "title": f"{name} on Canton: not read right now | Canton Venues"}
+
+
+def card_facts(f: dict) -> dict:
+    """What a card needs of a venue, without a figure: the card of a venue not read shows none."""
+    return {k: f[k] for k in ("venue", "id", "name", "kind", "status", "tracked_n", "keyed", "cc_usd") if k in f}
+
+
+def mark_not_read(page: str, f: dict, info: dict, cv: int) -> str:
+    """A kept page marked for a venue not read this tick (see above). Idempotent: run on every tick."""
+    v, name = f["venue"], f["name"]
+    url = f"{SITE}/venues/{v['slug']}/"
+    meta = {"title": info["title"], "description": info["text"]}
+    page = re.sub(r"<title>.*?</title>", lambda _: f"<title>{e(info['title'])}</title>", page, count=1, flags=re.S)
+    for attr, key, val in (("name", "description", meta["description"]), ("property", "og:title", meta["title"]),
+                           ("property", "og:description", meta["description"]),
+                           ("name", "twitter:title", meta["title"]),
+                           ("name", "twitter:description", meta["description"]),
+                           ("property", "og:image", f"{url}card.png?v={cv}"),
+                           ("name", "twitter:image", f"{url}card.png?v={cv}")):
+        page = re.sub(rf'<meta {attr}="{re.escape(key)}" content="[^"]*">',
+                      lambda _, a=attr, k=key, x=val: f'<meta {a}="{k}" content="{e(x)}">', page, count=1)
+    top = (f'  <p class="crumbs"><a href="/">Canton Venues</a> / <a href="/venues/">Venues</a> / {e(name)}</p>\n'
+           f'  <div class="vhead"><h1>{e(name)}</h1><span class="vchip">{e(f["kind"])}</span>'
+           f'<span class="vst down">Not read</span></div>\n'
+           f'  <p class="vcap" {NOT_READ_MARK} style="color:var(--text);max-width:80ch">{e(info["text"])}</p>')
+    m = re.search(r'<main class="wrap">\n(.*?)(?=\n  <div class="stats">|\n  <section class="block)', page, re.S)
+    if m:
+        page = page[:m.start(1)] + top + page[m.end(1):]
+    page = _ZERO_TILE.sub(lambda x: f'{x.group(1)} unk">unknown</div>', page)
+    page = _ZERO_DD.sub(r'\1<dd class="none">unknown</dd>', page)
+    page = re.sub(rf'\n  <section class="block">\n    <h2>Share {re.escape(e(name))}</h2>\n.*?\n  </section>',
+                  lambda _: "\n" + share_html(f, info["head"], cv), page, count=1, flags=re.S)
+    return drop_removed_sections(page)
+
+
 def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue", guard=None,
           fresh: dict[str, int] | None = None, failed: list[str] | None = None) -> dict:
     """Write ``out/venues/<slug>/index.html`` (+ ``card.png``) and ``out/venues/index.html``.
@@ -2163,7 +2270,8 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
     """
     from publish_guard import card_figures
 
-    all_facts = {s: f for s, f in facts(data).items() if f["status"] in LIVE}
+    every = facts(data)
+    all_facts = {s: f for s, f in every.items() if f["status"] in LIVE}
     heads = {s: headline(f) for s, f in all_facts.items()}
     shown = dict(heads)
     card_v = {}
@@ -2198,7 +2306,9 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
                         held["deepest"] = {**f["deepest"], "usd": kept["depth"]}
                     all_facts[s] = {**f, **held, "series": f.get("series")}
                     continue
-            if cards or not card.exists():
+            # read again after a tick not read: its card shows no figure, so it is redrawn on this tick
+            was_not_read = (d / "index.html").exists() and NOT_READ_MARK in (d / "index.html").read_text()
+            if cards or not card.exists() or was_not_read:
                 render_card(f, heads[s], t, card, look=look)
                 card_v[s] = t
             else:
@@ -2220,20 +2330,36 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
         except Exception:  # noqa: BLE001
             log.exception("venue %s: page not written", s)
             all_facts.pop(s, None)
-    for v in VENUES:  # pages kept from an earlier build: the removed sections go, nothing else changes
-        page = out / "venues" / v["slug"] / "index.html"
-        if v["slug"] in written or not page.exists():
+    not_read: dict[str, dict] = {}
+    for v in VENUES:  # pages kept from an earlier build: the removed sections go; a venue not read is marked
+        slug = v["slug"]
+        page = out / "venues" / slug / "index.html"
+        if slug in written or not page.exists():
             continue
         try:
             old = page.read_text()
-            if (new := drop_removed_sections(old)) != old:
+            new = drop_removed_sections(old)
+            f = every.get(slug)
+            if f is not None and f["status"] not in LIVE:  # not read this tick (a held venue is read: as it was)
+                info = not_read_info(f, data, fresh, page_time(old))
+                card = page.parent / "card.png"
+                if cards or NOT_READ_MARK not in old or not card.exists():
+                    render_card(card_facts(f), info["head"], t, card, look=look)
+                    cv = t
+                else:  # the version the page already gives its card, so an unchanged page stays unchanged
+                    m = re.search(r'card\.png\?v=(\d+)', old)
+                    cv = int(m.group(1)) if m else int(card.stat().st_mtime)
+                new = mark_not_read(new, f, info, cv)
+                not_read[slug] = {"f": f, **info}
+            if new != old:
                 _write(page, new)
-                log.info("venue %s: kept page, %s taken out", v["slug"],
-                         " and ".join(x for x in REMOVED_SECTIONS if f"<h2>{x}</h2>" in old))
+                log.info("venue %s: kept page%s%s", slug,
+                         ", marked not read" if slug in not_read else "",
+                         "".join(f", {x} taken out" for x in REMOVED_SECTIONS if f"<h2>{x}</h2>" in old))
         except Exception:  # noqa: BLE001
-            log.exception("venue %s: kept page left as it was", v["slug"])
+            log.exception("venue %s: kept page left as it was", slug)
     if all_facts:
-        _write(out / "venues" / "index.html", index_page(all_facts, shown, t, card_v))
+        _write(out / "venues" / "index.html", index_page(all_facts, shown, t, card_v, not_read))
         _write(out / "sitemap.xml", sitemap(all_facts, t))
     if guard is not None:
         guard.save()

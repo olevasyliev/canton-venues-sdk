@@ -224,15 +224,29 @@ def load(api: Path, out: Path | None = None, sleep: Callable[[float], None] = ti
             snap["venues_index"] = (out / "venues" / "index.html").read_text()
         except OSError:
             snap["venues_index"] = None
-        snap["overview"], snap["page_mtime"] = {}, {}
+        snap["overview"], snap["page_mtime"], snap["page_state"] = {}, {}, {}
         for slug in snap["pages"]:
             path = out / "venues" / slug / "index.html"
             try:
                 snap["page_mtime"][slug] = path.stat().st_mtime
-                snap["overview"][slug] = overview_data(path.read_text())
+                text = path.read_text()
+                snap["overview"][slug] = overview_data(text)
+                snap["page_state"][slug] = page_state(text)
             except OSError:
                 snap["overview"][slug] = None
     return snap
+
+
+LIVE_CHIP = re.compile(r'<span class="vst[^"]*">Live</span>')
+ZERO_VOLUME = re.compile(r'<div class="k">[^<]*[Vv]olume[^<]*</div><div class="v num[^"]*">\$0\.00</div>'
+                         r'|<dt>24h volume</dt><dd>\$0\.00</dd>')
+
+
+def page_state(page: str) -> dict:
+    """What a venue page says of the venue's state: a "Live" chip, the "Not read" mark, a 24h volume of
+    $0.00 (a tile or a card)."""
+    return {"live": bool(LIVE_CHIP.search(page)), "not_read": 'id="notread"' in page,
+            "zero_volume": bool(ZERO_VOLUME.search(page))}
 
 
 OVDATA = re.compile(r'<script type="application/json" id="ovdata">(.*?)</script>', re.S)
@@ -814,11 +828,23 @@ def _pages_coverage(s: dict, r: Result, VENUES: list[dict], rows: dict) -> None:
         return
     pages, index = set(s.get("pages") or []), s.get("venues_index") or ""
     published = ((s.get("published") or {}).get("venues") or {}) if isinstance(s.get("published"), dict) else {}
+    sm = s.get("summary") if isinstance(s.get("summary"), dict) else {}
+    stale = {k for k in (sm.get("stale_feeds") or {}) if ":" not in k}  # a venue's whole feed, not one book
     for venue in VENUES:
         if venue["rows"][0] not in rows:
             continue  # facts() builds no page for a venue the table does not list
         slug, name = venue["slug"], venue["name"]
         r.count("in_pages")
+        state = (s.get("page_state") or {}).get(slug)
+        down = rows[venue["rows"][0]].get("status") not in LIVE or venue["rows"][0] in stale
+        if state is not None and down:
+            # a venue we are not reading: its kept page must not say it is live, nor that it traded nothing
+            if state["live"]:
+                r.add(f"coverage:page_live:{slug}", f"{name}'s page while we are not reading it", "says Live",
+                      "says Not read, since when and why", f"venues/{slug}/index.html")
+            if state["zero_volume"]:
+                r.add(f"coverage:page_zero:{slug}", f"{name}'s 24h volume on its page while we are not reading it",
+                      "$0.00", "unknown, never 0", f"venues/{slug}/index.html")
         if slug not in pages:
             r.add(f"coverage:page:{slug}", f"{name}'s venue page", "missing", f"venues/{slug}/index.html",
                   "the site's venue pages")

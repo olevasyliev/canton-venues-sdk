@@ -771,3 +771,33 @@ def test_a_finding_shows_both_figures_where_they_differ():
     assert sc.money_pair(1_302_000.0, 1_298_000.0) == ("$1.302M", "$1.298M")
     assert sc.money_pair(109_397_619.85, 109_397_619.84) == ("$109,397,619.85", "$109,397,619.84")
     assert sc.money_pair(None, 5.0) == ("nothing", "$5.00")
+
+
+def test_a_venue_we_are_not_reading_has_no_live_chip_and_no_zero_volume_on_its_page(tmp_path):
+    """30 Nov 2026: Pool Party's feed had stood still since 2 Nov, the collector had it down, and its kept page
+    still said "Live" with $0.00 traded."""
+    out = tmp_path / "www"
+    listed = [v for v in VENUES if v["rows"][0] in {x["id"] for x in tick()["venues"]["venues"]}]
+    live = ('<div class="vhead"><h1>{n}</h1><span class="vst priced">Live</span></div><div class="stats"><div class="stat">'
+            '<div class="k">Spot volume, 24h</div><div class="v num">$0.00</div></div></div>')
+    for v in listed:
+        (out / "venues" / v["slug"]).mkdir(parents=True)
+        (out / "venues" / v["slug"] / "index.html").write_text(live.format(n=v["name"]))
+    (out / "venues" / "index.html").write_text("".join(f'<a href="/venues/{v["slug"]}/">' for v in listed))
+    api = tmp_path / "api"
+    api.mkdir()
+    snap = snapshot()
+    snap["summary"]["stale_feeds"] = {"poolparty": T - 28 * DAY, "rocky:CBTC-USDCX": T - 3600}
+    for name, doc in snap.items():
+        (api / f"{name}.json").write_text(json.dumps(doc))
+    got = keys(sc.check_coverage(sc.load(api, out, sleep=lambda _: None)))
+    # Pool Party is down (and its feed frozen): told twice; a venue read with one stale book is read: nothing
+    assert {"coverage:page_live:pool-party", "coverage:page_zero:pool-party"} <= got
+    assert not [k for k in got if k.startswith(("coverage:page_live", "coverage:page_zero")) and "pool-party" not in k]
+    # its page marked as the builder marks it: nothing to tell
+    (out / "venues" / "pool-party" / "index.html").write_text(
+        '<div class="vhead"><h1>Pool Party</h1><span class="vst down">Not read</span></div><p id="notread">Its '
+        'feed stood still.</p><div class="stats"><div class="stat"><div class="k">Spot volume, 24h</div>'
+        '<div class="v num unk">unknown</div></div></div>')
+    got = keys(sc.check_coverage(sc.load(api, out, sleep=lambda _: None)))
+    assert not [k for k in got if k.startswith(("coverage:page_live", "coverage:page_zero"))]

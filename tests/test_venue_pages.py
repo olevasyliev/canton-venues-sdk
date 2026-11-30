@@ -956,7 +956,10 @@ def test_no_venue_page_has_right_now_or_perpetuals_and_every_other_section_stays
     down = json.loads(json.dumps(d))
     next(v for v in down["venues"]["venues"] if v["id"] == "poolparty")["status"] = "down"
     vp.build(tmp_path, down, T + 300, cards=False)
-    assert (tmp_path / "venues" / "pool-party" / "index.html").read_text() == old
+    now = (tmp_path / "venues" / "pool-party" / "index.html").read_text()
+    assert "<h2>Right now</h2>" not in now and "<h2>Perpetuals</h2>" not in now and vp.NOT_READ_MARK in now
+    tail = lambda p: p.split("<h2>Share Pool Party</h2>", 1)[1].split("</section>", 1)[1]  # noqa: E731  after Share
+    assert tail(now) == tail(old)
     assert vp.drop_removed_sections(old) == old
 
 
@@ -1638,3 +1641,121 @@ def test_the_seven_days_and_the_recent_bars_are_the_published_ledgers_at_any_hou
     bare.pop("ledger")
     page = _ov_build(tmp_path / "bare", bare)["temple"]
     assert _ovdata(page)["spot"]["ledger_t"] is None and "no volume ledger read" in _section(page)
+
+
+
+# === a venue not read: its kept page says so (30 Nov 2026, Pool Party: "Live", "$0.00", feed frozen 2 Nov) ===
+
+def _pp_down(d: dict, stale: int | None = None) -> dict:
+    d = json.loads(json.dumps(d))
+    row = next(v for v in d["venues"]["venues"] if v["id"] == "poolparty")
+    row["status"], row["volume_24h_usd"] = "down", None
+    d["lp"]["pools"] = [p for p in d["lp"]["pools"] if p["venue"] != "poolparty"]
+    if stale is not None:
+        d["stale_feeds"] = {"poolparty": stale}
+    return d
+
+
+def _state(page: str) -> dict:
+    import selfcheck as sc
+    return sc.page_state(page)
+
+
+def test_a_venue_whose_feed_stood_still_keeps_its_page_marked_not_read(tmp_path):
+    pytest.importorskip("PIL")
+    d = ov_data()
+    next(v for v in d["venues"]["venues"] if v["id"] == "poolparty")["volume_24h_usd"] = 0.0  # a frozen feed's 0
+    vp.build(tmp_path, d, T)
+    path = tmp_path / "venues" / "pool-party" / "index.html"
+    card = path.parent / "card.png"
+    live = path.read_text()
+    assert _state(live)["live"] and _state(live)["zero_volume"]  # the page of 30 Nov 2026, 18:03 UTC
+    stale = T - 28 * DAY
+    vp.build(tmp_path, _pp_down(d, stale), T + 3600, cards=False)
+    page = path.read_text()
+    assert _state(page) == {"live": False, "not_read": True, "zero_volume": False}
+    head = page.split("<main", 1)[1].split("<section", 1)[0]
+    assert '<span class="vst down">Not read</span>' in head and 'class="vbig' not in head  # no hero figure
+    assert ("Pool Party&#x27;s public feed has stood still since 9 Sep 2026, 13:43 UTC, so we are not reading it. "
+            "The figures below are from our last read, on 7 Oct 2026, 13:43 UTC, and are as old as its feed.") in head
+    # nothing at the top or in the head claims a live figure
+    meta = _Meta()
+    meta.feed(page)
+    assert meta.title == "Pool Party on Canton: not read right now | Canton Venues"
+    assert all("$" not in (meta.meta[k] or "") and "Live" not in (meta.meta[k] or "")
+               for k in ("description", "og:description", "twitter:description", "og:title", "twitter:title"))
+    # the card is redrawn without a figure; the share text says the same
+    assert f"card.png?v={T + 3600}" in meta.meta["og:image"]
+    intent = parse_qs(urlparse(next(h for h in _links(page) if "intent/post" in h)).query)["text"][0]
+    assert "$" not in intent and "Not read: its public feed has stood still since 9 Sep 2026" in intent
+    # the figures of the last read stay, dated by the line above; a zero volume is shown as unknown
+    assert 'id="overview"' in page and ">unknown</div>" in page and "<h2>Pools</h2>" in page
+    # listed on the venues index, marked, with no figure
+    idx = (tmp_path / "venues" / "index.html").read_text()
+    row = idx.split('data-href="pool-party/"', 1)[1].split("</tr>", 1)[0]
+    assert '<span class="vst down">Not read</span>' in row and "feed still since 9 Sep 2026" in row
+    assert "$" not in re.sub(r"<[^>]+>", "", row)
+    # the next tick marks it the same way, the card is not redrawn
+    vp.build(tmp_path, _pp_down(d, stale), T + 3900, cards=False)
+    assert path.read_text() == page and f"card.png?v={T + 3600}" in path.read_text()
+
+
+def test_a_venue_that_does_not_answer_says_since_its_last_read(tmp_path):
+    pytest.importorskip("PIL")
+    d = ov_data()
+    vp.build(tmp_path, d, T)
+    vp.build(tmp_path, _pp_down(d), T + 7200, cards=False, fresh={"poolparty": T + 3600})
+    page = (tmp_path / "venues" / "pool-party" / "index.html").read_text()
+    assert ("We have not been able to read Pool Party since 7 Oct 2026, 14:43 UTC. The figures below are from our "
+            "last read, on 7 Oct 2026, 13:43 UTC.") in page
+    assert _state(page)["not_read"] and not _state(page)["live"]
+    # with no read time from the collector: the page's own, said once
+    vp.build(tmp_path / "b", d, T)
+    vp.build(tmp_path / "b", _pp_down(d), T + 7200, cards=False)
+    page = (tmp_path / "b" / "venues" / "pool-party" / "index.html").read_text()
+    assert ("We have not been able to read Pool Party since our last read, on 7 Oct 2026, 13:43 UTC. The figures "
+            "below are from it.") in page
+
+
+def test_a_venue_held_by_the_publish_guard_is_read_and_not_marked(tmp_path):
+    pytest.importorskip("PIL")
+    import publish_guard as pg
+    g = pg.PublishGuard(tmp_path / "venues" / "published.json")
+    d = ov_data()
+    vp.build(tmp_path, d, T, guard=g)
+    path = tmp_path / "venues" / "cantex" / "index.html"
+    before = path.read_text()
+    jump = json.loads(json.dumps(d))
+    next(v for v in jump["venues"]["venues"] if v["id"] == "cantex")["volume_24h_usd"] = 40_000_000  # 10x in 5 min
+    heads = vp.build(tmp_path, jump, T + 300, guard=g)
+    assert "cantex" not in heads and path.read_text() == before  # held: its last good page, as it was
+    assert _state(before)["live"] and not _state(before)["not_read"]
+    idx = (tmp_path / "venues" / "index.html").read_text()
+    assert "Not read" not in idx.split('data-href="cantex/"', 1)[1].split("</tr>", 1)[0]
+
+
+def test_a_venue_read_again_has_its_normal_page_and_card_on_that_tick(tmp_path):
+    pytest.importorskip("PIL")
+    d = ov_data()
+    vp.build(tmp_path, d, T)
+    vp.build(tmp_path, _pp_down(d, T - 28 * DAY), T + 3600, cards=False)
+    path = tmp_path / "venues" / "pool-party" / "index.html"
+    assert vp.NOT_READ_MARK in path.read_text()
+    vp.build(tmp_path, d, T + 3900, cards=False)  # read again, on a tick that draws no cards
+    page = path.read_text()
+    assert vp.NOT_READ_MARK not in page and _state(page)["live"] and 'id="overview"' in page
+    assert f"card.png?v={T + 3900}" in page  # its figures' card, redrawn on that tick
+    meta = _Meta()
+    meta.feed(page)
+    assert meta.title.startswith("Pool Party on Canton") and "not read" not in meta.title
+    assert "Not read" not in (tmp_path / "venues" / "index.html").read_text()
+
+
+
+def test_the_venues_index_ranks_every_row_by_its_place(tmp_path):
+    """Live on 30 Nov 2026: Kora and Rocky ranked "1" on the venues index (their book-depth cell reused the rank)."""
+    pytest.importorskip("PIL")
+    vp.build(tmp_path, ov_data(), T)
+    idx = (tmp_path / "venues" / "index.html").read_text()
+    ranks = re.findall(r'<td class="l rank num">(\d*)</td>', idx)
+    assert ranks == [str(k) for k in range(1, len(ranks) + 1)]
