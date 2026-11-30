@@ -162,7 +162,7 @@ def test_execution_post_puts_a_new_venue_under_the_rows_and_keeps_the_fee_note(m
                         "rows": [["USDCX", "buy", 1000, "temple", 5.0, "kora" if new and h % 2 else "temple", 5.0],
                                  ["USDCX", "buy", 10000, "temple", 50.0, "kora" if h == 160 else "temple", 50.0]]})
     post = xpost.execution(samples, {"temple", "tradecraft", "kora"})
-    assert "@Kora_Protocol under 1%" in post.text and not re.search(r"(?<![0-9])0%", post.text)
+    assert "Kora under 1%" in post.text and "@Kora" not in post.text and not re.search(r"(?<![0-9])0%", post.text)
     assert post.text.endswith(" since " + datetime.fromtimestamp(now - 3600 * 37, UTC).strftime("%-d %b")
                               + ": $1K 50%, $10K 3%")
     assert xpost.x_len(post.text) <= 280 and xpost.x_len(post.reply) <= 280
