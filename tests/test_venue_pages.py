@@ -850,18 +850,19 @@ def test_a_history_panel_draws_only_once_it_is_a_line(tmp_path):
     assert "Our own reading, every hour since 6 Oct 2026" in page
 
 
-def _bars(page: str, title: str) -> list[tuple[str, str]]:
-    """(label, value) of each bar in the "Right now" panel titled ``title`` (the Overview above it has
-    panels of its own, one of them titled the same)."""
-    now = page.split("<h2>Right now</h2>", 1)[1]
-    panel = now.split(f"<h3>{title}</h3>", 1)[1].split('</div></div>', 1)[0]
-    return [(html.unescape(a), html.unescape(b)) for a, b in
-            re.findall(r'<span class="hl">([^<]*)</span>.*?<span class="hn num">([^<]*)</span>', panel)]
+def _ov_text(page: str) -> str:
+    """The Overview's visible text (the helper read the "Right now" bars until that section was taken out)."""
+    p = _Text()
+    p.feed(page.split('<section class="block ov" id="overview">', 1)[1].split("</section>", 1)[0])
+    return " ".join(" ".join(p.parts).split())
 
 
-def test_right_now_charts_need_no_history(tmp_path):
-    """Current-state bars on every venue page from the data of this tick alone: pools by liquidity,
-    perps and order-book markets by 24h volume, open interest by market. Thin ones summed as other."""
+def test_the_overview_carries_every_figure_right_now_and_perpetuals_showed(tmp_path):
+    """The founder took "Right now" and "Perpetuals" off the venue pages on 30 Nov 2026: the Overview
+    repeats them. Every market their bars and table named, with its figure, and every line of how they
+    were counted, is in the Overview: pools by liquidity (the ones under $1K named on hover), each book
+    market's 24h volume (one whose book was not read too), each perp market's volume, open interest,
+    price, basis, funding and spread."""
     pytest.importorskip("PIL")
     d = data()
     d["lp"]["pools"] += [_pool("tradecraft", f"CC/T{k:02d}", 100_000 - k * 1000) for k in range(12)]
@@ -871,52 +872,92 @@ def test_right_now_charts_need_no_history(tmp_path):
         "CBTC/USDCx": 30_000_000.0, "CC/USDCx": 3_500_000.0, "eXAU/USDCx": 400.0}
     next(v for v in d["venues"]["venues"] if v["id"] == "rocky")["markets_24h_usd"] = {
         "CBTC-USDCX": 2_000_000.0, "CETH-USDCB": 800_000.0}
-    vp.build(tmp_path, d, T)  # no history at all
-    page = lambda s: (tmp_path / "venues" / s / "index.html").read_text()
-
-    tc = page("tradecraft")
-    assert "<h2>Right now</h2>" in tc and "<h2>History</h2>" not in tc
-    bars = _bars(tc, "Liquidity by pool")
-    assert len(bars) == vp.BARS_SHOWN + 1 and bars[0] == ("CC/USDCx", "$1.2M")
-    # past the top ten, the three smallest $1K+ pools and the $22 one are summed; the empty pool is not there
-    assert bars[-1] == ("4 other pools", vp.money(91_000 + 90_000 + 89_000 + 22))
-    assert "CC/ZERO" not in tc.split("<h2>Right now</h2>", 1)[1].split("</section>", 1)[0]
-    assert "Now, as of 7 Oct 2026, 13:43 UTC" in tc
-
-    assert _bars(page("oneswap"), "Liquidity by pool") == [("CC/HECTO", "$60K"), ("CC/USDCx", "$36K")]
-    # a single pool compares nothing: no chart, and no empty section either
-    assert "<h2>Right now</h2>" not in page("cantex")
-
-    assert _bars(page("temple"), "Volume by market, 24h") == [("CBTC/USDCx", "$30M"), ("CC/USDCx", "$3.5M"),
-                                                               ("1 other market", "$400")]
-    assert "settled volume in its quote token, as Temple reports it" in page("temple")
-    rk = page("rocky")
-    assert _bars(rk, "Spot volume by market, 24h") == [("CBTC/USDCx", "$2M"), ("CETH/USDC.B", "$800K")]
-    assert _bars(rk, "Perps volume by market, 24h") == [("BTC/USDCx", "$4M"), ("ETH/USDCx", "$600K")]
-    # Rocky publishes none: no bars for it (its Overview says so in words, venue_overview)
-    assert "Open interest by market" not in rk.split("<h2>Right now</h2>", 1)[1].split("</section>", 1)[0]
-
-    ek = page("ekiden")
-    assert _bars(ek, "Volume by market, 24h") == [("BTC/USDCx", "$200K"), ("ETH/USDCx", "$60K"),
-                                                  ("CC/USDCx", "$20K")]
-    assert _bars(ek, "Open interest by market") == [("BTC/USDCx", "$40K"), ("ETH/USDCx", "$10K"),
-                                                    ("CC/USDCx", "$2K")]
-    assert "counted at $1" in ek and "open contracts at mark price" in ek
-
-    # bars are scaled to the largest, which fills the track
-    assert 'style="width:100.0%"' in ek
-    # every panel is labelled with when its figures are from
-    for s in ("tradecraft", "oneswap", "temple", "rocky", "ekiden"):
-        sec = page(s).split("<h2>Right now</h2>", 1)[1].split("</section>", 1)[0]
-        assert sec.count('<p class="sub">') == sec.count("as of 7 Oct 2026, 13:43 UTC") > 0
-
-
-def test_bar_rows_group_thin_and_need_two_bars():
-    assert vp.bar_rows([("a", 5_000), ("b", None), ("c", 0)], "pool") == []
-    rows = vp.bar_rows([("a", 5_000), ("b", 999)], "pool")
-    assert rows == [{"label": "a", "value": 5_000.0},
-                    {"label": "1 other pool", "value": 999.0, "other": True, "names": ["b"]}]
+    vp.build(tmp_path, d, T)  # no history, no pools.json: no book read
+    page = lambda s: (tmp_path / "venues" / s / "index.html").read_text()  # noqa: E731
+    for s in ("temple", "cantex", "tradecraft", "rocky", "ekiden", "oneswap", "pool-party"):
+        assert "<h2>Right now</h2>" not in page(s) and "<h2>Perpetuals</h2>" not in page(s), s
+        assert "As of 7 Oct 2026, 13:43 UTC" in _ov_text(page(s)), s
+    tc = _ov_text(page("tradecraft"))
+    for pair, liq in [("CC/USDCx", 1_200_000)] + [(f"CC/T{k:02d}", 100_000 - k * 1000) for k in range(12)]:
+        assert re.search(rf"{re.escape(pair)} (pool )?{re.escape(vp.money(liq))}", tc), pair  # card or table row
+    assert 'title="CC/DUST, CC/ZERO">2 pools under $1K ($22 in all)</span>' in page("tradecraft")
+    assert "a CC pool is twice its CC reserve at our CC price" in tc
+    one = _ov_text(page("oneswap"))
+    assert "CC/HECTO pool $60K liquidity" in one and "CC/USDCx pool $36K liquidity" in one
+    # each book market's 24h volume, as the venue counts it, even with no book read this tick
+    tm = _ov_text(page("temple"))
+    for mk, vol in (("CBTC/USDCx", "$30M"), ("CC/USDCx", "$3.5M"), ("eXAU/USDCx", "$400")):
+        assert re.search(rf"{re.escape(mk)} (book not read this tick ){{4}}{re.escape(vol)}", tm), mk
+    assert "its settled volume in its quote token, as Temple reports it" in tm
+    rk = _ov_text(page("rocky"))
+    assert "CBTC/USDCx" in rk and "$2M" in rk and "cETH/USDC.B" in rk.replace("CETH", "cETH") and "$800K" in rk
+    assert "converted to dollars (USDC.B at $1, other quote tokens at our price)" in rk
+    # perps: volume by market, the quote token it is counted in, open interest, the table's columns
+    assert re.search(r"BTC/USDCx perpetual .*?24h volume \$4M", rk) and re.search(r"ETH/USDCx .*?24h volume \$600K", rk)
+    assert "turnover in its quote token (USDCx), counted at $1" in rk
+    ek = _ov_text(page("ekiden"))
+    for mk, oi in (("BTC/USDCx", "$40K"), ("ETH/USDCx", "$10K"), ("CC/USDCx", "$2K")):
+        assert f"{mk} {oi}" in ek, mk  # the open-interest split
+    assert "open contracts at mark price" in ek
+    card = ek.split("BTC/USDCx perpetual", 1)[1].split("perpetual", 1)[0]
+    for part in ("Basis vs spot \u22120.10%", "Funding not in our API", "Spread 1.00 bp", "Open interest $40K",
+                 "24h volume $200K"):
+        assert part in card, part
     assert vp.book_label("CBTC-USDCX") == "CBTC/USDCx" and vp.book_label("eXAU/USDCx") == "eXAU/USDCx"
+
+
+def test_perp_markets_past_the_six_cards_keep_every_column_the_perps_table_had(tmp_path):
+    pytest.importorskip("PIL")
+    d = ov_data()
+    for k in range(7):  # Ekiden lists ten markets: four past the cards
+        d["perps"]["markets"].append({"venue": "ekiden", "symbol": f"X{k}", "base": f"X{k}", "quote": "USDCx",
+                                      "last": 2.0, "mark": 2.0, "basis": 0.001, "funding_rate": 2.08e-06,
+                                      "funding_interval_s": 600, "funding_rate_1h": 1.25e-05,
+                                      "open_interest_usd": 100.0 - k, "turnover_24h_usd": 50.0, "spread_bps": 3.0,
+                                      "bid": 1.99, "ask": 2.01, "depth_1pct_usd": 1000.0})
+    ov = _section(_ov_build(tmp_path, d)["ekiden"])
+    table = ov.split("more perp markets</h3>", 1)[1]
+    heads = re.findall(r"<th(?: [^>]*)?>(.*?)</th>", table)
+    assert heads == ["Market", "Price", "Basis", "Funding", "Spread", "Open interest", "24h volume"]
+    assert "per 10 min" in table and "3.00 bp" in table
+
+
+def test_no_venue_page_has_right_now_or_perpetuals_and_every_other_section_stays_in_its_place(tmp_path, monkeypatch):
+    """Book, pool, perps and book-plus-perps venues, a page whose Overview failed (the stats row stands
+    in), and a page kept from before while its venue is not read (Pool Party, 30 Nov 2026): none shows
+    the two sections; Share, History, best price, Tokens, Pools and How we track stay where they were."""
+    pytest.importorskip("PIL")
+    d = ov_data()
+    pages = _ov_build(tmp_path, d)
+    facts = vp.facts(d)
+    for slug, page in pages.items():
+        f = facts[slug]
+        want = (["Overview", f"Share {f['name']}"] + (["History"] if f["series"] else [])
+                + ([f"Where {f['name']} is the best price"] if f["quotes"] else [])
+                + (["Tokens"] if f["tokens"] else []) + (["Pools"] if f.get("pools") else [])
+                + [f"How we track {f['name']}"])
+        assert _h2(page) == want, slug
+    assert {"rocky", "ekiden", "canborsa", "tradecraft", "temple", "pool-party"} <= set(pages)
+    # the stats row standing in for a failed Overview: the two sections are not back
+    monkeypatch.setattr(vo, "section", lambda *a: 1 / 0)
+    for page in _ov_build(tmp_path / "failed", d).values():
+        assert "<h2>Right now</h2>" not in page and "<h2>Perpetuals</h2>" not in page
+    monkeypatch.undo()
+    # a page kept from before while its venue is not read: the two sections go, the rest stays as it was
+    old = (tmp_path / "venues" / "pool-party" / "index.html").read_text()
+    kept = old.replace("  <section class=\"block\">\n    <h2>Share Pool Party</h2>",
+                       '  <section class="block">\n    <h2>Right now</h2>\n    <div class="charts" style="margin-top:14px">'
+                       '<div class="panel"><h3>Liquidity by pool</h3><p class="sub">Now.</p><div class="hbars"><div '
+                       'class="hrow"></div></div></div></div>\n  </section>\n  <section class="block">\n    <h2>Perpetuals'
+                       '</h2>\n    <p class="sub">Basis.</p>\n    <div class="panel"><table></table></div>\n  </section>\n'
+                       '  <section class="block">\n    <h2>Share Pool Party</h2>', 1)
+    assert kept.count("<h2>Right now</h2>") == 1
+    (tmp_path / "venues" / "pool-party" / "index.html").write_text(kept)
+    down = json.loads(json.dumps(d))
+    next(v for v in down["venues"]["venues"] if v["id"] == "poolparty")["status"] = "down"
+    vp.build(tmp_path, down, T + 300, cards=False)
+    assert (tmp_path / "venues" / "pool-party" / "index.html").read_text() == old
+    assert vp.drop_removed_sections(old) == old
 
 
 # === shareability pass: best fact, no outside list named, plain words (2026-10-08) ===
@@ -1378,7 +1419,7 @@ def test_a_pool_venues_overview_in_colour(tmp_path):
     table = ov.split('<div class="panel mrest">', 1)[1]
     assert [re.sub("<.*?>", "", x) for x in re.findall(r'<td class="l"><i[^>]*></i><b>(.*?)</b>', table)] == \
         ["CC/T6", "MOD/T1", "CC/MOD"]
-    assert "not trading" in table and "1 pool under $1K ($500 in all) are counted" in ov
+    assert "not trading" in table and '<span title="CC/DUST">1 pool under $1K ($500 in all)</span> are counted' in ov
     # one colour per token across the bar, the marks and the reserves bars
     chips = dict(re.findall(r'<span class="tk"><i class="(s\d|tu|to)"></i><b>([^<]+)</b>', ov))
     slot = {v: k for k, v in chips.items()}

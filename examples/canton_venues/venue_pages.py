@@ -596,7 +596,7 @@ def facts(data: dict) -> dict[str, dict]:
                                        f"({', '.join(sorted({m['quote'] or '?' for m in f['perp_markets']}))}), counted at $1.")
             f["tokens"] = sorted(tok_rows.get(i, []), key=lambda x: -(x.get("liquidity_usd") or 0))
             # each spot market's own 24h volume, when the collector has it (Temple: settled volume per
-            # market; Rocky: each book's turnover in dollars), for the "Right now" chart
+            # market; Rocky: each book's turnover in dollars), for the card's largest-market tile
             if main.get("markets_24h_usd"):
                 f["book_volume"] = dict(main["markets_24h_usd"])
             # the venue's own market list, when the collector has one (Temple: every market that settled
@@ -1553,8 +1553,6 @@ table.bp th.l, table.bp td.l { width: auto; }
 .charts > .panel:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .hbars .hrow { grid-template-columns: minmax(0, 9.5em) minmax(0, 1fr) 4.4em; padding: 5px 4px; }
 .hbars .hl { color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hbars .hrow.other .hl { color: var(--text-2); font-weight: 500; }
-.hbars .hrow.other .hb i { background: var(--text-3); }
 table.vt td.lead { white-space: normal; min-width: 14em; }
 table.vt .depthnote { font-size: 11px; font-weight: 500; }
 table.vt .tagline { display: none; color: var(--text-2); font-size: 12px; font-weight: 500; margin-top: 2px; white-space: normal; }
@@ -1565,7 +1563,6 @@ ul.notes li { margin: 3px 0; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vbig { font-size: 30px; }
   table.vt .tagline { display: block; }
-  .hbars .hrow { grid-template-columns: minmax(0, 7.5em) minmax(0, 1fr) 4.4em; }
 }
 """
 
@@ -1755,17 +1752,7 @@ def venue_series(slug: str, f: dict, hist: dict) -> list[dict]:
     return out
 
 
-# === now ===================================================================
-
-# The "Right now" bar charts: the current state, so a page has charts before any history accrues.
-# Up to BARS_SHOWN bars, largest first; a market under BAR_FLOOR_USD (the same $1K floor as
-# MIN_LIQUIDITY_USD and MIN_PERP_TURNOVER_USD) and everything past the largest BARS_SHOWN are
-# summed into one "other" bar. A market at zero is left out. A chart needs MIN_BARS bars in all:
-# one bar compares nothing.
-BARS_SHOWN = 10
-BAR_FLOOR_USD = MIN_LIQUIDITY_USD
-MIN_BARS = 2
-
+# === market names =========================================================
 
 def book_label(symbol: str) -> str:
     """A venue's market name the way people write it: "CBTC-USDCX" -> "CBTC/USDCx"."""
@@ -1775,80 +1762,6 @@ def book_label(symbol: str) -> str:
             return f"{base}/{QUOTE_NAMES.get(q.upper(), q)}"
     return symbol
 
-
-def bar_rows(items: list[tuple[str, float | None]], what: str) -> list[dict]:
-    """(label, value) pairs as bars: the largest ``BARS_SHOWN`` at or over the floor, the rest summed
-    into one "other" bar named for how many it holds (``what``: "pool", "market")."""
-    vals = sorted(((k, float(v)) for k, v in items if v), key=lambda x: -x[1])
-    big = [x for x in vals if x[1] >= BAR_FLOOR_USD][:BARS_SHOWN]
-    rest = [x for x in vals if x not in big]
-    rows = [{"label": k, "value": v} for k, v in big]
-    if rest:
-        n = len(rest)
-        rows.append({"label": f"{n} other {what}{'' if n == 1 else 's'}", "value": sum(v for _, v in rest),
-                     "other": True, "names": [k for k, _ in rest]})
-    return rows if len(rows) >= MIN_BARS else []
-
-
-def now_charts(f: dict, t: int) -> list[dict]:
-    """The current-state bar charts a venue's data supports, each titled with what it shows and
-    labelled with when and how it was read. Only figures the collector already publishes."""
-    when = stamp(t)
-    floor = money(BAR_FLOOR_USD)
-    out = []
-    if f.get("pools"):
-        rows = bar_rows([(p["pair"], p["tvl_usd"]) for p in f["pools"]], "pool")
-        if rows:
-            out.append({"kind": "pool_tvl", "title": "Liquidity by pool", "rows": rows,
-                        "sub": f"Now, as of {when}. Twice each pool's CC reserve, at our CC price. "
-                               f"Pools under {floor}, and past the largest {BARS_SHOWN}, are summed as other."})
-    books = f.get("book_volume") or {}
-    perps = f.get("perp_markets") or []
-    if books:
-        rows = bar_rows([(book_label(k), v) for k, v in books.items()], "market")
-        how = (f"each market's settled volume in its quote token, as {f['name']} reports it"
-               if VOLUME_BASIS.get(f["id"]) == "usd" else
-               "each book's turnover in its quote token, converted to dollars (USDC.B at $1, "
-               "other quote tokens at our price)")
-        if rows:
-            out.append({"kind": "book_volume", "title": ("Spot volume" if perps else "Volume") + " by market, 24h",
-                        "rows": rows,
-                        "sub": f"Last 24 hours, as of {when}: {how}. Markets under {floor} are summed as other."})
-    if perps:
-        rows = bar_rows([(f"{m['base']}/{m['quote']}", m["turnover_24h_usd"]) for m in perps], "market")
-        quotes = ", ".join(sorted({m["quote"] for m in perps}))
-        if rows:
-            out.append({"kind": "perp_volume", "title": ("Perps volume" if books else "Volume") + " by market, 24h",
-                        "rows": rows,
-                        "sub": f"Last 24 hours, as of {when}: turnover in each market's quote token ({quotes}), "
-                               f"counted at $1. Markets under {floor} are summed as other."})
-        rows = bar_rows([(f"{m['base']}/{m['quote']}", m["open_interest_usd"]) for m in perps], "market")
-        if rows:
-            out.append({"kind": "open_interest", "title": "Open interest by market", "rows": rows,
-                        "sub": f"Now, as of {when}: open contracts at mark price. "
-                               f"Markets under {floor} are summed as other."})
-    return out
-
-
-def now_html(f: dict, t: int) -> str:
-    """The "Right now" section: the dashboard's horizontal bars (its spread-study rows), drawn here."""
-    charts = now_charts(f, t)
-    if not charts:
-        return ""
-    panels = []
-    for c in charts:
-        top = max(r["value"] for r in c["rows"]) or 1
-        bars = "".join(
-            f'<div class="hrow{" other" if r.get("other") else ""}" tabindex="0" '
-            f'title="{e(r["label"] + (": " + ", ".join(r["names"]) if r.get("other") else ""))}, {e(money(r["value"]))}">'
-            f'<span class="hl">{e(r["label"])}</span><span class="hb"><i style="width:{r["value"] / top * 100:.1f}%"></i></span>'
-            f'<span class="hn num">{e(money(r["value"]))}</span></div>' for r in c["rows"])
-        panels.append(f'<div class="panel"><h3>{e(c["title"])}</h3><p class="sub">{e(c["sub"])}</p>'
-                      f'<div class="hbars">{bars}</div></div>')
-    return f"""  <section class="block">
-    <h2>Right now</h2>
-    <div class="charts" style="margin-top:14px">{"".join(panels)}</div>
-  </section>"""
 
 
 def spark_svg(vals: list[float], w: int = 136, h: int = 44) -> str:
@@ -2037,10 +1950,10 @@ def stats_row(f: dict) -> str:
 
 def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, title: str, desc: str,
                     image: str, scope: str, overview: tuple[str, str] | None) -> str:
-    """The page's sections below the Overview and the share card, unchanged by the Overview (the
-    founder's call, 30 Nov 2026: Right now, History, best price, Tokens, Pools and How we track stay)."""
-    if now := now_html(f, t):
-        parts.append(now)
+    """The page's sections below the Overview and the share card: History, best price, Tokens, Pools and
+    How we track. "Right now" (bars of each market's volume or liquidity, and of open interest) and
+    "Perpetuals" (the perps table) were taken out on 30 Nov 2026 by the founder's call: the Overview's
+    cards, its tables of the rest and its open-interest split carry every figure they showed."""
     charts, script = charts_html(f)
     if charts:
         parts.append(charts)
@@ -2096,18 +2009,6 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
     <div class="panel">{_table([("Pool", "l"), ("Liquidity", ""), ("Volume (24h)", ""), ("Fee", ""), ("Fee APR", "")], rows)}</div>
   </section>""")
 
-    if f.get("perp_markets"):
-        rows = [[f"<b>{e(m['base'])}</b><span class=\"muted\"> / {e(m['quote'])}</span>",
-                 price(m["mark"] or m["last"]),
-                 NA if m["basis"] is None else f"{m['basis'] * 100:+.2f}%",
-                 NA if m["funding_rate"] is None else f"{m['funding_rate'] * 100:+.4f}%",
-                 NA if m["spread_bps"] is None else f"{m['spread_bps']:.2f} bp",
-                 money(m["open_interest_usd"]), money(m["turnover_24h_usd"])] for m in f["perp_markets"]]
-        parts.append(f"""  <section class="block">
-    <h2>Perpetuals</h2>
-    <p class="sub">Basis is the perp price against the outside spot price.</p>
-    <div class="panel">{_table([("Market", "l"), ("Price", ""), ("Basis", ""), ("Funding", ""), ("Spread", ""), ("Open interest", ""), ("Volume (24h)", "")], rows)}</div>
-  </section>""")
 
 
     method = f["method"] + [x for x in card_method(f, head) if x not in f["method"]]
@@ -2228,6 +2129,19 @@ def sitemap(all_facts: dict, t: int) -> str:
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{rows}</urlset>\n'
 
 
+# Sections taken out of every venue page (30 Nov 2026, the founder's call: the Overview repeats them). A
+# page kept from before (a venue unreachable or held by the publish guard) loses them too
+# (``drop_removed_sections``), so no page shows them, whatever the venue's state.
+REMOVED_SECTIONS = ("Right now", "Perpetuals")
+_REMOVED = re.compile(r'\n  <section class="block">\n    <h2>(?:' + "|".join(map(re.escape, REMOVED_SECTIONS))
+                      + r')</h2>\n.*?\n  </section>', re.S)
+
+
+def drop_removed_sections(page: str) -> str:
+    """A page written before 30 Nov 2026 without the sections in ``REMOVED_SECTIONS``; the rest as it was."""
+    return _REMOVED.sub("", page)
+
+
 def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue", guard=None,
           fresh: dict[str, int] | None = None, failed: list[str] | None = None) -> dict:
     """Write ``out/venues/<slug>/index.html`` (+ ``card.png``) and ``out/venues/index.html``.
@@ -2253,6 +2167,7 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
     heads = {s: headline(f) for s, f in all_facts.items()}
     shown = dict(heads)
     card_v = {}
+    written: set[str] = set()
     began = time.perf_counter()
     try:
         ov_ctx = venue_overview.context(data, all_facts, t)
@@ -2299,11 +2214,24 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
                         failed.append(f"overview:{s}")
                 ov_s += time.perf_counter() - began
             _write(d / "index.html", venue_page(f, heads[s], t, card_v[s], overview=ov))
+            written.add(s)
             if guard is not None:
                 guard.accept(s, figs, heads[s], t)
         except Exception:  # noqa: BLE001
             log.exception("venue %s: page not written", s)
             all_facts.pop(s, None)
+    for v in VENUES:  # pages kept from an earlier build: the removed sections go, nothing else changes
+        page = out / "venues" / v["slug"] / "index.html"
+        if v["slug"] in written or not page.exists():
+            continue
+        try:
+            old = page.read_text()
+            if (new := drop_removed_sections(old)) != old:
+                _write(page, new)
+                log.info("venue %s: kept page, %s taken out", v["slug"],
+                         " and ".join(x for x in REMOVED_SECTIONS if f"<h2>{x}</h2>" in old))
+        except Exception:  # noqa: BLE001
+            log.exception("venue %s: kept page left as it was", v["slug"])
     if all_facts:
         _write(out / "venues" / "index.html", index_page(all_facts, shown, t, card_v))
         _write(out / "sitemap.xml", sitemap(all_facts, t))

@@ -492,9 +492,13 @@ def name_of(ctx: dict, key: str) -> str:
 
 
 def label(ctx: dict, market: str) -> str:
-    """A market as people write it, the tokens' own spelling: "EXAU-CBTC" -> "eXAU/CBTC"."""
+    """A market as people write it, the tokens' own spelling: "EXAU-CBTC" -> "eXAU/CBTC"; a token the
+    token list does not know keeps the venue's own spelling ("eXAU/USDCx" stays so)."""
     sides = split_market(market)
-    return f"{name_of(ctx, sides[0])}/{name_of(ctx, sides[1])}" if sides else market
+    if not sides:
+        return market
+    raw = market.split("/", 1) if "/" in market else market.rsplit("-", 1)
+    return "/".join(ctx["sym"].get(k) or r.strip() for k, r in zip(sides, raw))
 
 
 # === daily volume ============================================================
@@ -870,6 +874,18 @@ def pool_card(p: dict, ctx: dict, tok: dict, vol_none: str) -> str:
 </article>"""
 
 
+def _funding_text(x: dict) -> str:
+    """A perp's funding rate for its own period, with the same rate scaled to one hour where the period is
+    not an hour ("+0.0002% per 10 min (+0.0013% an hour)")."""
+    fr, every, fh = x.get("funding_rate"), x.get("funding_interval_s"), x.get("funding_rate_1h")
+    if fr is None:
+        return '<span class="none">not in our API</span>'
+    per = ("an hour" if every == 3600 else f"per {every // 60} min" if every and every % 60 == 0 and every < 3600
+           else f"per {every / 3600:g} h" if every else "per period")
+    hour = f' <span class="muted">({e(signed(fh * 100, 4))}% an hour)</span>' if fh is not None and every != 3600 else ""
+    return f"{e(signed(fr * 100, 4))}% {per}{hour}"
+
+
 def perp_card(x: dict, ctx: dict, tok: dict) -> str:
     base = tkey(x.get("base") or "?")
     price = x.get("mark") or x.get("last")
@@ -878,14 +894,7 @@ def perp_card(x: dict, ctx: dict, tok: dict) -> str:
     basis = x.get("basis")
     basis_dd = (f'<dd><span class="{"gq" if abs(basis) < 0.001 else "gup" if basis > 0 else "gdn"}">'
                 f'{e(signed(basis * 100, 2))}%</span></dd>' if basis is not None else none("no outside price"))
-    fr, every, fh = x.get("funding_rate"), x.get("funding_interval_s"), x.get("funding_rate_1h")
-    if fr is None:
-        fund = none("not in our API")
-    else:
-        per = ("an hour" if every == 3600 else f"per {every // 60} min" if every and every % 60 == 0 and every < 3600
-               else f"per {every / 3600:g} h" if every else "per period")
-        hour = f' <span class="muted">({e(signed(fh * 100, 4))}% an hour)</span>' if fh is not None and every != 3600 else ""
-        fund = f"<dd>{e(signed(fr * 100, 4))}% {per}{hour}</dd>"
+    fund = none("not in our API") if x.get("funding_rate") is None else f"<dd>{_funding_text(x)}</dd>"
     spread = (f"<dd>{e(bp(x['spread_bps'], 2))}</dd>" if x.get("spread_bps") is not None else none("one-sided"))
     depth = (f"<dd>{e(money(x['depth_1pct_usd']))}</dd>" if x.get("depth_1pct_usd") is not None
              else none("top of book only"))
@@ -1263,12 +1272,21 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                           "<th class=\"l hide-sm\">Status</th>")
             rest_title = f"{len(rest_rows)} more pool{'' if len(rest_rows) == 1 else 's'} with $1K or more"
             rest_sub = "Same measures, one row each."
-            small = (f" {len(small_ps)} pool{'' if len(small_ps) == 1 else 's'} under $1K "
-                     f"({e(money(sum(p['liq'] for p in small_ps)))} in all) are counted in liquidity, not listed."
+            small = (f' <span title="{e(", ".join(p["pair"] for p in small_ps))}">{len(small_ps)} '
+                     f"pool{'' if len(small_ps) == 1 else 's'} under $1K "
+                     f"({e(money(sum(p['liq'] for p in small_ps)))} in all)</span> are counted in liquidity, not listed."
                      if small_ps else "")
         else:
-            heading = '<h3 class="mh">Markets</h3>'
-            small = rest_sub = rest_title = table_head = ""
+            # no book read this tick: the venue's own 24h figure per market still stands, each marked so
+            traded = sorted((k for k in mk24 if (_f(mk24[k]) or 0) > 0), key=lambda k: -float(mk24[k]))
+            rest_rows = [_unread_row(k, ctx, tok, float(mk24[k]), "book not read this tick") for k in traded]
+            heading = (f'<h3 class="mh">Markets <span>{len(traded)} traded in the last 24 hours, no book read this '
+                       "tick</span></h3>" if traded else '<h3 class="mh">Markets</h3>')
+            table_head = ("<th class=\"l\">Market</th><th>Mid</th><th class=\"hide-sm\">Spread</th><th>Within 1%</th>"
+                          "<th class=\"hide-sm\">Cost of $1K</th><th class=\"hide-sm\">24h volume</th>")
+            rest_title = f"{len(traded)} market{'' if len(traded) == 1 else 's'}"
+            rest_sub = f"Each market&#x27;s 24h volume as {e(name)} reports it; its book was not read this tick."
+            small = ""
         out.append(heading)
         rest_html = (f'<div class="panel mrest"><h3>{e(rest_title)}</h3><p class="sub">{rest_sub}{small}</p>'
                      f'<div class="tablewrap"><table class="mini"><thead><tr>{table_head}</tr></thead>'
@@ -1281,7 +1299,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         else:
             if cards:
                 out.append(f'<div class="mgrid">{"".join(cards)}</div>')
-            elif not books and not pools:
+            elif not books and not pools and not rest_rows:
                 out.append(f'<p class="sub">No market of {e(name)} was read this tick.</p>')
             out.append(rest_html)
             notes += spot_notes
@@ -1374,12 +1392,15 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                 f'<tr><td class="l"><i class="sw {_cls(ptok, tkey(x.get("base") or "?"))}"></i><b>{e(x.get("base") or "?")}/{e(x.get("quote") or "")}</b></td>'
                 f'<td>{e(px(x.get("mark") or x.get("last"))) if (x.get("mark") or x.get("last")) else "n/a"}</td>'
                 f'<td>{"n/a" if x.get("basis") is None else e(signed(x["basis"] * 100, 2)) + "%"}</td>'
-                f'<td class="hide-sm">{"n/a" if x.get("open_interest_usd") is None else e(money(x["open_interest_usd"]))}</td>'
+                f'<td class="hide-sm">{_funding_text(x)}</td>'
+                f'<td class="hide-sm">{"one-sided" if x.get("spread_bps") is None else e(bp(x["spread_bps"], 2))}</td>'
+                f'<td class="hide-sm">{"not published" if x.get("open_interest_usd") is None else e(money(x["open_interest_usd"]))}</td>'
                 f'<td>{"not published" if x.get("turnover_24h_usd") is None else e(money(x["turnover_24h_usd"]))}</td></tr>'
                 for x in prest)
             out.append(f'<div class="mgrid">{"".join(pcards)}</div>'
                        f'<div class="panel mrest"><h3>{len(prest)} more perp markets</h3><div class="tablewrap"><table class="mini">'
-                       '<thead><tr><th class="l">Market</th><th>Price</th><th>Basis</th><th class="hide-sm">Open interest</th>'
+                       '<thead><tr><th class="l">Market</th><th>Price</th><th>Basis</th><th class="hide-sm">Funding</th>'
+                       '<th class="hide-sm">Spread</th><th class="hide-sm">Open interest</th>'
                        f'<th>24h volume</th></tr></thead><tbody>{rows_html}</tbody></table></div></div>')
             notes += perp_notes
         elif pcards:
@@ -1419,9 +1440,9 @@ def _book_row(b: dict, ctx: dict, tok: dict, vol: float | None, vol_none: str) -
             f'<td class="hide-sm">{e(money(vol)) if vol is not None else f"<span class=none>{e(vol_none)}</span>"}</td></tr>')
 
 
-def _unread_row(k: str, ctx: dict, tok: dict, vol: float) -> str:
+def _unread_row(k: str, ctx: dict, tok: dict, vol: float, why: str = "book not read") -> str:
     base = (split_market(k) or ("?", "?"))[0]
-    na = '<span class="none">book not read</span>'
+    na = f'<span class="none">{e(why)}</span>'
     return (f'<tr><td class="l"><i class="sw {_cls(tok, base)}"></i><b>{e(label(ctx, k))}</b></td><td>{na}</td>'
             f'<td class="hide-sm">{na}</td><td>{na}</td><td class="hide-sm">{na}</td><td class="hide-sm">{e(money(vol))}</td></tr>')
 
@@ -1457,6 +1478,11 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
         fee = (f"{fees[0]:g} bp" if len(fees) == 1 else f"{fees[0]:g} to {fees[-1]:g} bp") if fees else "its"
         out.append(f"Cost of a $1K trade: the book walked from mid with $1K each way, {name}&#x27;s taker fee "
                    f"({fee}) in. {e(_network_fee_line(rid, f['name'], 'trade'))}")
+    if row.get("markets_24h_usd"):
+        out.append("A market&#x27;s 24h volume: " + (
+            f"its settled volume in its quote token, as {name} reports it." if _vp().VOLUME_BASIS.get(rid) == "usd"
+            else "the book&#x27;s turnover in its quote token, converted to dollars (USDC.B at $1, other quote "
+                 "tokens at our price)."))
     if pools:
         out.append("Liquidity: a CC pool is twice its CC reserve at our CC price (its token side is worth the same at "
                    "the pool&#x27;s own price); a pool of two other tokens is both sides at our prices. The site&#x27;s "
@@ -1497,8 +1523,9 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
 
 def _perp_notes(f: dict, perps: list) -> list[str]:
     name = e(f["name"])
-    out = ["Perps volume: each market&#x27;s 24h turnover in its quote token, counted at $1. Open interest: open "
-           "contracts at mark price. Basis: the perp&#x27;s price over the outside spot price."]
+    quotes = ", ".join(sorted({e(x.get("quote") or "") for x in perps if x.get("quote")})) or "its quote token"
+    out = [f"Perps volume: each market&#x27;s 24h turnover in its quote token ({quotes}), counted at $1. Open "
+           "interest: open contracts at mark price. Basis: the perp&#x27;s price over the outside spot price."]
     every = sorted({x.get("funding_interval_s") for x in perps if x.get("funding_interval_s")})
     if every:
         per = ", ".join("every hour" if s == 3600 else f"every {s // 60} minutes" for s in every)
