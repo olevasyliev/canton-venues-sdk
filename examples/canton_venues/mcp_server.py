@@ -24,8 +24,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import math
 import os
 import time
+import unicodedata
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
@@ -49,8 +52,12 @@ API_URL = os.getenv("VENUES_API_URL", "https://cantonvenues.com/api/v1").rstrip(
 STATE_DIR = os.getenv("VENUES_STATE_DIR")
 CACHE_S = 30
 SITE = "https://cantonvenues.com"
+# data older than this is stale, as the web page says it (site/index.html: "Last good data" past 15
+# minutes or when the collector's last tick failed)
+STALE_S = 900
 
 _cache: dict[str, tuple[float, object]] = {}
+log = logging.getLogger("canton_venues.mcp")
 
 # every tool only reads data the collector already published: nothing is executed, stored or sent
 def read_only(title: str) -> ToolAnnotations:
@@ -63,6 +70,19 @@ Symbol = Annotated[str, Field(description="Token symbol as Canton DEXes name it,
 # one JSON line per tool call and per client handshake, in the state directory (never served): which tool,
 # which client software, from where, when, and whether it answered. Arguments are not kept
 CALL_LOG = Path(STATE_DIR) / "mcp-calls.jsonl" if STATE_DIR else None
+# 30 Nov 2026: a client name or tool name of any length went into the log, ~1 MB a request with no rate
+# limit, so an anonymous client could fill the disk. Each is cut to LOG_FIELD_MAX characters, control
+# characters out, and past LOG_MAX_BYTES the file moves to mcp-calls.jsonl.1 (the one before it goes)
+LOG_FIELD_MAX = 80
+LOG_MAX_BYTES = 20 * 1024 * 1024
+
+
+def _field(x) -> str | None:
+    """A client-supplied string as the log keeps it: control characters out, LOG_FIELD_MAX at most."""
+    if x is None:
+        return None
+    s = str(x)[:4 * LOG_FIELD_MAX]  # what can survive the cut, before looking at every character
+    return "".join(c for c in s if not unicodedata.category(c).startswith("C"))[:LOG_FIELD_MAX]
 
 
 def _record_call(ctx, ok: bool) -> None:
@@ -72,10 +92,15 @@ def _record_call(ctx, ok: bool) -> None:
         client = getattr(req, "client", None)
         row = {"t": int(time.time()), "method": ctx.method, "ok": ok, "ip": client.host if client else None}
         if ctx.method == "tools/call":
-            row["tool"] = params.get("name")
+            row["tool"] = _field(params.get("name"))
         else:
             info = params.get("clientInfo") or {}
-            row["client"] = f"{info.get('name')}/{info.get('version')}"
+            row["client"] = _field(f"{_field(info.get('name'))}/{_field(info.get('version'))}")
+        try:
+            if CALL_LOG.stat().st_size > LOG_MAX_BYTES:
+                os.replace(CALL_LOG, CALL_LOG.with_name(CALL_LOG.name + ".1"))
+        except FileNotFoundError:
+            pass
         with CALL_LOG.open("a") as f:
             f.write(json.dumps(row) + "\n")
     except Exception:  # the log never fails a call
@@ -127,6 +152,34 @@ def _premium_row(key: str) -> dict | None:
     return next((a for a in load("premium")["assets"] if a["key"] == m.key(key) and a["status"] == "ok"), None)
 
 
+def _fresh(as_of) -> dict:
+    """How old an answer's data is, for every answer that carries ``as_of``: ``age_s``, seconds since
+    it, and ``stale``, true past STALE_S or when the collector's last tick failed (summary.json status
+    "error": the files stay at the last good tick). 30 Nov 2026: on 29 Nov the collector failed for
+    50 minutes and a quote read as live; nothing is refused, the answer says how old it is."""
+    try:
+        age = max(0, int(time.time() - float(as_of)))
+    except (TypeError, ValueError, OverflowError):
+        age = None
+    try:
+        failed = (load("summary") or {}).get("status") == "error"
+    except Exception:  # noqa: BLE001  the summary unread: the age alone says it
+        log.warning("freshness: summary.json unread", exc_info=True)
+        failed = False
+    return {"age_s": age, "stale": failed or age is None or age > STALE_S}
+
+
+def _stale_warning(fresh: dict) -> dict:
+    """A plain sentence for an agent to pass on, only when the prices are stale."""
+    if not fresh["stale"]:
+        return {}
+    if fresh["age_s"] is None:
+        return {"warning": "The age of these prices is unknown; do not read them as live."}
+    n = round(fresh["age_s"] / 60)
+    return {"warning": f"These prices are {n} minute{'' if n == 1 else 's'} old and the collector has not "
+                       "refreshed them; do not read them as live."}
+
+
 server = MCPServer(
     "canton-venues",
     title="Canton Venues",
@@ -139,7 +192,10 @@ server = MCPServer(
         "swap or two, as the site's best execution compares them; each venue's output comes before and "
         "after its per-trade network fee (network_fees). exit_cost() says what selling a token for dollars "
         "nets at any size and how much sells within 1%, 2% or 5%; check_trade() prices a trade you already "
-        "made against every venue at that time. Nothing here executes a trade."
+        "made against every venue at that time. Nothing here executes a trade. Every answer with as_of "
+        "(the unix time of its data) also carries age_s, its age in seconds, and stale: true when the "
+        "data is over 15 minutes old or the collector's last refresh failed; a stale quote also carries "
+        "a warning to pass on."
     ),
     website_url=SITE,
     icons=[Icon(src=f"{SITE}/icon.png", mime_type="image/png", sizes=["640x640"])],
@@ -185,6 +241,7 @@ def market_overview() -> dict:
         "largest_premiums": [{"symbol": a["symbol"], "vs": a["reference"], "premium": a["premium"]} for a in prem[:5]],
         "latest_alerts": [a["text"] for a in feed],
         "source": SITE,
+        **_fresh(s["t"]),
     }
 
 
@@ -208,18 +265,25 @@ def list_tokens(
              "premium": prem.get(t["key"])} for t in load("tokens")["tokens"]]
     k = keys[sort_by]
     rows.sort(key=lambda r: (r[k] is None, -(abs(r[k]) if k == "premium" and r[k] is not None else (r[k] or 0))))
-    return {"as_of": load("tokens")["t"], "tokens": rows[:max(1, min(limit, 100))]}
+    as_of = load("tokens")["t"]
+    return {"as_of": as_of, "tokens": rows[:max(1, min(limit, 100))], **_fresh(as_of)}
 
 
 @server.tool(title="Token detail", annotations=read_only("Token detail"))
 def token(symbol: Symbol) -> dict:
     """One token: price, changes, liquidity and volume, price on each venue, premium to its outside
-    reference, its pools with fee APR, and hourly USD prices for the last 7 days."""
-    t = _token_row(symbol)
+    reference, its pools with fee APR, and hourly USD prices for the last 7 days. CC (Canton Coin)
+    too: its price on each venue is its CC/USDCx market there, and its volume is every market with CC
+    on one side (`note` says so)."""
+    if m.key(symbol) == m.CC:
+        t, as_of = _cc_row(), load("summary")["t"]
+    else:
+        t, as_of = _token_row(symbol), load("tokens")["t"]
     if t is None:
         raise ToolError(f"unknown token {symbol!r}; call list_tokens() for symbols")
     p = _premium_row(symbol)
-    pools = [x for x in load("lp")["pools"] if m.key(x["pair"]) == m.key(f"CC/{t['symbol']}")]
+    pair = m.key("CC/USDCx") if t["key"] == m.CC else m.key(f"CC/{t['symbol']}")
+    pools = [x for x in load("lp")["pools"] if m.key(x["pair"]) == pair]
     return {
         "symbol": t["symbol"], "price_usd": t["price_usd"], "change_24h": t["change_24h"],
         "change_7d": t["change_7d"], "liquidity_usd": t["liquidity_usd"], "volume_24h_usd": t["volume_24h_usd"],
@@ -230,8 +294,82 @@ def token(symbol: Symbol) -> dict:
         "pools": pools,
         "price_history_7d": t.get("spark_7d"),
         "history_step": "1h",  # own five-minute samples are kept hourly too, so both cover 7 days
-        "page": f"{SITE}/#t/{t['key']}",
+        "page": f"{SITE}/#t/{t['key']}" if t["key"] != m.CC else f"{SITE}/",
+        **({"note": t["note"]} if t.get("note") else {}),
+        "as_of": as_of,
+        **_fresh(as_of),
     }
+
+
+def _cc_row() -> dict:
+    """CC in the shape of a tokens.json row, which tokens.json does not hold (every pool there is
+    priced in CC). 30 Nov 2026: token("CC") answered "unknown token 'CC'" (production log). Price and
+    24h change from summary.json; volume its cc_24h, every market with CC on one side; by venue each
+    CC/USDCx market in pools.json (the markets CC's price is read from), its liquidity their sum; the
+    7-day change and hourly prices from history.json's own five-minute samples. What has no data is
+    null."""
+    s, raw = load("summary"), load("pools")
+    cc_usd = Decimal(str(raw["cc_usd"]))
+    usdcx_usd = Decimal(str((_token_row("USDCx") or {}).get("price_usd") or 1))
+    still = {x["venue"]: x.get("since") for x in raw.get("not_trading") or []
+             if m.key(x.get("pair") or "") == m.key("CC/USDCx")}
+    venues: dict[str, dict] = {}
+    for v, d in (raw["pools"].get(m.key("USDCx")) or {}).items():
+        p = m.pool_from_json(d)
+        venues[v] = {"price_usd": _r(p.mid * usdcx_usd, 8), "liquidity_usd": _r(2 * p.cc_reserve * cc_usd, 2),
+                     "depth_1pct_usd": _r(m.amm_depth_usd(p, cc_usd), 2),
+                     **({"not_trading_since": still[v]} if v in still else {})}
+    for d in ((raw.get("books") or {}).get(m.CC) or {}).values():
+        try:
+            b = m.book_from_json(d)
+        except ValueError:  # a book that cannot be read is no market, as in model.venue_hops
+            continue
+        if not (b.bids and b.asks):
+            continue
+        book = m.CCBook(d["venue"], d.get("quote") or "USDCX", b)
+        depth = book.depth_usd()
+        # a book's liquidity is what rests within 1% of mid, as tokens.json counts a book
+        venues[d["venue"]] = {"price_usd": _r(book.mid * b.quote_usd, 8), "liquidity_usd": _r(depth, 2),
+                              "depth_1pct_usd": _r(depth, 2), "market": d["symbol"],
+                              "spread_bps": _r((b.asks[0][0] / b.bids[0][0] - 1) * 10_000, 2)}
+    spark, change_7d = _cc_week()
+    return {"symbol": "CC", "key": m.CC, "price_usd": s.get("cc_usd"), "change_24h": s.get("cc_change_24h"),
+            "change_7d": change_7d,
+            "liquidity_usd": _r(sum(x["liquidity_usd"] or 0 for x in venues.values()), 2) if venues else None,
+            "volume_24h_usd": (s.get("cc_24h") or {}).get("volume_usd"),
+            "venues": venues, "spark_7d": spark,
+            "note": "CC trades in every pool here. by_venue and liquidity_usd are its CC/USDCx markets, the "
+                    "ones its price is read from; volume_24h_usd is every market with CC on one side, per "
+                    "venue in market_overview(); pools() lists every CC pool."}
+
+
+def _cc_week() -> tuple[list | None, float | None]:
+    """CC's hourly prices over the last 7 days and its 7-day change, from history.json's five-minute
+    samples (the last of each hour, as tokens.json keeps a token's own samples); (None, None) unread.
+    Only this is kept between calls: history.json is ~1.2 MB, every token's series, and the service
+    has MemoryMax=200M."""
+    hit = _cache.get("cc_week")
+    if hit and time.monotonic() - hit[0] < CACHE_S:
+        return hit[1]
+    try:
+        h = load("history")
+        pts = [(t, v) for t, v in zip(h["t"], h["usd"].get(m.CC) or []) if v is not None]
+    except Exception:  # noqa: BLE001  the rest of the answer stands without it
+        log.warning("token CC: history.json unread", exc_info=True)
+        return None, None
+    finally:
+        _cache.pop("history", None)
+    week: tuple[list | None, float | None] = (None, None)
+    if pts:
+        now = pts[-1][0]
+        hourly: dict[int, float] = {}
+        for t, v in pts:
+            if t >= now - 7 * 86400:
+                hourly[t // 3600] = v
+        change = m.change([(t * 1000, v) for t, v in pts], now * 1000, 7 * 86400_000)
+        week = ([round(v, 8) for v in hourly.values()][-168:], _r(change))
+    _cache["cc_week"] = (time.monotonic(), week)
+    return week
 
 
 @server.tool(title="Quote a trade on Canton DEXes", annotations=read_only("Quote a trade on Canton DEXes"))
@@ -252,11 +390,18 @@ def quote(
     table, with which fees are measured, documented or assumed, is in `network_fees`). A pool whose
     reserves have stood still while its price left the market is no market here (`not_trading`). A
     venue whose route takes an order book that shows more of a token than exists (a side larger than its
-    registry's total supply) carries `book_shows_more_than_exists`: its price, not a size it can fill."""
+    registry's total supply) carries `book_shows_more_than_exists`: its price, not a size it can fill.
+    `as_of` is when the prices were read, `age_s` their age in seconds, and `stale` is true past 15
+    minutes or after a failed refresh, when a `warning` says so in a sentence: pass it on."""
     raw = load("pools")
     cc_usd = Decimal(str(raw["cc_usd"]))
     if (amount is None) == (amount_usd is None):
         raise ToolError("give exactly one of amount or amount_usd")
+    # 30 Nov 2026: NaN and infinity raised decimal.InvalidOperation inside the pool math (HTTP 500), and
+    # zero or a negative size came back as every venue "too thin" with HTTP 200
+    given = ("amount", amount) if amount is not None else ("amount_usd", amount_usd)
+    if not (math.isfinite(given[1]) and given[1] > 0):
+        raise ToolError(f"{given[0]} must be a finite number above 0")
     s, b = m.key(sell), m.key(buy)
     if s == b:
         raise ToolError("sell and buy are the same token")
@@ -270,6 +415,8 @@ def quote(
         if not price:
             raise ToolError(f"no USD price for {sell!r}; call list_tokens() for symbols")
         amount = float(Decimal(str(amount_usd)) / price)
+        if not math.isfinite(amount):  # a dollar size past what a float holds in this token's units
+            raise ToolError("amount_usd is too large for this token's price")
     names = {t["key"]: t["symbol"] for t in load("tokens")["tokens"]} | {m.CC: "CC"}
     out_usd = usd(b, buy)
     # each pair's own network fee where the venue's quotes name it, from the collector's fee table in
@@ -299,11 +446,13 @@ def quote(
     filled = {v: q for v, q in by_venue.items() if q["amount_out"]}
     key = (lambda v: filled[v]["after_network_fee"]) if out_usd else (lambda v: filled[v]["amount_out"])
     best = max(filled, key=key) if filled else None
+    fresh = _fresh(raw["t"])
     return {"sell": names.get(s, sell), "buy": names.get(b, buy), "amount_in": _r(amount, 10),
             "best_venue": best, "amount_out": filled[best]["amount_out"] if best else None,
             "by_venue": by_venue, "as_of": raw["t"],
             "not_trading": raw.get("not_trading") or [],
-            "network_fees": {"included": "after_network_fee, per swap", "per_trade": fee_table}}
+            "network_fees": {"included": "after_network_fee, per swap", "per_trade": fee_table},
+            **fresh, **_stale_warning(fresh)}
 
 
 @server.tool(title="Canton premium to global prices", annotations=read_only("Canton premium to global prices"))
@@ -317,10 +466,11 @@ def premiums(
     kind: all, reference or peg."""
     rows = [a for a in load("premium")["assets"] if a["status"] == "ok" and (kind == "all" or a["kind"] == kind)]
     rows.sort(key=lambda a: -abs(a["premium"]))
-    return {"as_of": load("premium")["t"], "assets": [
+    as_of = load("premium")["t"]
+    return {"as_of": as_of, "assets": [
         {"symbol": a["symbol"], "kind": a["kind"], "vs": a["reference"], "premium": a["premium"],
          "canton_usd": a["canton_usd"], "outside_usd": a["reference_usd"], "by_venue": a.get("premium_by_venue")}
-        for a in rows]}
+        for a in rows], **_fresh(as_of)}
 
 
 @server.tool(title="Cross-venue spreads", annotations=read_only("Cross-venue spreads"))
@@ -330,7 +480,8 @@ def spreads(limit: Annotated[int, Field(description="How many routes to return, 
     against our trades; Tradecraft and Temple none per trade; Rocky, Kora and Pool Party assumed at 1.5 CC). A trip through an order book in dollars (via=usd) also
     pays the CC/USDCx leg of each pool side. `clears` is true when one nets at least $0.50."""
     s = load("scan")
-    return {"as_of": s["t"], "swap_cost_cc": s.get("swap_cost_cc"), "routes": s["routes"][:max(1, min(limit, 50))]}
+    return {"as_of": s["t"], "swap_cost_cc": s.get("swap_cost_cc"), "routes": s["routes"][:max(1, min(limit, 50))],
+            **_fresh(s["t"])}
 
 
 @server.tool(title="Recent alerts", annotations=read_only("Recent alerts"))
@@ -355,7 +506,8 @@ def pools(
     if k is None:
         raise ToolError("sort_by must be tvl, volume or apr")
     rows = sorted(load("lp")["pools"], key=lambda r: -(r.get(k) or 0))
-    return {"as_of": load("lp")["t"], "pools": rows[:max(1, min(limit, 60))]}
+    as_of = load("lp")["t"]
+    return {"as_of": as_of, "pools": rows[:max(1, min(limit, 60))], **_fresh(as_of)}
 
 
 @server.tool(title="Canton venues and coverage", annotations=read_only("Canton venues and coverage"))
@@ -374,7 +526,7 @@ def perps(base: Annotated[str | None, Field(
     spread, open interest and 24h volume where the venue publishes them. base filters by asset, e.g. BTC, ETH or CC."""
     d = load("perps")
     rows = [x for x in d["markets"] if base is None or x["base"].upper() == base.upper()]
-    return {"as_of": d["t"], "markets": rows}
+    return {"as_of": d["t"], "markets": rows, **_fresh(d["t"])}
 
 
 @server.tool(title="Exit cost: what selling a token for dollars nets", annotations=read_only("Exit cost: what selling a token for dollars nets"))
@@ -389,7 +541,9 @@ def exit_cost(
     them together) takes within 1%, 2% and 5%, what limited each (the cost, or the end of a venue's
     visible order book), and the worst share at $10K and $50K since the record began. For lending,
     vault and risk tools: what collateral sells for on Canton, not only what it is quoted at. With
-    amount_usd, also that exact sale priced now on every venue (as quote() would)."""
+    amount_usd, also that exact sale priced now on every venue (as quote() would), with a `warning`
+    when its prices are stale. `age_s` and `stale` say how old the figures are (stale: over 15
+    minutes, or the last refresh failed)."""
     d = load("exit")
     row = next((x for x in d["tokens"] if x["key"] == m.key(symbol)), None)
     if row is None:
@@ -404,8 +558,11 @@ def exit_cost(
             v: {"usdcx_after_network_fee": x.get("after_network_fee"),
                 "share_of_value": None if x.get("after_network_fee") is None
                 else round(float(Decimal(str(x["after_network_fee"])) * usdcx / value), 6)}
-            for v, x in q["by_venue"].items()}}
-    return out
+            for v, x in q["by_venue"].items()},
+            **({"warning": q["warning"]} if q.get("warning") else {})}
+    # exit.json is written inside its own try in the collector, so it can go stale while summary.json
+    # stays fresh: its own time decides (30 Nov 2026)
+    return {**out, **_fresh(d["t"])}
 
 
 @server.tool(title="Check a trade against every Canton venue at that time", annotations=read_only("Check a trade against every Canton venue at that time"))
@@ -447,6 +604,13 @@ def _json(fn, *args, **kw) -> JSONResponse:
         return JSONResponse(fn(*args, **kw), headers={"Cache-Control": "no-store"})
     except (ToolError, ValueError) as e:  # trade_check.CheckError is a ValueError
         return JSONResponse({"error": str(e)}, status_code=400)
+    except (ArithmeticError, KeyError) as e:
+        # 30 Nov 2026: these came back as HTTP 500 with a traceback (decimal.InvalidOperation from an
+        # amount the pool math could not take, OverflowError from a time). Inputs are checked first
+        # now, so one reaching here is the pricing's own fault: the caller gets a short 422, the
+        # journal the whole traceback
+        log.exception("%s: pricing failed", getattr(fn, "__name__", "request"))
+        return JSONResponse({"error": f"this request could not be priced ({type(e).__name__})"}, status_code=422)
 
 
 def _num(q, name: str) -> float | None:
@@ -456,7 +620,7 @@ def _num(q, name: str) -> float | None:
     try:
         return float(x)
     except ValueError:
-        raise ToolError(f"{name} must be a number") from None
+        raise ToolError(f"{name} must be a number") from None  # NaN, infinity or <= 0: quote() refuses
 
 
 @server.custom_route("/quote", methods=["GET"])

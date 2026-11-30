@@ -104,7 +104,7 @@
     {
       "name": "quote",
       "url": "https://cantonvenues.com/api/v1/quote?sell=CC&buy=USDCx&amount_usd=25000",
-      "about": "any trade size priced on every venue now, as the MCP quote tool (sell, buy, and amount or amount_usd)"
+      "about": "any trade size priced on every venue now, as the MCP quote tool (sell, buy, and amount or amount_usd, a finite number above 0); as_of is the unix time of the prices, age_s their age in seconds, stale is true when they are over 15 minutes old or the last refresh failed, and a stale quote carries warning, a sentence to pass on"
     },
     {
       "name": "check",

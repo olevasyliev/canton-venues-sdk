@@ -14,6 +14,8 @@ Nothing is executed and nothing is stored about the trade. Served by the MCP ser
 
 from __future__ import annotations
 
+import math
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -22,6 +24,7 @@ import market_archive
 import model as m
 
 MAX_GAP_S = 600  # a reading within ten minutes either side of the trade
+DAY = 86400
 METHOD = ("Priced again from the pool reserves and order books Canton Venues read at the ticks either "
           "side of the trade (every five minutes), by the same code as the live quote: each venue's "
           "best way on its own markets in one swap or two, after pool fees, book fees and price "
@@ -37,21 +40,46 @@ class CheckError(ValueError):
 
 
 def parse_time(x: str | float) -> int:
-    """Unix seconds, or an ISO 8601 time (``2026-10-27T18:05:00Z``; no zone means UTC)."""
-    if isinstance(x, int | float):
-        return int(x)
-    s = str(x).strip()
-    if s.lstrip("-").isdigit():
-        return int(s)
+    """Unix seconds, or an ISO 8601 time (``2026-10-27T18:05:00Z``; no zone means UTC). 30 Nov 2026:
+    NaN, infinity, a digit string int() refuses and a date the platform cannot convert raised
+    ValueError, OverflowError or OSError past the caller (HTTP 500); each is a CheckError now."""
+    bad = CheckError(f"time {str(x)[:40]!r}: give unix seconds or an ISO time such as 2026-10-27T18:05:00Z")
     try:
+        if isinstance(x, int | float):
+            if not math.isfinite(x):
+                raise bad
+            return int(x)
+        s = str(x).strip()
+        if s.lstrip("-").isdigit():
+            return int(s)
         d = datetime.fromisoformat(s)
-    except ValueError:
-        raise CheckError(f"time {x!r}: give unix seconds or an ISO time such as 2026-10-27T18:05:00Z") from None
-    return int((d if d.tzinfo else d.replace(tzinfo=UTC)).timestamp())
+        return int((d if d.tzinfo else d.replace(tzinfo=UTC)).timestamp())
+    except (ValueError, OverflowError, OSError):
+        raise bad from None
 
 
 def _iso(t: int) -> str:
     return datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _when(t: int) -> str:
+    """``_iso``, or the bare number for a time no calendar date can show."""
+    try:
+        return _iso(t)
+    except (ValueError, OverflowError, OSError):
+        return f"unix time {t}"
+
+
+def _amount(x: float | str, name: str) -> Decimal:
+    """An amount as a finite Decimal above zero. 30 Nov 2026: NaN reached a comparison that raised
+    decimal.InvalidOperation (HTTP 500), and 1e999 passed as a Decimal to be priced as infinity."""
+    try:
+        a = Decimal(str(x))
+    except ArithmeticError:
+        raise CheckError("amount_in and amount_out must be numbers") from None
+    if not (a.is_finite() and math.isfinite(float(a)) and a > 0):
+        raise CheckError(f"{name} must be a finite positive number, got {str(x)[:40]!r}")
+    return a
 
 
 def _f(x: Decimal | None, n: int = 10) -> float | None:
@@ -97,19 +125,20 @@ def check(directory: Path, sell: str, buy: str, amount_in: float | str, amount_o
     s, b = m.key(sell), m.key(buy)
     if s == b:
         raise CheckError("sell and buy are the same token")
-    try:
-        a_in, a_out = Decimal(str(amount_in)), Decimal(str(amount_out))
-    except ArithmeticError:
-        raise CheckError("amount_in and amount_out must be numbers") from None
-    if not (a_in > 0 and a_out > 0):
-        raise CheckError("amount_in and amount_out must be positive")
+    a_in, a_out = _amount(amount_in, "amount_in"), _amount(amount_out, "amount_out")
     t = parse_time(when)
     v = venue.strip().lower().replace(" ", "") if venue else None
+    # a time the record can hold: from its first reading (less the gap) to a day from now (30 Nov 2026:
+    # a huge unix time reached time.gmtime and raised OverflowError, HTTP 500)
+    if t > time.time() + DAY:
+        raise CheckError(f"time {_when(t)} is in the future: give the time the trade ran")
+    start = market_archive.first(directory)
+    if start is None or t < start - MAX_GAP_S:
+        since = f"; the record starts {_iso(start)}" if start else "; the record is empty"
+        raise CheckError(f"no market reading within ten minutes of {_when(t)}{since}")
     reads = [r for r in market_archive.around(directory, t, MAX_GAP_S) if r]
     if not reads:
-        start = market_archive.first(directory)
-        since = f"; the record starts {_iso(start)}" if start else "; the record is empty"
-        raise CheckError(f"no market reading within ten minutes of {_iso(t)}{since}")
+        raise CheckError(f"no market reading within ten minutes of {_iso(t)}; the record starts {_iso(start)}")
     priced = [p for p in (_priced(r, s, b, a_in) for r in reads) if p]
     if not priced:
         raise CheckError(f"no venue we read could sell {a_in} {sell} for {buy} in one or two swaps "
@@ -137,11 +166,16 @@ def check(directory: Path, sell: str, buy: str, amount_in: float | str, amount_o
             out["your_venue"] = {"note": f"{v} could not fill this trade at these readings, or is not a venue we read"}
         else:
             got = min(x for x in mine if x is not None)
+            # the best venue against yours at each reading, both from that reading, and the smallest
+            # gap: least favourable to "you chose the wrong venue", as the shortfall is. Until 30 Nov
+            # 2026 it set one reading's best against the other's lower output of yours, which
+            # overstated the gap whenever the readings differed
+            choice = min(_bps(p["best_net"], p["net"][v]) for p in priced if p["net"].get(v) is not None)
             out["your_venue"] = {
                 "after_network_fee": _f(got),
                 # what choosing the best venue would have added, and what your fill lost against your
                 # own venue's market (price moved, slippage, a fee we do not see), both in bps
-                "venue_choice_bps": max(_bps(low["best_net"], got), 0.0),
+                "venue_choice_bps": max(choice, 0.0),
                 "fill_vs_your_venue_bps": _bps(got, a_out),
             }
     if gap > 0:

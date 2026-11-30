@@ -30,7 +30,7 @@ Base URL: https://cantonvenues.com/api/v1/ (opening it returns this endpoint lis
 
 Computed on request (plain GET, JSON, no key; errors come back as `{"error": ...}` with HTTP 400):
 
-- [/api/v1/quote](https://cantonvenues.com/api/v1/quote?sell=CC&buy=USDCx&amount_usd=25000)`?sell=&buy=&amount=` or `&amount_usd=`: any trade size priced on every venue now (the MCP quote tool); a venue routed through an order book that shows more than exists carries `book_shows_more_than_exists`
+- [/api/v1/quote](https://cantonvenues.com/api/v1/quote?sell=CC&buy=USDCx&amount_usd=25000)`?sell=&buy=&amount=` or `&amount_usd=`: any trade size priced on every venue now (the MCP quote tool); a venue routed through an order book that shows more than exists carries `book_shows_more_than_exists`. `as_of` is the unix time of the prices, `age_s` their age in seconds, and `stale` is true when they are over 15 minutes old or the last refresh failed; a stale quote also carries `warning`, a sentence to pass on. The amount must be a finite number above 0
 - `/api/v1/check?sell=&buy=&amount_in=&amount_out=&time=&venue=`: a trade you made, priced again on every venue from the market as it stood at the five-minute ticks either side of `time` (ISO such as 2026-10-28T09:00:00Z, or unix seconds; kept since 27 Oct 2026). Returns `best_venue`, `best_after_network_fee`, `shortfall_bps` (how far your `amount_out` fell short of the best venue, at the reading least favourable to that), and with `venue` given, `venue_choice_bps` and `fill_vs_your_venue_bps`. Nothing is executed or stored
 
 Example: `curl -s https://cantonvenues.com/api/v1/premium.json | jq '.assets[] | {symbol, premium}'`
@@ -39,11 +39,11 @@ Example: `curl -s https://cantonvenues.com/api/v1/premium.json | jq '.assets[] |
 
 Streamable HTTP server at https://cantonvenues.com/mcp, read-only, no key. Add it in Claude as a custom connector, or in any MCP client as a streamable HTTP server.
 
-Tools:
+Tools (every answer with `as_of` also carries `age_s` and `stale`, as the quote endpoint above):
 - market_overview(): Canton Coin price and its 24h volume on each DEX, spot volume by venue (our own reading), Canton TVL with its day, top movers, largest premiums, latest alerts
 - list_tokens(sort_by="liquidity", limit=30): every token; sort_by liquidity, volume, change_24h, change_7d or premium
-- token(symbol): one token: price on each venue, premium to its outside reference, its pools, 7 days of hourly prices
-- quote(sell, buy, amount=None, amount_usd=None): price any amount on every venue by its best route on its own markets, one swap or two (as best execution compares them), pool and book fees and price impact included, before and after each venue's network fee
+- token(symbol): one token, CC included: price on each venue, premium to its outside reference, its pools, 7 days of hourly prices
+- quote(sell, buy, amount=None, amount_usd=None): price any amount on every venue by its best route on its own markets, one swap or two (as best execution compares them), pool and book fees and price impact included, before and after each venue's network fee; `warning` when the prices are stale
 - premiums(kind="all"): Canton prices against outside markets and pegs; kind all, reference or peg
 - spreads(limit=10): buy-on-one-venue, sell-on-another round trips at their best size, after network cost
 - alerts(limit=20): peg breaks, premiums over 1%, hourly moves over 5%, spreads that clear their costs; newest last
