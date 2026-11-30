@@ -259,11 +259,20 @@ td.note { color: var(--text-2); font-size: 13px; white-space: normal; min-width:
 .chart line.nfrule { stroke: var(--line-2); stroke-linecap: round; }
 .chart .stop { fill: var(--text-2); font-weight: 400; }
 .chart text.stop { font-size: 11px; }
-/* a venue that cannot fill a size: the part it fills, and that part's cost beneath (30 Nov 2026). Its width
-   is 0 to the table, so it wraps within what the figures give the column and never widens the table */
-#fills .part { display: block; width: 0; min-width: 100%; white-space: normal; color: var(--text-2); font-size: 13px; line-height: 1.3; }
-#fills .part > span { display: inline-block; }  /* "fills $10.5K" and "of $50K": a line break falls between them first */
-#fills .part small { display: block; font-size: 11px; }
+/* every label in this chart sits on a baseline set by its own y (see bl() in drawExec), never by a
+   dominant-baseline keyword: WebKit does not pass that keyword on to a tspan, so "fills to $250K" rode
+   4.4px above its venue's name in Safari (30 Nov 2026) */
+/* a venue that cannot fill a size (30 Nov 2026): what it returns for the part it fills, in the column's unit
+   and the muted number style, on the row's baseline like every other figure; beneath it, in the cell's bottom
+   padding so the row keeps its height, the share of the size that part is and, where the column has room, its
+   cost (always on hover). Its width is 0 to the table, so it never widens a column. The second line is one
+   line by construction: a cost that does not fit wraps onto a flex line of its own, below the line's 14px, which
+   the clip leaves out, instead of making the row taller; a share wider than a narrow column overflows to the
+   left, into the cell's own padding, and the clip reaches 24px past the line on that side to keep it whole */
+#fills tbody td { vertical-align: baseline; }
+#fills td.pf { padding-bottom: 2px; }
+#fills .part { display: block; width: 0; min-width: 100%; white-space: normal; color: var(--text-2); font-size: 12px; line-height: 16px; }
+#fills .part small { display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 4px; height: 14px; -webkit-clip-path: inset(0 0 0 -24px); clip-path: inset(0 0 0 -24px); font-size: 11px; line-height: 14px; font-weight: 400; white-space: nowrap; }
 
 /* desk */
 .kpi { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; margin: 8px 0 2px; }
@@ -977,25 +986,45 @@ function renderExecution() {
   const symOf = (k) => k === "CC" ? "CC" : ((D.tokens?.tokens || []).find((t) => t.key === k)?.symbol || k);
   const viaAll = (v) => { const xs = rows.map((r) => (r.via || {})[v]); return xs.every((x) => x && x === xs[0]) ? xs[0] : null; };
   const twoNote = (r, v) => (r.via || {})[v] && !viaAll(v) ? ` <span class="muted" title="two swaps, through ${esc(symOf(r.via[v]))}">via ${esc(symOf(r.via[v]))}</span>` : "";
-  // a venue that cannot fill the size but fills part of it: that part and its cost, the rest unfilled
+  // a venue that cannot fill the size but fills part of it: what that part returns, in the column's unit, and
+  // under it the share of the size it is and its cost; the size, the dollars and the reason are on hover
   const partCell = (r, v) => {
     const p = partOf(r, v), c = (partCost(p) / 100).toFixed(2);
     const two = p.swaps === 2 && p.via ? `, in two swaps through ${symOf(p.via)}` : "";
     const tip = `${V[v]}: ${noFillWhy(pair, r, v)}. It fills ${money(p.filled_usd)} of the ${usdSize(r.size_usd)} (${(p.filled_share * 100).toFixed(1)}%)${two}: ${fmt(p.amount_in, inU)} for ${fmt(p.out_net ?? p.out, outU)}${p.out_net != null ? " after its network fee" : ""}, costing ${c}% against the ${usd ? "Canton" : "market"} price. The rest is not filled, and this part is not compared with the venues that fill the whole size.`;
-    return `<span class="part" title="${esc(tip)}"><span>fills ${partSize(p.filled_usd, r.size_usd)}</span> <span>of&nbsp;${usdSize(r.size_usd)}</span><small>at&nbsp;${c}%</small></span>`;
+    return `<span class="part" title="${esc(tip)}">${fmt(p.out_net ?? p.out, outU)}<small><span>${sharePct(p.filled_share)} filled</span><span>· ${c}%</span></small></span>`;
+  };
+  // the best venue's lead over the next venue that fills the whole size. Where that next one would lose more
+  // than 10% (the line no venue is named best past), the lead measures how bad it is, not how good the best
+  // is ("Temple +606.45%" over a pool returning a seventh): the cell says the best is alone within 10%, in no
+  // more room than "none within 10%" takes, so the column is no wider
+  const nextOf = (r) => { const b = netBest(r), o = netOut(r); return Object.keys(o).filter((v) => v !== b && o[v] != null).sort((a, z) => o[z] - o[a])[0]; };
+  const alone = (r) => {
+    if (!fillable(pair, r)) return false;
+    const n = nextOf(r), c = n == null ? null : execCost(pair, r, n);
+    return n == null || (c != null && isFinite(c) && c > NO_FILL_BP);
+  };
+  const lead = (r) => {
+    if (!fillable(pair, r)) return '<span class="muted">none within 10%</span>';
+    if (!alone(r)) return `${V[netBest(r)]} +${(netEdge(r) / 100).toFixed(2)}%`;
+    const n = nextOf(r);
+    const tip = n == null ? `No other venue fills the whole ${usdSize(r.size_usd)}`
+      : `${V[n]}, the next venue that fills the whole ${usdSize(r.size_usd)}, would lose ${(execCost(pair, r, n) / 100).toFixed(1)}% against the ${usd ? "Canton" : "market"} price; ${V[netBest(r)]} returns ${(netEdge(r) / 100).toFixed(2)}% more`;
+    return `<span class="muted" title="${esc(tip)}">alone within 10%</span>`;
   };
   $("fills").innerHTML = `<thead><tr><th class="l">Trade size</th>${vs.map((v) => `<th>${V[v]}${viaAll(v) ? `<span class="muted"> via ${esc(symOf(viaAll(v)))}</span>` : ""}</th>`).join("")}<th class="hide-sm">Beats next best by</th><th>Trade here</th></tr></thead><tbody>` +
     sizes.map((s) => rows.find((r) => r.size_usd === s) || s).map((r) => typeof r === "number"
       ? `<tr><td class="l"><b>${usdSize(r)}</b></td>${vs.map((v) => `<td class="num">${noFill(null, v)}</td>`).join("")}<td class="num hide-sm"><span class="muted">no venue fills</span></td><td></td></tr>`
       : `<tr><td class="l"><b>${usdSize(r.size_usd)}</b>${inU === "$" ? "" : ` <span class="muted">${amt(r.amount_in)} ${esc(inU)}</span>`}</td>
-      ${vs.map((v) => `<td class="num" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${netOut(r)[v] == null ? (partOf(r, v) ? partCell(r, v) : noFill(r, v)) : fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
-      <td class="num hide-sm">${fillable(pair, r) ? `${V[netBest(r)]} +${(netEdge(r) / 100).toFixed(2)}%` : '<span class="muted">none within 10%</span>'}</td>
+      ${vs.map((v) => `<td class="num${netOut(r)[v] == null && partOf(r, v) ? " pf" : ""}" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${netOut(r)[v] == null ? (partOf(r, v) ? partCell(r, v) : noFill(r, v)) : fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
+      <td class="num hide-sm">${lead(r)}</td>
       <td>${fillable(pair, r) && VURL[netBest(r)] ? `<a class="tradehere" href="${VURL[netBest(r)]}" target="_blank" rel="noopener" data-trade="${esc(`${pair.key} ${S.side} ${r.size_usd}`)}">${V[netBest(r)]} ↗</a>` : ""}</td></tr>`).join("") + "</tbody>";
   const bookNote = Object.entries(pair.books || {}).map(([v, b]) => ` ${V[v]} trades it on its ${esc(b.market)} book with a ${+(b.fee * 100).toFixed(4)}% taker fee${v === "rocky" ? " (the rate in Rocky's own example: it publishes no fee schedule)" : v === "kora" ? " (the rate Kora's API states for this market)" : v === "temple" ? " (the rate Temple gave us on 28 Nov 2026; no network fee per trade, Temple says)" : ""}.`).join("");
   $("execnote").innerHTML = (usd ? `Same dollar amount on every venue, each by its best route on its own markets: one order on a book, a pool against a dollar token, or dollars to CC to ${sym} through two of its own pools. USDC.B counts as USDCx while it holds within 1% of $1.`
     : "Each venue by its best route on its own markets, one swap or two (Temple: CC to USDCx, then USDCx to the token). Pool fees and price impact included.") + bookNote + (usd ? " Cost is measured against the Canton price." : "");
   if (rows.some((r) => !fillable(pair, r))) $("execnote").innerHTML += " Where every venue would lose more than 10% of the trade's value against the market price, no venue is named best: the figures are what each would return, not a place to trade that size.";
-  if (rows.some((r) => vs.some((v) => partOf(r, v)))) $("execnote").innerHTML += " Where a venue cannot fill a size, its cell says how much of it the venue's markets do fill and what that part costs; the rest is not filled, and that part is never compared with a venue that fills the whole size.";
+  if (rows.some(alone)) $("execnote").innerHTML += " Where only one venue fills a size within 10%, the lead column says it is alone instead of giving its lead over a venue that would lose more than that (hover for both figures).";
+  if (rows.some((r) => vs.some((v) => partOf(r, v)))) $("execnote").innerHTML += " Where a venue cannot fill a size, its cell says what the part its markets do fill returns, the share of the size that part is and what it costs (hover for the dollars); the rest is not filled, and that part is never compared with a venue that fills the whole size.";
   $("execnote").innerHTML += stillNote(pair.not_trading) + checkNote() + " Trade here goes to the best venue's own site, the same link for every venue: we route nothing and take no fee.";
   const assumed = vs.filter((v) => (D.execution.network_fee || {})[v]?.basis === "assumed").map((v) => V[v]);
   if (D.execution.network_fee) $("execnote").innerHTML += ` Each venue's network fee per trade is taken off too${assumed.length ? `; for ${assumed.length > 1 ? assumed.slice(0, -1).join(", ") + " and " + assumed[assumed.length - 1] : assumed[0]} it is our assumption until we measure it` : ""}. Hover a figure for it before the fee. Not included: what the trader's own wallet charges, which depends on the wallet. In our own trades on 5 Nov 2026 a Cantex account paid up to 1 CC for each transfer it sent, another wallet quoted 4.5 CC to accept an incoming one, and on Temple the wallet pays network fees only to deposit and withdraw (5 to 12 CC, Temple's help center).`;
@@ -1032,12 +1061,21 @@ const partOf = (r, v) => r && r.out[v] == null && (r.partial || {})[v] || null;
 const partCost = (p) => p.out_net == null ? p.cost_bps : (1 - (1 - p.cost_bps / 10000) * p.out_net / p.out) * 10000;
 // the filled dollars, exact where rounding would make them read as the whole size ("$10K of $10K")
 const partSize = (f, s) => usdSize(f) === usdSize(s) ? money(f) : usdSize(f);
+// the share of the size the part is, never rounded up to the whole ("100% filled" on a partial) or down to none
+const sharePct = (f) => { const x = f * 100; return x >= 99.5 ? ">99%" : x >= 9.95 ? Math.round(x) + "%" : x >= 0.1 ? +x.toFixed(1) + "%" : "<0.1%"; };
 const partNote = (r, v) => { const p = partOf(r, v); return p ? `; it fills ${partSize(p.filled_usd, r.size_usd)} of it, costing ${(partCost(p) / 100).toFixed(2)}%` : ""; };
 const textW = (s, font) => { const c = textW.c || (textW.c = document.createElement("canvas").getContext("2d")); c.font = font; return c.measureText(s).width; };
 function drawExec(pair, rows, xs, sizes) {
   const st = $("stage"), W = Math.max(280, st.clientWidth), narrow = W < 560, vs = execVenues(pair);
   const L = 52, T = 14, B = 32, PB = narrow ? 208 : 268;  // PB: the bottom of the cost plot
   const F1 = "600 12px Inter, system-ui, sans-serif", F2 = "12px Inter, system-ui, sans-serif";
+  // the baseline that puts a line of text of size fs centred on yc: Inter's em box sits 0.36 em above its
+  // baseline (system-ui's 0.355), what dominant-baseline central did in Chromium, in every engine alike
+  const bl = (yc, fs = 12) => +(yc + fs * 0.36).toFixed(1);
+  // the labels are measured in Inter (one line or two, and the right margin): measured while the web font is
+  // still on its way, they would keep the fallback's widths, so the chart is drawn again once Inter is in
+  if (document.fonts && !drawExec.waiting && !(document.fonts.check(F1) && document.fonts.check(F2)))
+    drawExec.waiting = Promise.all([F1, F2].map((f) => document.fonts.load(f))).then(() => { if (D.execution) renderExecution(); }, () => {});
   const byS = new Map(rows.map((r) => [r.size_usd, r]));
   const pts = {}, gaps = {};
   for (const v of vs) { pts[v] = []; gaps[v] = new Map(); }
@@ -1073,7 +1111,7 @@ function drawExec(pair, rows, xs, sizes) {
   const x = (s) => L + (s1 === s0 ? 0.5 : (Math.log(s) - s0) / (s1 - s0)) * (W - L - R), y = (c) => T + (c - lo) / (hi - lo) * (PB - T);
   const step = niceStep((hi - lo) / 5);
   let g = "";
-  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) g += `<line class="g" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 10}" y="${y(v)}" text-anchor="end" dominant-baseline="central">${v > 0 ? "-" : ""}${(Math.abs(v) / 100).toFixed(step >= 100 ? 0 : 1)}%</text>`;
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) g += `<line class="g" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 10}" y="${bl(y(v))}" text-anchor="end">${v > 0 ? "-" : ""}${(Math.abs(v) / 100).toFixed(step >= 100 ? 0 : 1)}%</text>`;
   // size labels, thinned where they would overprint (a narrow chart); the largest size always shows
   const ticks = sizes.map((s) => ({ s, x: x(s), w: textW(usdSize(s), F2) })), shown = [];
   const clear = (a, b) => b.x - b.w / 2 >= a.x + a.w / 2 + 6;
@@ -1103,15 +1141,16 @@ function drawExec(pair, rows, xs, sizes) {
   const ends = vs.filter((v) => !gaps[v].size).map((v) => ({ v, yy: y(pts[v][pts[v].length - 1].c) })).sort((a, b) => a.yy - b.yy);
   for (let k = 1; k < ends.length; k++) if (ends[k].yy - ends[k - 1].yy < 16) ends[k].yy = ends[k - 1].yy + 16;
   for (let k = ends.length - 1, lim = lane.length ? rule - 9 : PB + 6; k >= 0; k--, lim -= 16) { if (ends[k].yy > lim) ends[k].yy = lim; else break; }
-  ends.forEach((e) => { lines += `<text class="end" x="${W - R + 12}" y="${e.yy}" dominant-baseline="central" style="fill:${VC[e.v]}">${V[e.v]}</text>`; });
+  ends.forEach((e) => { lines += `<text class="end" x="${W - R + 12}" y="${bl(e.yy)}" style="fill:${VC[e.v]}">${V[e.v]}</text>`; });
   if (lane.length) {
     const mid = (laneY(0) + laneY(lane.length - 1)) / 2;
-    lines += `<line class="nfrule" x1="${L}" x2="${W - R}" y1="${rule}" y2="${rule}"/><text x="${L - 10}" y="${mid}" text-anchor="end" dominant-baseline="central">no fill</text>`;
+    lines += `<line class="nfrule" x1="${L}" x2="${W - R}" y1="${rule}" y2="${rule}"/><text x="${L - 10}" y="${bl(mid)}" text-anchor="end">no fill</text>`;
     lane.forEach((v, i) => {
       const yy = laneY(i);
       lines += [...gaps[v]].map(([s, why]) => `<circle class="nofill" cx="${x(s)}" cy="${yy}" r="4" stroke="${VC[v]}"><title>${esc(`${V[v]}, ${usdSize(s)}: no fill, ${why}`)}</title></circle>`).join("");
-      lines += one ? `<text class="end" x="${W - R + 12}" y="${yy}" dominant-baseline="central" style="fill:${VC[v]}">${V[v]} <tspan class="stop">${stop(v)}</tspan></text>`
-        : `<text class="end" x="${W - R + 12}" y="${yy}" dominant-baseline="central" style="fill:${VC[v]}">${V[v]}</text><text class="stop" x="${W - R + 12}" y="${yy + 14}" dominant-baseline="central">${stop(v, short)}</text>`;
+      // one line: a single text on one baseline, the grey part a tspan with no position or baseline of its own
+      lines += one ? `<text class="end" x="${W - R + 12}" y="${bl(yy)}" style="fill:${VC[v]}">${V[v]} <tspan class="stop">${stop(v)}</tspan></text>`
+        : `<text class="end" x="${W - R + 12}" y="${bl(yy)}" style="fill:${VC[v]}">${V[v]}</text><text class="stop" x="${W - R + 12}" y="${bl(yy + 14, 11)}">${stop(v, short)}</text>`;
     });
   }
   const cross = xs.map((c) => `<line class="cross" x1="${x(c)}" x2="${x(c)}" y1="${T}" y2="${PB}"/><text x="${x(c) + 6}" y="${T + 10}">${usdSize(roundSize(c))}</text>`).join("");
@@ -1330,6 +1369,8 @@ document.addEventListener("click", (e) => {
   markWide();
 });
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (D.tokens) renderMap(); if (D.execution) renderExecution(); markWide(); }, 150); });
+// and again whenever a web font finishes loading after the first draw (drawExec waits for Inter itself)
+if (document.fonts) document.fonts.addEventListener("loadingdone", () => { if (D.execution) { renderExecution(); markWide(); } });
 paintThemeButton();
 load();
 setInterval(load, 60000);

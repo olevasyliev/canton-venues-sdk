@@ -418,7 +418,15 @@ PAGE = (SITE / "site" / "index.html").read_text()
 
 def test_the_page_writes_the_filled_part_and_never_plots_it():
     assert re.search(r"const partOf = \(r, v\) => r && r\.out\[v\] == null && \(r\.partial \|\| \{\}\)\[v\]", PAGE)
-    assert "fills ${partSize(p.filled_usd, r.size_usd)}</span> <span>of&nbsp;${usdSize(r.size_usd)}</span><small>at&nbsp;${c}%</small>" in PAGE
+    # what the part returns in the column's unit, then its share of the size and its cost (30 Nov 2026 redesign)
+    assert "${fmt(p.out_net ?? p.out, outU)}<small><span>${sharePct(p.filled_share)} filled</span><span>· ${c}%</span></small>" in PAGE
+    # the row keeps its height and the cost line never adds one: one flex line, clipped below
+    assert "#fills tbody td { vertical-align: baseline; }" in PAGE and "height: 14px; -webkit-clip-path: inset(0 0 0 -24px)" in PAGE
+    # the lead over a next venue that would lose over 10% is not given (alone within 10%)
+    assert "alone within 10%" in PAGE and "c > NO_FILL_BP" in PAGE
+    # chart labels sit on a plain y, never on a dominant-baseline keyword (WebKit does not pass it to a tspan)
+    exec_chart = PAGE.split("function drawExec(", 1)[1].split("/* ---------- desk", 1)[0]
+    assert "dominant-baseline=" not in exec_chart and "<tspan class=\"stop\">${stop(v)}</tspan>" in exec_chart
     # the cost curve reads execCost, which has no figure where ``out`` is null: a partial is never a point
     assert "const c = r ? execCost(pair, r, v) : null;" in PAGE
     assert "noFillWhy(pair, r, v) + partNote(r, v)" in PAGE  # the no-fill ring's hover carries it
