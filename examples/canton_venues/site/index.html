@@ -252,6 +252,13 @@ td.note { color: var(--text-2); font-size: 13px; white-space: normal; min-width:
 .chart .dot { stroke: var(--card); stroke-width: 2.5; }
 .chart .cross { stroke: var(--text-3); stroke-dasharray: 3 4; }
 .chart .end { font-weight: 600; font-size: 12px; }
+/* a size a venue cannot fill: its curve ends on a stop bar, the sizes past it sit in the no-fill lane */
+.chart .halo { stroke: var(--card); stroke-width: 7; stroke-linecap: round; }
+.chart .stopbar { stroke-width: 3; stroke-linecap: round; }
+.chart .nofill { fill: var(--card); stroke-width: 2; }
+.chart line.nfrule { stroke: var(--line-2); stroke-linecap: round; }
+.chart .stop { fill: var(--text-2); font-weight: 400; }
+.chart text.stop { font-size: 11px; }
 
 /* desk */
 .kpi { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; margin: 8px 0 2px; }
@@ -953,18 +960,23 @@ function renderExecution() {
   const none = "no venue within 10% of the market";
   $("verdict").innerHTML = segs.length === 1 ? (segs[0].v ? `${flow}: ${vn(segs[0].v)} fills better at every size from ${usdSize(rows[0].size_usd)} to ${usdSize(rows[rows.length - 1].size_usd)}.` : `${flow}: ${none} at any size from ${usdSize(rows[0].size_usd)} to ${usdSize(rows[rows.length - 1].size_usd)}.`)
     : `${flow}: ` + segs.map((g) => `${g.v ? vn(g.v) : none} at ${span(g)}`).join(", ") + ".";
-  drawExec(pair, rows, xs);
+  // every size the ladder asks about: a size no venue fills has no row, and still shows, as a no fill
+  const sizes = [...new Set([...(D.execution.sizes_usd || []), ...rows.map((r) => r.size_usd)])].sort((a, b) => a - b);
+  drawExec(pair, rows, xs, sizes);
   const inU = usd ? (S.side === "buy" ? "$" : pair.symbol) : (S.side === "sell" ? "CC" : pair.symbol);
   const outU = usd ? (S.side === "buy" ? pair.symbol : "$") : (S.side === "sell" ? pair.symbol : "CC");
-  const fmt = (v, u) => v == null ? '<span class="muted">book too thin</span>' : u === "$" ? money(v) : `${amt(v)} ${esc(u)}`;
+  const noFill = (r, v) => `<span class="muted" title="${esc(r ? `${V[v]}: ${noFillWhy(pair, r, v)}` : "No venue fills this size")}">no fill</span>`;
+  const fmt = (v, u) => u === "$" ? money(v) : `${amt(v)} ${esc(u)}`;
   // a venue's best route can take two swaps on its own markets (through CC, USDCx, ...): one token in
   // the header when every size goes through it, otherwise marked size by size
   const symOf = (k) => k === "CC" ? "CC" : ((D.tokens?.tokens || []).find((t) => t.key === k)?.symbol || k);
   const viaAll = (v) => { const xs = rows.map((r) => (r.via || {})[v]); return xs.every((x) => x && x === xs[0]) ? xs[0] : null; };
   const twoNote = (r, v) => (r.via || {})[v] && !viaAll(v) ? ` <span class="muted" title="two swaps, through ${esc(symOf(r.via[v]))}">via ${esc(symOf(r.via[v]))}</span>` : "";
   $("fills").innerHTML = `<thead><tr><th class="l">Trade size</th>${vs.map((v) => `<th>${V[v]}${viaAll(v) ? `<span class="muted"> via ${esc(symOf(viaAll(v)))}</span>` : ""}</th>`).join("")}<th class="hide-sm">Beats next best by</th><th>Trade here</th></tr></thead><tbody>` +
-    rows.map((r) => `<tr><td class="l"><b>${usdSize(r.size_usd)}</b>${inU === "$" ? "" : ` <span class="muted">${amt(r.amount_in)} ${esc(inU)}</span>`}</td>
-      ${vs.map((v) => `<td class="num" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
+    sizes.map((s) => rows.find((r) => r.size_usd === s) || s).map((r) => typeof r === "number"
+      ? `<tr><td class="l"><b>${usdSize(r)}</b></td>${vs.map((v) => `<td class="num">${noFill(null, v)}</td>`).join("")}<td class="num hide-sm"><span class="muted">no venue fills</span></td><td></td></tr>`
+      : `<tr><td class="l"><b>${usdSize(r.size_usd)}</b>${inU === "$" ? "" : ` <span class="muted">${amt(r.amount_in)} ${esc(inU)}</span>`}</td>
+      ${vs.map((v) => `<td class="num" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${netOut(r)[v] == null ? noFill(r, v) : fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
       <td class="num hide-sm">${fillable(pair, r) ? `${V[netBest(r)]} +${(netEdge(r) / 100).toFixed(2)}%` : '<span class="muted">none within 10%</span>'}</td>
       <td>${fillable(pair, r) && VURL[netBest(r)] ? `<a class="tradehere" href="${VURL[netBest(r)]}" target="_blank" rel="noopener" data-trade="${esc(`${pair.key} ${S.side} ${r.size_usd}`)}">${V[netBest(r)]} ↗</a>` : ""}</td></tr>`).join("") + "</tbody>";
   const bookNote = Object.entries(pair.books || {}).map(([v, b]) => ` ${V[v]} trades it on its ${esc(b.market)} book with a ${+(b.fee * 100).toFixed(4)}% taker fee${v === "rocky" ? " (the rate in Rocky's own example: it publishes no fee schedule)" : v === "kora" ? " (the rate Kora's API states for this market)" : v === "temple" ? " (the rate Temple gave us on 28 Nov 2026; no network fee per trade, Temple says)" : ""}.`).join("");
@@ -993,31 +1005,97 @@ function stillNote(nt) {
   if (!xs.length) return "";
   return " Not compared: " + xs.map(([v, s]) => `${V[v]}'s ${esc(s.pair)} pool, untouched since ${utcHM(s.since)} and ${(Math.abs(s.gap) * 100).toFixed(1)}% ${s.gap > 0 ? "above" : "below"} the market`).join("; ") + " (no trade has moved it, so its quote is not a price anyone is getting).";
 }
-function drawExec(pair, rows, xs) {
+/* why a venue has no figure at a size, for the hover on "no fill" (chart and table say the same word for
+   every venue). ``r`` null: no venue fills the size, so the ladder has no row for it */
+function noFillWhy(pair, r, v) {
+  if (!r) return "no venue fills this size";
+  if (r.out[v] != null) return "the network fee would take all it returns at this size";
+  return (pair.books || {})[v] ? "its order book runs out before this size" : "its markets cannot fill this size";
+}
+const textW = (s, font) => { const c = textW.c || (textW.c = document.createElement("canvas").getContext("2d")); c.font = font; return c.measureText(s).width; };
+function drawExec(pair, rows, xs, sizes) {
   const st = $("stage"), W = Math.max(280, st.clientWidth), narrow = W < 560, vs = execVenues(pair);
-  const H = narrow ? 240 : 300, L = 52, R = narrow ? 78 : 96, T = 14, B = 32;
-  const pts = Object.fromEntries(vs.map((v) => [v, []]));
-  rows.forEach((r) => { for (const v of vs) { const c = execCost(pair, r, v); if (c != null && isFinite(c)) pts[v].push({ s: r.size_usd, c }); } });
+  const L = 52, T = 14, B = 32, PB = narrow ? 208 : 268;  // PB: the bottom of the cost plot
+  const F1 = "600 12px Inter, system-ui, sans-serif", F2 = "12px Inter, system-ui, sans-serif";
+  const byS = new Map(rows.map((r) => [r.size_usd, r]));
+  const pts = {}, gaps = {};
+  for (const v of vs) { pts[v] = []; gaps[v] = new Map(); }
+  for (const s of sizes) {
+    const r = byS.get(s) || null;
+    for (const v of vs) {
+      const c = r ? execCost(pair, r, v) : null;
+      if (c != null && isFinite(c)) pts[v].push({ s, c }); else gaps[v].set(s, noFillWhy(pair, r, v));
+    }
+  }
+  // the no-fill lane: one row per venue that cannot fill some size, the one that fills furthest on top
+  const lastFill = (v) => pts[v].length ? pts[v][pts[v].length - 1].s : 0;
+  const lane = vs.filter((v) => gaps[v].size).sort((a, b) => lastFill(b) - lastFill(a));
+  const stop = (v, short) => {
+    const p = pts[v];
+    if (!p.length) return "fills none";
+    const last = lastFill(v);
+    if ([...gaps[v].keys()].every((s) => s > last)) return (short ? "to " : "fills to ") + usdSize(last);
+    return `${p.length} of ${sizes.length} sizes`;
+  };
+  // a lane label on one line ("Kora fills to $10K") where the right margin can take it, else on two
+  let R = narrow ? 78 : 96, one = false;
+  if (lane.length && !narrow) {
+    const need = Math.ceil(Math.max(...lane.map((v) => textW(V[v] + " ", F1) + textW(stop(v), F2)))) + 18;
+    if (need <= Math.max(R, W * 0.2)) { one = true; R = Math.max(R, need); }
+  }
+  const short = lane.some((v) => textW(stop(v), "11px Inter, system-ui, sans-serif") > R - 16);
+  const rowH = one ? 20 : 32, rule = PB + 12, laneY = (i) => rule + 14 + i * rowH;
+  const H = lane.length ? laneY(lane.length - 1) + (one ? 10 : 24) + B : PB + B;
   const all = vs.flatMap((v) => pts[v].map((p) => p.c));
-  let lo = Math.min(0, ...all), hi = Math.max(...all); const pad = (hi - lo) * 0.08 || 10; lo -= pad; hi += pad;
-  const s0 = Math.log(rows[0].size_usd), s1 = Math.log(rows[rows.length - 1].size_usd);
-  const x = (s) => L + (s1 === s0 ? 0.5 : (Math.log(s) - s0) / (s1 - s0)) * (W - L - R), y = (c) => T + (c - lo) / (hi - lo) * (H - T - B);
+  let lo = Math.min(0, ...all), hi = all.length ? Math.max(...all) : 100; const pad = (hi - lo) * 0.08 || 10; lo -= pad; hi += pad;
+  const s0 = Math.log(sizes[0]), s1 = Math.log(sizes[sizes.length - 1]);
+  const x = (s) => L + (s1 === s0 ? 0.5 : (Math.log(s) - s0) / (s1 - s0)) * (W - L - R), y = (c) => T + (c - lo) / (hi - lo) * (PB - T);
   const step = niceStep((hi - lo) / 5);
   let g = "";
   for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) g += `<line class="g" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 10}" y="${y(v)}" text-anchor="end" dominant-baseline="central">${v > 0 ? "-" : ""}${(Math.abs(v) / 100).toFixed(step >= 100 ? 0 : 1)}%</text>`;
-  rows.forEach((r) => { g += `<text x="${x(r.size_usd)}" y="${H - 8}" text-anchor="middle">${usdSize(r.size_usd)}</text>`; });
-  let lines = "";
+  // size labels, thinned where they would overprint (a narrow chart); the largest size always shows
+  const ticks = sizes.map((s) => ({ s, x: x(s), w: textW(usdSize(s), F2) })), shown = [];
+  const clear = (a, b) => b.x - b.w / 2 >= a.x + a.w / 2 + 6;
+  ticks.forEach((t) => { if (!shown.length || clear(shown[shown.length - 1], t)) shown.push(t); });
+  const lastT = ticks[ticks.length - 1];
+  if (shown[shown.length - 1] !== lastT) { while (shown.length > 1 && !clear(shown[shown.length - 1], lastT)) shown.pop(); shown.push(lastT); }
+  shown.forEach((t) => { g += `<text x="${t.x}" y="${H - 8}" text-anchor="middle">${usdSize(t.s)}</text>`; });
+  let lines = "", stops = "";  // stop bars go over every curve and point, so none hides under another venue's
   for (const v of [...vs].reverse()) {
     const p = pts[v]; if (!p.length) continue;
-    lines += `<polyline class="curve" stroke="${VC[v]}" points="${p.map((q) => x(q.s) + "," + y(q.c)).join(" ")}"/>` +
-      p.map((q) => `<circle class="dot" cx="${x(q.s)}" cy="${y(q.c)}" r="4.5" fill="${VC[v]}"><title>${V[v]}, ${usdSize(q.s)}: costs ${(q.c / 100).toFixed(2)}%</title></circle>`).join("");
+    // a curve never bridges a size the venue cannot fill
+    const runs = []; let run = [];
+    for (const s of sizes) { const q = p.find((q) => q.s === s); if (q) run.push(q); else if (run.length) { runs.push(run); run = []; } }
+    if (run.length) runs.push(run);
+    lines += runs.map((rn) => `<polyline class="curve" stroke="${VC[v]}" points="${rn.map((q) => x(q.s) + "," + y(q.c)).join(" ")}"/>`).join("");
+    lines += p.map((q) => {
+      const tip = `${V[v]}, ${usdSize(q.s)}: costs ${(q.c / 100).toFixed(2)}%`, next = sizes[sizes.indexOf(q.s) + 1];
+      if (next == null || !gaps[v].has(next)) return `<circle class="dot" cx="${x(q.s)}" cy="${y(q.c)}" r="4.5" fill="${VC[v]}"><title>${tip}</title></circle>`;
+      // the last size it fills: a stop bar across the curve, not a point like the others
+      const bar = (cls) => `<line class="${cls}" x1="${x(q.s)}" x2="${x(q.s)}" y1="${y(q.c) - 8}" y2="${y(q.c) + 8}"${cls === "stopbar" ? ` stroke="${VC[v]}"` : ""}/>`;
+      stops += `<g>${bar("halo")}${bar("stopbar")}<title>${tip}, the largest size it fills</title></g>`;
+      return "";
+    }).join("");
   }
-  // end labels, nudged apart so they never overlap
-  const ends = vs.filter((v) => pts[v].length).map((v) => ({ v, yy: y(pts[v][pts[v].length - 1].c) })).sort((a, b) => a.yy - b.yy);
+  lines += stops;
+  // end labels at the largest size, nudged apart so they never overlap, and kept above the lane
+  const ends = vs.filter((v) => !gaps[v].size).map((v) => ({ v, yy: y(pts[v][pts[v].length - 1].c) })).sort((a, b) => a.yy - b.yy);
   for (let k = 1; k < ends.length; k++) if (ends[k].yy - ends[k - 1].yy < 16) ends[k].yy = ends[k - 1].yy + 16;
+  for (let k = ends.length - 1, lim = lane.length ? rule - 9 : PB + 6; k >= 0; k--, lim -= 16) { if (ends[k].yy > lim) ends[k].yy = lim; else break; }
   ends.forEach((e) => { lines += `<text class="end" x="${W - R + 12}" y="${e.yy}" dominant-baseline="central" style="fill:${VC[e.v]}">${V[e.v]}</text>`; });
-  const cross = xs.map((c) => `<line class="cross" x1="${x(c)}" x2="${x(c)}" y1="${T}" y2="${H - B}"/><text x="${x(c) + 6}" y="${T + 10}">${usdSize(roundSize(c))}</text>`).join("");
-  st.innerHTML = `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Trade cost by size on each venue">${g}${cross}${lines}</svg>`;
+  if (lane.length) {
+    const mid = (laneY(0) + laneY(lane.length - 1)) / 2;
+    lines += `<line class="nfrule" x1="${L}" x2="${W - R}" y1="${rule}" y2="${rule}"/><text x="${L - 10}" y="${mid}" text-anchor="end" dominant-baseline="central">no fill</text>`;
+    lane.forEach((v, i) => {
+      const yy = laneY(i);
+      lines += [...gaps[v]].map(([s, why]) => `<circle class="nofill" cx="${x(s)}" cy="${yy}" r="4" stroke="${VC[v]}"><title>${esc(`${V[v]}, ${usdSize(s)}: no fill, ${why}`)}</title></circle>`).join("");
+      lines += one ? `<text class="end" x="${W - R + 12}" y="${yy}" dominant-baseline="central" style="fill:${VC[v]}">${V[v]} <tspan class="stop">${stop(v)}</tspan></text>`
+        : `<text class="end" x="${W - R + 12}" y="${yy}" dominant-baseline="central" style="fill:${VC[v]}">${V[v]}</text><text class="stop" x="${W - R + 12}" y="${yy + 14}" dominant-baseline="central">${stop(v, short)}</text>`;
+    });
+  }
+  const cross = xs.map((c) => `<line class="cross" x1="${x(c)}" x2="${x(c)}" y1="${T}" y2="${PB}"/><text x="${x(c) + 6}" y="${T + 10}">${usdSize(roundSize(c))}</text>`).join("");
+  const said = lane.map((v) => `${V[v]} ${stop(v)}`).join(", ");
+  st.innerHTML = `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Trade cost by size on each venue${said ? `; ${esc(said)}` : ""}">${g}${cross}${lines}</svg>`;
 }
 
 /* ---------- desk ---------- */
