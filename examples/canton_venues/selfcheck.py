@@ -142,19 +142,25 @@ class Result:
             self.keep.add(prefix)
 
 
-def money(v: float | None, exact: bool = False) -> str:
+def money(v: float | None, exact: bool = False, digits: int = 1) -> str:
     if v is None:
         return "nothing"
     a = abs(v)
     if exact or a < 1e3:
         return f"${v:,.2f}"
-    return f"${v / 1e6:,.1f}M" if a >= 1e6 else f"${v / 1e3:,.1f}K"
+    return f"${v / 1e6:,.{digits}f}M" if a >= 1e6 else f"${v / 1e3:,.{digits}f}K"
 
 
 def money_pair(a: float | None, b: float | None) -> tuple[str, str]:
-    """Two dollar figures with enough digits to read apart."""
-    exact = a is not None and b is not None and abs(a - b) < 0.001 * max(abs(a), abs(b), 1)
-    return money(a, exact), money(b, exact)
+    """Two dollar figures at the first precision at which they read apart ("$1.32M" and "$1.34M", never
+    "$1.3M" and "$1.3M"), to the cent when the difference is smaller than that."""
+    if a is None or b is None:
+        return money(a), money(b)
+    for digits in (1, 2, 3):
+        x, y = money(a, digits=digits), money(b, digits=digits)
+        if x != y:
+            return x, y
+    return money(a, True), money(b, True)
 
 
 def num(v) -> str:
@@ -884,6 +890,54 @@ def _same(a: float | None, b: float | None, rel: float = 1e-6, absolute: float =
     return (a is None) == (b is None) and (a is None or _close(a, b, rel, absolute))
 
 
+# a page picks up a newly written ledger at its next tick; past this it is built from an old one
+LEDGER_PICKUP_S = 900
+# the ledger is rewritten at 00:20 and 06:20 UTC: past this no run has written it for a whole day
+LEDGER_MAX_AGE_S = 26 * 3600
+
+
+def _seven_days(sp: dict, slug: str, name: str, where: str, vol: dict, ledger: dict, t: int | None,
+                r: Result) -> None:
+    """A page's 7-day figure against the published ledger it says it was built from (``ledger_t``): the
+    same file, so any difference is a finding (30 Nov 2026: worked out from the day records every tick,
+    the figure left the ledger's whenever the records were revised or missing between its runs). A page
+    built without the ledger while one is published, or from one older than the published by more than
+    a few ticks, is a finding too; a page that has not yet had its tick since a new ledger waits."""
+    led_t = _t(vol) if vol.get("by_day") else None
+    pt = sp.get("ledger_t")
+    if led_t is None:
+        r.count("skipped_7d")  # no published ledger to hold it against
+        return
+    what = f"{name}'s 7-day spot volume in its Overview"
+    if pt is None:
+        r.add(f"overview:ledger:{slug}", what, "worked out from the day records, no ledger read",
+              f"the published volume ledger's (written {_stamp(led_t)}), as on the weekly page", where,
+              hold_s=COLLECTOR_HOLD_S)
+        return
+    if pt != led_t:
+        if pt < led_t and t is not None and t - led_t > LEDGER_PICKUP_S:
+            r.add(f"overview:ledger_stale:{slug}", what, f"from the ledger written {_stamp(pt)}",
+                  f"from the ledger written {_stamp(led_t)}, published since", where)
+        else:
+            r.count("skipped_7d")  # a ledger written since this page's tick: its next tick reads it
+        return
+    days = sp.get("days_7d") or []
+    held = ledger.get(slug) or {}
+    want = sum(held[x] for x in days) if len(days) == 7 and all(held.get(x) for x in days) else None
+    r.count("compared", 2)
+    if not _same(sp.get("volume_7d"), want, 1e-9, 0.011):
+        a, b = money_pair(sp.get("volume_7d"), want)
+        r.add(f"overview:volume_7d:{slug}", what, a,
+              f"{b}, the volume ledger's same seven days" if want is not None
+              else "nothing: the ledger has no figure for one of the seven days", where + " against api/v1/volume.json")
+    last7 = [d.get("t") for d in (vol.get("by_day") or [])[-7:]]
+    if days != last7:
+        r.add(f"overview:days_7d:{slug}", f"The seven days of {name}'s 7-day spot volume",
+              f"{_day(days[0])} to {_day(days[-1])}" if days else "none",
+              f"{_day(last7[0])} to {_day(last7[-1])}, the ledger's last seven" if last7 else "the ledger's last seven",
+              where)
+
+
 def check_overview(s: dict) -> Result:
     r = Result()
     if "overview" not in s:
@@ -976,17 +1030,7 @@ def check_overview(s: dict) -> Result:
                     if shown and abs(sum(shown) - 100) > 0.05 * len(shown) + 1e-9:
                         r.add(f"overview:split_shares:{slug}", f"{name}'s liquidity by token, the shares printed",
                               f"{sum(shown):.1f}% in all", "100%, each share rounded", where)
-            days = sp.get("days_7d") or []
-            held = ledger.get(slug) or {}
-            if len(days) == 7 and all(held.get(x) for x in days):
-                r.count("compared")
-                want7 = sum(held[x] for x in days)
-                if not _same(sp.get("volume_7d"), want7, 1e-6, 0.05):
-                    a, b = money_pair(sp.get("volume_7d"), want7)
-                    r.add(f"overview:volume_7d:{slug}", f"{name}'s 7-day spot volume in its Overview", a,
-                          f"{b}, the volume ledger's same seven days", where + " against api/v1/volume.json")
-            else:
-                r.count("skipped_7d")
+            _seven_days(sp, slug, name, where, vol, ledger, t, r)
         pp = d.get("perps")
         if pp is not None and perps is not None:
             pid = next((i for i in venue["rows"] if (rows.get(i) or {}).get("kind") == "Perpetuals"), None)
@@ -1002,6 +1046,11 @@ def check_overview(s: dict) -> Result:
                 a, b = money_pair(pp.get("open_interest"), sum(ois) if ois else None)
                 r.add(f"overview:open_interest:{slug}", f"{name}'s open interest in its Overview", a,
                       f"{b}, its markets in perps.json", where)
+    led_t = _t(vol) if vol.get("by_day") else None
+    if led_t is not None and t is not None and t - led_t > LEDGER_MAX_AGE_S:
+        r.add("overview:ledger_age", "The volume ledger every venue page's 7 days and daily bars come from",
+              f"written {_stamp(led_t)}", "rewritten after each UTC day closes (weekly.py, 00:20 and 06:20 UTC)",
+              "api/v1/volume.json")
     with_volume = {venue["slug"] for venue in VENUES if venue["rows"][0] in spot_vals}
     if shares and with_volume <= set(shares) and all(shares[x] is not None for x in with_volume):
         r.count("compared")

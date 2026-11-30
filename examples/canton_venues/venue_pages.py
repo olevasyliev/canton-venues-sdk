@@ -2243,8 +2243,9 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
     Each page's Overview (venue_overview.py) is built alone and timed: one that fails leaves its page
     with the old stats row, logged and named in ``failed`` (the collector's ``sections_failed``) as
     ``overview:<slug>``, or ``overview`` when what every venue's needs could not be worked out. The
-    data it reads beyond the five files: ``pools`` (pools.json), ``days`` (weekly/days.json), and
-    ``history`` (venue_history.json), each optional.
+    data it reads beyond the five files: ``pools`` (pools.json), ``days`` (weekly/days.json), ``ledger``
+    (api/v1/volume.json, whose rows are its seven days and recent daily bars) and ``history``
+    (venue_history.json), each optional.
     """
     from publish_guard import card_figures
 
@@ -2329,6 +2330,8 @@ def main() -> None:
         data["pools"] = json.loads((args.api / "pools.json").read_text())
     if (args.out / "weekly" / "days.json").exists():  # the venues' own day records (weekly.py)
         data["days"] = json.loads((args.out / "weekly" / "days.json").read_text())
+    if (args.api / "volume.json").exists():  # the published volume ledger (volume_ledger.py)
+        data["ledger"] = json.loads((args.api / "volume.json").read_text())
     heads = build(args.out, data, data["venues"]["t"], look=args.look)
     all_f = facts(data)
     near = {s: f["near"] for s, f in all_f.items()}

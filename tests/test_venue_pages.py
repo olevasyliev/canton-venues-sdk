@@ -1260,6 +1260,8 @@ def ov_data() -> dict:
                            "days": {str(x): {"CC/USDCx": 150_000.0, "CC/T1": 50_000.0} for x in days[-3:]}},
             "cantex": {"source": "venue_24h", "t": T,  # its per-pool counters: another record than its own day
                        "days": {str(x): {"CC/USDCx": 3e6, "CC/EDELx": 0.6e6} for x in days}}}}
+    # the published volume ledger, as the weekly job wrote it from those records (api/v1/volume.json)
+    d["ledger"] = vo.volume_ledger.build(d["history"], d["days"], T, vp.VENUES)
     return d
 
 
@@ -1552,3 +1554,46 @@ def test_the_overview_says_nothing_banned_and_names_no_other_venue(tmp_path):
         assert not any(re.search(rf"\b{re.escape(n)}\b", text) for n in others), (slug, text[:300])
         assert "TVL" not in text.replace("Not a TVL", "").replace("TVL, which is not public", "").replace(
             "Not TVL", ""), slug
+
+
+def test_the_seven_days_and_the_recent_bars_are_the_published_ledgers_at_any_hour(tmp_path):
+    """30 Nov 2026, a real tick on the server: worked out from the day records every tick, Temple's seven
+    days read $108.9M on its page while api/v1/volume.json said $109.4M (the tick had no venue day records,
+    so the figure quietly fell back to our midnight readings; and between the weekly job's runs records are
+    revised and read anyway). The page now shows the published ledger's figure for the same days, says
+    which ledger, and its last seven bars add up to it."""
+    pytest.importorskip("PIL")
+    d = ov_data()
+    ledger = d["ledger"]
+    rows = {x["slug"]: x for x in ledger["venues"]}
+    want = sum(r["usd"] for r in rows["temple"]["days"][-7:])
+    # the records are revised after the ledger was written, and the venues' own records go missing
+    revised = json.loads(json.dumps(d))
+    for x in revised["days"]["temple"].values():
+        x["usd"] += 500_000
+    revised["days"].pop("cantex")
+    pages = _ov_build(tmp_path, revised)
+    page = pages["temple"]
+    sp = _ovdata(page)["spot"]
+    assert sp["volume_7d"] == want and sp["ledger_t"] == ledger["t"]
+    assert sp["days_7d"] == [x["t"] for x in ledger["by_day"][-7:]]
+    assert "6 Oct; ledger of 7 Oct 13:43 UTC" in _section(page)
+    chart = json.loads(re.search(r"const OV = (\{.*?\});\n", page, re.S).group(1))
+    assert sum(x["usd"] for x in chart["vs"]["ranges"]["vs7D"]) == pytest.approx(want)
+    cx = _ovdata(pages["cantex"])["spot"]  # its own records gone from this build: still the ledger's figure
+    assert cx["volume_7d"] == sum(r["usd"] for r in rows["cantex"]["days"][-7:])
+    # right after midnight UTC, before the 00:20 run: the same ledger, the same seven days, said as of when
+    later = T - T % DAY + DAY + 300
+    ctx = vo.context(revised, vp.facts(revised), later)
+    s7 = vo.seven_days("temple", ctx)
+    assert s7["usd"] == want and s7["days"] == sp["days_7d"] and ctx["end"] == END
+    # a venue the ledger has no figure for on one of the days: unknown, never a sum of six
+    short = json.loads(json.dumps(d))
+    next(x for x in short["ledger"]["venues"] if x["slug"] == "temple")["days"][-1]["usd"] = None
+    ctx = vo.context(short, vp.facts(short), T)
+    assert vo.seven_days("temple", ctx)["usd"] is None and vo.seven_days("temple", ctx)["held"] == 6
+    # built outside the web root, with no ledger: the ledger's way from the records, and it says so
+    bare = json.loads(json.dumps(d))
+    bare.pop("ledger")
+    page = _ov_build(tmp_path / "bare", bare)["temple"]
+    assert _ovdata(page)["spot"]["ledger_t"] is None and "no volume ledger read" in _section(page)

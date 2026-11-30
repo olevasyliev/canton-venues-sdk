@@ -397,13 +397,38 @@ def venue_pools(data: dict, price: dict, cc_usd: float | None) -> dict[str, list
 
 # === the build-wide context ==================================================
 
-def window_end(days_cache: dict, t: int) -> int:
-    """The last closed UTC day the Overview counts: yesterday, or the last day the venues' own day
-    records reach while the weekly job has not read yesterday's yet (it runs at 00:20 and 06:20 UTC),
-    so the seven days are the volume ledger's seven days and no venue reads a day short at night."""
+def ledger_of(doc) -> dict | None:
+    """The published volume ledger (api/v1/volume.json, volume_ledger.build, written by the weekly job
+    at 00:20 and 06:20 UTC) as the Overview reads it: its time, its days and each venue's rows by day.
+    None when it is not there or not a ledger."""
+    if not isinstance(doc, dict) or not doc.get("by_day") or not isinstance(doc.get("venues"), list):
+        return None
+    try:
+        days = [int(d["t"]) for d in doc["by_day"]]
+        rows = {v["slug"]: {int(d["t"]): d for d in v.get("days") or []} for v in doc["venues"]}
+        return {"t": int(doc.get("t") or 0), "days": days, "rows": rows}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def window_end(days_cache: dict, t: int, ledger: dict | None = None) -> int:
+    """The last closed UTC day the Overview counts. With the published ledger: its last day, at any
+    hour (right after midnight, before the 00:20 run, that is the day before yesterday), so the seven
+    days and the bars are the ledger's and every page shows one figure for the same days (30 Nov 2026:
+    computed from the day records each tick they differed from api/v1/volume.json, whose days are
+    revised and read in between its runs). Without it: yesterday, or the last day the venues' own
+    records reach."""
+    if ledger and ledger["days"]:
+        return ledger["days"][-1]
     last = t - t % DAY - DAY
     own = [int(k) for s in volume_ledger.OWN_DAY for k in (days_cache.get(s) or {})]
     return min(last, max(own)) if own else last
+
+
+def ledger_stamp(t: int) -> str:
+    """When the ledger was written: "30 Nov 06:20 UTC"."""
+    d = datetime.fromtimestamp(t, UTC)
+    return f"{d.day} {d:%b %H:%M} UTC"
 
 
 def context(data: dict, all_facts: dict, t: int) -> dict:
@@ -455,10 +480,11 @@ def context(data: dict, all_facts: dict, t: int) -> dict:
     perp_vol = {i: sum(p["turnover_24h_usd"] for p in perps if p.get("venue") == i) for i in perp_rows
                 if any(p.get("venue") == i and p.get("turnover_24h_usd") is not None for p in perps)}
     days = data.get("days") or {}
+    ledger = ledger_of(data.get("ledger"))
     return {"t": t, "cc_usd": cc_usd, "sym": sym, "img": img, "price": price, "rows": rows, "books": books,
             "pools": pools, "depth": depth, "depth_ranked": sorted(spot, key=lambda i: -depth[i]),
             "perps": perps, "perp_vol": perp_vol, "days": days, "hist": data.get("history") or {},
-            "end": window_end(days, t)}
+            "ledger": ledger, "end": window_end(days, t, ledger)}
 
 
 def name_of(ctx: dict, key: str) -> str:
@@ -483,24 +509,35 @@ def _first_day(slug: str, hist: dict, cache: dict) -> int | None:
 
 
 def spot_days(slug: str, ctx: dict) -> list[dict]:
-    """Each closed UTC day's spot volume from the venue's own day record, else our reading of its 24-hour
-    counter just after midnight (volume_ledger.venue_days, the ledger's own order; the outside record is
-    left out here), with the day's split by market where one is kept: the venue's own (Temple, Rocky),
-    Tradecraft's hourly history per pool, or our midnight reading of each market's 24-hour figure."""
-    hist, cache, end = ctx["hist"], ctx["days"], ctx["end"]
-    first = _first_day(slug, hist, cache)
-    if first is None or first > end:
+    """Each closed UTC day's spot volume, with the day's split by market where one is kept (the venue's
+    own: Temple, Rocky; Tradecraft's hourly history per pool; our midnight reading of each market's
+    24-hour figure). The days the published ledger covers (its last 30) are its rows, as published, so
+    the bars add up to the seven days above them and to api/v1/volume.json; the days before are the
+    same records the ledger reads (volume_ledger.venue_days: the venue's own record, else our reading
+    of its 24-hour counter just after midnight; the outside record is left out there)."""
+    hist, cache, end, led = ctx["hist"], ctx["days"], ctx["end"], ctx.get("ledger")
+    lrows = (led["rows"].get(slug) or {}) if led else {}
+    in_ledger = set(led["days"]) if led else set()
+    seen = [x for x in (_first_day(slug, hist, cache),
+                        min((d for d, r in lrows.items() if r.get("usd")), default=None)) if x is not None]
+    if not seen or min(seen) > end:
         return []
-    days = list(range(first, end + DAY, DAY))
+    days = list(range(min(seen), end + DAY, DAY))
     md = ((hist.get("market_days") or {}).get(slug) or {}).get("days") or {}
+    before = {r["t"]: r for r in volume_ledger.venue_days(hist, cache, slug, [d for d in days if d not in in_ledger])}
     out = []
-    for r in volume_ledger.venue_days(hist, cache, slug, days):
-        src = r.get("source")
-        usd = r.get("usd") if src in ("venue_day", "venue_24h") else None
-        rec = (cache.get(slug) or {}).get(str(r["t"])) or {}
-        parts = rec.get("markets") if src == "venue_day" else None
-        out.append(_with_parts({"t": r["t"], "usd": usd, "src": src if usd is not None else None},
-                               parts or md.get(str(r["t"])), ctx))
+    for d in days:
+        if d in in_ledger:
+            r = lrows.get(d) or {}
+            usd, src = r.get("usd"), r.get("source")
+            parts = r.get("markets_usd")
+        else:
+            r = before.get(d) or {}
+            src = r.get("source")
+            usd = r.get("usd") if src in ("venue_day", "venue_24h") else None
+            parts = ((cache.get(slug) or {}).get(str(d)) or {}).get("markets") if src == "venue_day" else None
+        out.append(_with_parts({"t": d, "usd": usd or None, "src": src if usd else None},
+                               parts or md.get(str(d)), ctx))
     while out and out[0]["usd"] is None:
         out.pop(0)
     return out
@@ -542,20 +579,22 @@ def perp_days(slug: str, ctx: dict) -> list[dict]:
 
 
 def seven_days(slug: str, ctx: dict) -> dict:
-    """The last seven closed UTC days, the volume ledger's way (equal to api/v1/volume.json's rows)."""
+    """The last seven closed UTC days of the published ledger, its rows summed as published: the figure
+    api/v1/volume.json gives for the same days, and the one the weekly page is checked against. A day
+    the ledger has no figure for leaves the seven days unknown (``held`` says how many it has). Without
+    a ledger (a build outside the web root), the ledger's way from the day records, said so."""
     end = ctx["end"]
     days = [end - (6 - n) * DAY for n in range(7)]
+    led = ctx.get("ledger")
+    if led:
+        lrows = led["rows"].get(slug) or {}
+        held = [lrows[d]["usd"] for d in days if (lrows.get(d) or {}).get("usd")]
+        return {"days": days, "usd": sum(held) if len(held) == 7 else None, "held": len(held),
+                "ledger_t": led["t"], "listed": slug in led["rows"]}
     rows = volume_ledger.venue_days(ctx["hist"], ctx["days"], slug, days)
     held = [r["usd"] for r in rows if r.get("usd")]
-    return {"days": days, "usd": sum(held) if len(held) == 7 else None, "held": len(held)}
-
-
-def seven_perp_days(slug: str, ctx: dict) -> dict:
-    end = ctx["end"]
-    days = [end - (6 - n) * DAY for n in range(7)]
-    rd = volume_ledger.readings(ctx["hist"], slug, "perp_volume")
-    held = [rd[d] for d in days if rd.get(d)]
-    return {"days": days, "usd": sum(held) if len(held) == 7 else None, "held": len(held)}
+    return {"days": days, "usd": sum(held) if len(held) == 7 else None, "held": len(held), "ledger_t": None,
+            "listed": False}
 
 
 # === svg =====================================================================
@@ -1059,14 +1098,19 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                    else "not read in the last hour")
             tiles.append(_tile("Spot volume, 24h", "none", e(why), True))
         d1, d7 = day_short(s7["days"][0]), day_short(s7["days"][-1])
+        led_note = (f"ledger of {ledger_stamp(s7['ledger_t'])}" if s7["ledger_t"]
+                    else "from the day records, no volume ledger read")
         if s7["usd"] is not None:
-            tiles.append(_tile("Spot volume, 7 days", e(money(s7["usd"])), f"{e(d1)} to {e(d7)}, closed UTC days"))
+            tiles.append(_tile("Spot volume, 7 days", e(money(s7["usd"])),
+                               f"{e(d1)} to {e(d7)}; {e(led_note)}"))
         elif vol is None and not s7["held"]:
             tiles.append(_tile("Spot volume, 7 days", "none", e(f"{name} publishes no volume" if rid == "oneswap"
                                                                 else "no day record kept"), True))
+        elif s7["ledger_t"] and not s7["listed"]:
+            tiles.append(_tile("Spot volume, 7 days", "n/a", e(f"not in the volume {led_note}"), True))
         else:
             tiles.append(_tile("Spot volume, 7 days", "n/a",
-                               e(f"{s7['held']} of the 7 days to {d7} have a record"), True))
+                               e(f"{s7['held']} of the 7 days to {d7} in the volume {led_note}"), True))
         if depth:
             rank = f", #{d_rank} of {len(ranked)} spot venues" if d_rank else ""
             tiles.append(_tile("Depth within 1% of mid", e(money(depth)), e(", ".join(kinds) + rank)))
@@ -1159,6 +1203,14 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             else:
                 sub += f" Venue total only: {e(name)}&#x27;s volume by market is not kept per day."
                 why = ""
+            led = ctx.get("ledger")
+            if led and any(r["t"] in set(led["days"]) for r in rows_d):
+                n_out = sum(1 for r in rows_d if r["src"] == "outside")
+                sub += (f" The last {len(led['days'])} days are the volume ledger&#x27;s, as published "
+                        f"{e(ledger_stamp(led['t']))}, as the 7-day figure is.")
+                if n_out:
+                    sub += (f" {n_out} day{'' if n_out == 1 else 's'} there {'is' if n_out == 1 else 'are'} an outside "
+                            "daily record of the closed day, where neither its own record nor our reading has it.")
             if slug == "temple":
                 sub += " Longer venue totals stay in History below."
             panel, cdata = chart_panel("vs", "Daily volume by market" if stacked else "Daily volume", rows_d, sub,
@@ -1233,7 +1285,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                 out.append(f'<p class="sub">No market of {e(name)} was read this tick.</p>')
             out.append(rest_html)
             notes += spot_notes
-        data["spot"] = {"volume_24h": vol, "volume_7d": s7["usd"], "days_7d": s7["days"], "depth_1pct": depth,
+        data["spot"] = {"volume_24h": vol, "volume_7d": s7["usd"], "days_7d": s7["days"], "ledger_t": s7["ledger_t"],
+                        "depth_1pct": depth,
                         "depth_rank": d_rank, "depth_n": len(ranked), "markets_1k": k_mk, "markets": n_mk,
                         "share": share, "share_rank": f.get("spot_rank"), "share_n": f.get("spot_n"),
                         "books": len(books), "pools": len(pools)}
@@ -1432,8 +1485,9 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
         how = {"usd": f"{name}&#x27;s own figure, read by us", "cc": f"{name}&#x27;s own CC volume at our CC price",
                "cc_leg": "the CC side of each CC pool, at our CC price",
                "quote": "each book&#x27;s turnover in its quote token, converted to dollars"}.get(basis, "converted by us")
-        out.append(f"Volume is {how}; we do not count trades ourselves. Seven days: the volume ledger&#x27;s figure "
-                   "for each closed UTC day (api/v1/volume.json).")
+        out.append(f"Volume is {how}; we do not count trades ourselves. Seven days and the last 30 daily bars: the "
+                   "published volume ledger (api/v1/volume.json, rewritten after each UTC day closes), so every page "
+                   "of the site shows one figure for the same days.")
     out.append("Left out until measured for every venue: last price and 24h high and low, trade count and users, "
                "deposits and withdrawals.")
     if f.get("keyed"):

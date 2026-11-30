@@ -451,9 +451,10 @@ class Collector:
         self.exit_worst = exit_cost.WorstRecord(self.state / "exit_worst.json")
         # per-venue daily volume and our hourly readings, for the venue pages' charts (venue_history.py)
         self.vhist = load_json(self.api / "venue_history.json", {})
-        # weekly/days.json (the venues' own day records, written by weekly.py) as last read, with its
-        # mtime: the venue pages' Overview reads it every tick (``_days_record``)
-        self.days_record: dict = {}
+        # weekly/days.json (the venues' own day records) and api/v1/volume.json (the volume ledger), both
+        # written by weekly.py, as last read with their mtimes: the venue pages' Overview reads them every
+        # tick (``_file_record``)
+        self.file_records: dict[str, dict] = {}
         # each pool's reserves as last read and since when they stood still, kept across restarts
         # ("venue:A/B" -> [reserves, since]); pools marked not trading this tick, by (venue, token key)
         # for CC pools and on their ``other_pools`` entry for the rest
@@ -1689,19 +1690,20 @@ class Collector:
                 log.warning("tick %d took %.0f s, over %d s: the next one starts late", self.tick_no, took,
                             TICK_WARN_S)
 
-    def _days_record(self) -> dict:
-        """weekly/days.json, the venues' own day records (weekly.py writes it at 00:20 and 06:20 UTC), for
-        the venue pages' Overview: read again when the file changes; the last good read while it cannot be."""
-        path = self.out / "weekly" / "days.json"
+    def _file_record(self, path: Path) -> dict:
+        """A file weekly.py writes at 00:20 and 06:20 UTC (weekly/days.json, api/v1/volume.json), for the
+        venue pages' Overview: read again when it changes; the last good read while it cannot be read; {}
+        when there has been none (the Overview then says it had no ledger, never another figure quietly)."""
+        held = self.file_records.get(str(path)) or {}
         try:
             mt = path.stat().st_mtime_ns
         except OSError:
-            return self.days_record.get("doc") or {}
-        if self.days_record.get("mt") != mt:
+            return held.get("doc") or {}
+        if held.get("mt") != mt:
             doc = load_json(path, None)
             if isinstance(doc, dict):
-                self.days_record = {"mt": mt, "doc": doc}
-        return self.days_record.get("doc") or {}
+                held = self.file_records[str(path)] = {"mt": mt, "doc": doc}
+        return held.get("doc") or {}
 
     def _section_failed(self, section: str) -> None:
         """Inside an ``except``: log the failure with its traceback and name ``section`` in summary.json
@@ -1968,8 +1970,10 @@ class Collector:
                  "perps": {"t": now, "markets": perps} if perps is not None else load_json(
                      self.api / "perps.json", {"t": now, "markets": []}),
                  "summary": summary,
-                 # the Overview's books and reserves (this tick's pools.json) and the venues' own day records
-                 "pools": pools_doc, "days": self._days_record()}
+                 # the Overview's books and reserves (this tick's pools.json), the venues' own day records and
+                 # the published volume ledger, whose rows its seven days and recent daily bars are
+                 "pools": pools_doc, "days": self._file_record(self.out / "weekly" / "days.json"),
+                 "ledger": self._file_record(self.api / "volume.json")}
         if venues is not None:  # without this tick's venue rows the pages and their history wait a tick
             try:  # one hourly reading of every venue's figures, for its page's charts
                 live = {s: f for s, f in venue_pages.facts(pages).items() if f["status"] in venue_pages.LIVE}

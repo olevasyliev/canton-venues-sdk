@@ -660,18 +660,22 @@ def test_owner_messages_have_no_em_dash(name):
 
 # === 2b. the venue pages' Overview ===================================================================
 
-def _overview_site(tmp_path):
-    """A web root whose venue pages venue_pages builds from this tick's files, the API files beside them."""
+def _overview_site(tmp_path, change=None):
+    """A web root whose venue pages venue_pages builds from this tick's files, the API files beside them.
+    ``change(data)`` alters what the pages are built from (not the published files)."""
     import venue_pages as vp
     s = snapshot()
     data = {k: copy.deepcopy(s[k]) for k in ("venues", "tokens", "execution", "lp", "perps", "summary", "pools")}
     for row in data["venues"]["venues"]:
         row["note"] = f"{row['name']} note."  # the page's method line; the trimmed tick has none
     data["history"] = copy.deepcopy(s["venue_history"])
+    data["ledger"] = copy.deepcopy(s["volume"])  # the published ledger, api/v1/volume.json
     # the venues' own day records the ledger was built from (weekly/days.json)
     data["days"] = {x["slug"]: {str(d["t"]): {"usd": d["usd"], "t": d["t"] + DAY + 7 * 3600} for d in x["days"]
                                 if d.get("source") == "venue_day"}
                     for x in s["volume"]["venues"] if x["slug"] in vl.OWN_DAY}
+    if change:
+        change(data)
     out = tmp_path / "www"
     vp.build(out, data, T)
     api = out / "api" / "v1"
@@ -725,3 +729,45 @@ def test_a_venue_page_written_this_tick_without_its_overview_is_a_finding(tmp_pa
     assert "overview:missing:cantex" not in keys(sc.check_overview(_load(api, out)))
     # no web root: not judged, kept
     assert "overview:" in sc.check_overview(sc.load(api, sleep=lambda _: None)).keep
+
+
+def test_the_seven_days_hold_against_the_ledger_the_page_was_built_from(tmp_path):
+    """The server's tick of 30 Nov 2026, 20:36 UTC: the ledger file written at 09:49, the day records
+    revised and read since, the page's seven days worked out from them: "Temple's 7-day spot volume:
+    published $108.9M, expected $109.4M", and Rocky's "$1.3M, expected $1.3M"."""
+    pytest.importorskip("PIL")
+
+    def revised(data):  # records revised after the ledger was written, the venues' own ones gone
+        data["days"] = {}
+        data["history"]["hourly"]["venues"]["kora"]["spot_volume"][-1] += 250_000
+    api, out = _overview_site(tmp_path, revised)
+    r = sc.check_overview(_load(api, out))
+    assert not r.findings, [(f.key, f.published, f.expected) for f in r.findings]  # the ledger's own figure
+    # the page the server built: no ledger, its seven days from the records: told, never quiet
+    api, out = _overview_site(tmp_path / "old", lambda data: (revised(data), data.pop("ledger")))
+    got = {f.key: f for f in sc.check_overview(_load(api, out)).findings}
+    assert {"overview:ledger:temple", "overview:ledger:kora"} <= set(got)
+    assert got["overview:ledger:temple"].published == "worked out from the day records, no ledger read"
+    # a ledger written since the page was built: waits for the page's next tick, then is a finding
+    api, out = _overview_site(tmp_path / "since")
+    vol = json.loads((api / "volume.json").read_text())
+    vol["t"] = T - 300
+    (api / "volume.json").write_text(json.dumps(vol))
+    assert not [k for k in keys(sc.check_overview(_load(api, out))) if "ledger" in k]
+    vol["t"] = T - 3600
+    (api / "volume.json").write_text(json.dumps(vol))
+    assert "overview:ledger_stale:temple" in keys(sc.check_overview(_load(api, out)))
+    # a ledger no run has rewritten for a whole day
+    vol["t"] = T - 27 * 3600
+    (api / "volume.json").write_text(json.dumps(vol))
+    assert "overview:ledger_age" in keys(sc.check_overview(_load(api, out)))
+
+
+def test_a_finding_shows_both_figures_where_they_differ():
+    assert sc.money_pair(1_315_443.12, 1_343_326.47) == ("$1.32M", "$1.34M")
+    assert sc.money_pair(108_947_861.70, 109_397_619.85) == ("$108.9M", "$109.4M")
+    assert sc.money_pair(8_867_334.37, 8_864_405.18) == ("$8.87M", "$8.86M")
+    assert sc.money_pair(8_867_334.37, 8_862_405.18) == ("$8.87M", "$8.86M")
+    assert sc.money_pair(1_302_000.0, 1_298_000.0) == ("$1.302M", "$1.298M")
+    assert sc.money_pair(109_397_619.85, 109_397_619.84) == ("$109,397,619.85", "$109,397,619.84")
+    assert sc.money_pair(None, 5.0) == ("nothing", "$5.00")
