@@ -20,12 +20,20 @@ LINK="${VENUES_VHOST_LINK:-/etc/nginx/sites-enabled/canton-venues}"
 # the working vhost is kept here, outside /etc/nginx, so nginx never loads the copy
 PREV="${VENUES_VHOST_PREV:-/opt/canton-venues/nginx-vhost.prev}"
 
+# nginx -t passes a config the running master then refuses on reload (a shared zone whose key or size
+# changed: conf-version 12, 30 Nov 2026), and "systemctl reload" still exits 0: the refusal shows only
+# as an [emerg] line in the error log, so those are counted before and after
+ERRLOG="${VENUES_NGINX_ERRLOG:-/var/log/nginx/error.log}"
+WAIT_S="${VENUES_RELOAD_WAIT_S:-2}"
+emerg() { local n; n="$(grep -c '\[emerg\]' "$ERRLOG" 2>/dev/null || true)"; echo "${n:-0}"; }
+
 version="$(head -1 "$NEW")"
 if grep -qF "$version" "$VHOST" 2>/dev/null; then
   exit 0  # this version is in place (as certbot edited it): nothing to do
 fi
 echo "▸ vhost: $version"
 
+emerg_before="$(emerg)"
 had_prev=0
 had_link=0
 if [ -f "$VHOST" ]; then cp -p "$VHOST" "$PREV"; had_prev=1; fi
@@ -64,4 +72,6 @@ blocks="$(grep -c '^server {' "$NEW")"
 tls="$(grep -cE '^[[:space:]]*listen[[:space:]]+443' "$VHOST" || true)"
 [ "$tls" -ge "$blocks" ] || fail "certbot left $tls IPv4 443 listener(s) for $blocks server block(s)"
 systemctl reload nginx
+sleep "$WAIT_S"
+[ "$(emerg)" -le "$emerg_before" ] || fail "nginx refused the new config on reload: $(grep '\[emerg\]' "$ERRLOG" | tail -1)"
 echo "✓ vhost: $version, with TLS"

@@ -108,14 +108,14 @@ def _location(*match: str) -> dict[str, list[str]]:
 
 
 def test_the_vhost_parses_and_its_version_moved_on():
-    assert CONF.splitlines()[0] == "# conf-version: 12"
+    assert CONF.splitlines()[0] == "# conf-version: 13"
     assert len([w for w, _ in TREE if w == ["server"]]) == 2
 
 
 def test_every_limit_counts_an_ipv4_address_or_an_ipv6_slash_64():
     zones = _top("limit_req_zone") + _top("limit_conn_zone")
     assert {z[2].split(":")[0].removeprefix("zone=") for z in zones} == {
-        "venues_contact", "venues_compute", "venues_mcp", "venues_conn_compute", "venues_conn_mcp"}
+        "venues_contact_net", "venues_compute_net", "venues_mcp", "venues_conn_compute", "venues_conn_mcp"}
     assert all(z[1] == "$venues_client" for z in zones), zones
     (m,) = [kids for w, kids in TREE if w == ["map", "$binary_remote_addr", "$venues_client"]]
     entries = {w[0]: w[1] for w, _ in m}
@@ -150,7 +150,7 @@ def test_mcp_is_limited_like_a_client_and_the_compute_routes_hold_two_at_once():
     for route in ("/api/v1/quote", "/api/v1/check"):
         loc = _location("=", route)
         assert loc["limit_conn"] == ["venues_conn_compute", "2"] and loc["limit_conn_status"] == ["429"]
-        assert loc["limit_req"][0] == "zone=venues_compute"
+        assert loc["limit_req"][0] == "zone=venues_compute_net"
 
 
 def test_json_is_gzipped_and_caching_is_as_it_was():
@@ -175,6 +175,11 @@ case "$(basename "$0")" in
   certbot)
     [ "$CERTBOT_FAIL" = 1 ] && exit 1
     [ "$CERTBOT_TLS" = 1 ] && echo "    listen 443 ssl; # managed by Certbot" >> "$VENUES_VHOST" ;;
+  systemctl)
+    # the running master refuses a config that nginx -t passed: only the error log says so
+    if [ -n "$RELOAD_REFUSED_IF" ] && grep -qF "$RELOAD_REFUSED_IF" "$VENUES_VHOST"; then
+      echo '2026/11/30 18:05:56 [emerg] 1#1: limit_req "z" uses the "$a" key while previously it used the "$b" key' >> "$VENUES_NGINX_ERRLOG"
+    fi ;;
 esac
 exit 0
 """
@@ -194,7 +199,8 @@ def _vhost(tmp_path: Path, previous: str | None = OLD_VHOST, **env: str):
     log.touch()
     run_env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_LOG": str(log),
                "VENUES_VHOST": str(vhost), "VENUES_VHOST_LINK": str(tmp_path / "enabled"),
-               "VENUES_VHOST_PREV": str(tmp_path / "vhost.prev"), **env}
+               "VENUES_VHOST_PREV": str(tmp_path / "vhost.prev"),
+               "VENUES_NGINX_ERRLOG": str(tmp_path / "error.log"), "VENUES_RELOAD_WAIT_S": "0", **env}
     r = subprocess.run(["bash", str(DEPLOY / "vhost.sh"), "cantonvenues.com", "old.example"],
                        capture_output=True, text=True, env=run_env, timeout=30)
     return r, vhost, log.read_text().splitlines()
@@ -204,7 +210,7 @@ def _vhost(tmp_path: Path, previous: str | None = OLD_VHOST, **env: str):
 def test_a_new_version_gets_tls_before_nginx_ever_reloads_it(tmp_path):
     r, vhost, calls = _vhost(tmp_path, CERTBOT_TLS="1")
     assert r.returncode == 0, r.stderr
-    assert vhost.read_text().startswith("# conf-version: 12") and vhost.read_text().count("listen 443 ssl;") == 2
+    assert vhost.read_text().startswith("# conf-version: 13") and vhost.read_text().count("listen 443 ssl;") == 2
     assert [c.split()[0] for c in calls] == ["nginx", "certbot", "certbot", "nginx", "systemctl"]
     assert calls[1].startswith("certbot --nginx -d cantonvenues.com -d www.cantonvenues.com")
     assert calls[2].startswith("certbot --nginx -d old.example") and calls[-1] == "systemctl reload nginx"
@@ -221,7 +227,7 @@ def test_a_new_version_gets_tls_before_nginx_ever_reloads_it(tmp_path):
 @pytest.mark.parametrize("env, why", [
     ({"CERTBOT_FAIL": "1"}, "certbot did not add TLS for cantonvenues.com"),
     ({}, "certbot left 0 IPv4 443 listener(s) for 2 server block(s)"),
-    ({"NGINX_FAIL_IF": "conf-version: 12"}, "the new vhost does not pass nginx -t"),
+    ({"NGINX_FAIL_IF": "conf-version: 13"}, "the new vhost does not pass nginx -t"),
 ])
 def test_a_failed_install_puts_the_working_vhost_back_and_exits_1(tmp_path, env, why):
     r, vhost, calls = _vhost(tmp_path, **env)
@@ -231,6 +237,22 @@ def test_a_failed_install_puts_the_working_vhost_back_and_exits_1(tmp_path, env,
     assert "systemctl reload nginx" not in calls[:-1]  # never a reload of the port-80-only file
     if "NGINX_FAIL_IF" in env:
         assert not any(c.startswith("certbot") for c in calls)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_reload_the_running_nginx_refuses_puts_the_working_vhost_back(tmp_path):
+    """30 Nov 2026, conf-version 12: nginx -t passed, the master refused the reload (a zone's key had
+    changed) and kept the old config, and the script said it was live."""
+    (tmp_path / "error.log").write_text("2026/11/01 00:00:00 [emerg] 1#1: an old one\n")
+    r, vhost, calls = _vhost(tmp_path, CERTBOT_TLS="1", RELOAD_REFUSED_IF="conf-version: 13")
+    assert r.returncode == 1 and "nginx refused the new config on reload" in r.stderr
+    assert "previously it used" in r.stderr and vhost.read_text() == OLD_VHOST
+    assert calls[-2:] == ["nginx -t", "systemctl reload nginx"]
+
+
+def test_a_zone_whose_key_changed_has_a_new_name():
+    old = {"venues_contact", "venues_compute"}  # keyed on $binary_remote_addr up to conf-version 11
+    assert not old & set(re.findall(r"zone=(\w+)", CONF))
 
 
 def test_deploy_runs_the_vhost_script_and_makes_what_the_units_need():
