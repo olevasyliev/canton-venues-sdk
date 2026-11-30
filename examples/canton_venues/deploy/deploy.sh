@@ -41,7 +41,8 @@ ssh "$SERVER" "
     current/examples/canton_venues/deploy/canton-venues-weekly.service current/examples/canton_venues/deploy/canton-venues-weekly.timer \
     current/examples/canton_venues/deploy/canton-venues-watchdog.service current/examples/canton_venues/deploy/canton-venues-watchdog.timer \
     current/examples/canton_venues/deploy/canton-venues-quotecheck.service current/examples/canton_venues/deploy/canton-venues-quotecheck.timer \
-    current/examples/canton_venues/deploy/canton-venues-arkiv.service current/examples/canton_venues/deploy/canton-venues-arkiv.timer /etc/systemd/system/
+    current/examples/canton_venues/deploy/canton-venues-arkiv.service current/examples/canton_venues/deploy/canton-venues-arkiv.timer \
+    current/examples/canton_venues/deploy/canton-venues-selfcheck.service current/examples/canton_venues/deploy/canton-venues-selfcheck.timer /etc/systemd/system/
   # the units' ReadWritePaths (30 Nov 2026) name these: a hardened service cannot create them itself,
   # so they are made here when missing (never truncated, never re-owned)
   mkdir -p /var/www/canton-venues-state
@@ -68,6 +69,8 @@ ssh "$SERVER" "
   systemctl is-enabled canton-venues-quotecheck.timer >/dev/null 2>&1 || systemctl enable --now canton-venues-quotecheck.timer
   # the Arkiv log's timer, hourly at :25 after the quote check: the snapshot written to Arkiv's testnet
   systemctl is-enabled canton-venues-arkiv.timer >/dev/null 2>&1 || systemctl enable --now canton-venues-arkiv.timer
+  # the self-check's timer, hourly at :40: are the published figures whole and do they add up (selfcheck.py)
+  systemctl is-enabled canton-venues-selfcheck.timer >/dev/null 2>&1 || systemctl enable --now canton-venues-selfcheck.timer
   systemctl restart canton-venues canton-venues-mcp canton-venues-contact
   sleep 3
   systemctl is-active canton-venues canton-venues-mcp canton-venues-contact

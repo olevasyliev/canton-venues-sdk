@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the Canton Venues self-check every hour, after the quote check and the Arkiv log
+
+[Timer]
+# :40, clear of the quote check (:20), the Arkiv log (:25) and the weekly card (00:20, 06:20), so the
+# 06:40 run reads the card the 06:20 run wrote and the 08:40 run (the daily line) comes before the
+# 09:00 posts it may hold
+OnCalendar=*-*-* *:40:00 UTC
+Persistent=false
+Unit=canton-venues-selfcheck.service
+
+[Install]
+WantedBy=timers.target

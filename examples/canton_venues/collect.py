@@ -45,6 +45,7 @@ import exit_cost
 import httpx
 import market_archive
 import model as m
+import selfcheck
 import supply
 import venue_history
 import venue_pages
@@ -2014,7 +2015,7 @@ class Collector:
         post = None
         try:
             if kind == "weekly":
-                post = channel.weekly_post(load_json(self.api / "weekly.json", None), now)
+                post = channel.weekly_post(self._weekly_card("channel post"), now)
             elif kind == "venue":
                 card_v = {p.parent.name: int(p.stat().st_mtime) for p in (self.out / "venues").glob("*/card.png")}
                 post, state["venue_turn"] = channel.venue_post(
@@ -2033,6 +2034,16 @@ class Collector:
             return
         await self._telegram(post.html, post.photo)
 
+    def _weekly_card(self, post: str) -> dict | None:
+        """weekly.json for a Monday post, or None while a self-check finding about this same card stands
+        (selfcheck.held, 30 Nov 2026: the 23-29 Nov card left Kora out and nothing stopped its posts).
+        Held, the channel says nothing that day and the X draft is the next venue's card."""
+        w = load_json(self.api / "weekly.json", None)
+        if why := selfcheck.held(self.state, "weekly", w):
+            log.warning("%s: the weekly card is held, a self-check finding stands: %s", post, why)
+            return None
+        return w
+
     async def _x_morning(self, tokens) -> None:
         """The X post of the day (xpost.py), sent to the founder's chat for him to post by hand."""
         contact = os.getenv("CONTACT_CHAT_ID")
@@ -2048,7 +2059,7 @@ class Collector:
         kind = xpost.SCHEDULE[now.weekday()]
         post = None
         try:
-            src = {"now": now, "weekly": load_json(self.api / "weekly.json", None),
+            src = {"now": now, "weekly": self._weekly_card("x post") if kind == "weekly" else None,
                    "published": load_json(self.out / "venues" / "published.json", {}),
                    "card_v": {p.parent.name: int(p.stat().st_mtime) for p in (self.out / "venues").glob("*/card.png")},
                    "samples": channel.read_exec(self.state / "exec", t), "history": self.history, "tokens": tokens}

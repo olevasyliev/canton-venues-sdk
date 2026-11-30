@@ -1,0 +1,33 @@
+[Unit]
+Description=Canton Venues self-check: the published figures add up, every venue is in every output that lists venues, best execution and the exit table recomputed independently; one Telegram message per new finding, one when it clears, one line a day
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/canton-venues/current/examples/canton_venues
+Environment=PYTHONUNBUFFERED=1
+# TELEGRAM_BOT_TOKEN and CONTACT_CHAT_ID (the owner's chat with @cantonvenuesbot), as the watchdog's
+# (chmod 600). SELFCHECK_DAILY=0 there (or Environment= here) turns off the line a day (selfcheck.py)
+EnvironmentFile=-/opt/canton-venues/.env
+ExecStart=/opt/canton-venues/.venv/bin/python selfcheck.py --out /var/www/canton-venues --state /var/www/canton-venues-state
+# 30 Nov 2026: a run reads about 3 MB of JSON and recomputes some 1,300 cells (well under a second
+# on a laptop, a few under CPUQuota), plus up to 30 s waiting out a tick being written and three
+# messages at 15 s each when Telegram is slow
+TimeoutStartSec=300
+MemoryMax=150M
+CPUQuota=20%
+# Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It reads the web root and writes
+# only selfcheck.json in the state directory (a temp file, then a rename).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues-state
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount

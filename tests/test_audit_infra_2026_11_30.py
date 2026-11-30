@@ -293,7 +293,8 @@ RW = {"canton-venues.service": {WEB, STATE},
       "canton-venues-quotecheck.service": {WEB + "/api/v1", STATE},
       "canton-venues-arkiv.service": {WEB + "/api/v1"},
       "canton-venues-crosscheck.service": {STATE},
-      "canton-venues-watchdog.service": {STATE}}
+      "canton-venues-watchdog.service": {STATE},
+      "canton-venues-selfcheck.service": {STATE}}
 
 
 def _writes(unit: dict[str, list[str]]) -> set[str]:
@@ -313,6 +314,8 @@ def _writes(unit: dict[str, list[str]]) -> set[str]:
         return {opt["--api"] + "/arkiv.json", opt["--api"] + "/arkiv.tmp"}
     if script in ("crosscheck.py", "watchdog.py"):
         return {opt["--state"], str(Path(opt["--state"]).with_suffix(".tmp"))}
+    if script == "selfcheck.py":  # --state is the directory: selfcheck.json, written through selfcheck.tmp
+        return {opt["--state"] + "/selfcheck.json", opt["--state"] + "/selfcheck.tmp"}
     if script == "contact.py":
         return {opt["--log"]}
     raise AssertionError(f"what does {script} write?")

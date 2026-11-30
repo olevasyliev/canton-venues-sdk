@@ -115,7 +115,8 @@ UNIT_NAMES = {"canton-venues.service": "the collector", "canton-venues-mcp.servi
               "canton-venues-quotecheck.service": "the hourly quote check, which the channel's alerts wait on",
               "canton-venues-arkiv.service": "the hourly Arkiv log", "canton-venues-crosscheck.service":
               "the daily cross-check", "canton-venues-weekly.service": "the weekly card",
-              "canton-venues-study.service": "the daily spread study"}
+              "canton-venues-study.service": "the daily spread study",
+              "canton-venues-selfcheck.service": "the hourly self-check of the published figures"}
 # check -> (env var that turns it off when 0, runs in a row before it is an incident, seconds held)
 BOX = {"disk": ("WATCHDOG_DISK", 1, 0), "mcp": ("WATCHDOG_MCP", 2, 0),
        "files": ("WATCHDOG_FILES", 1, 0), "units": ("WATCHDOG_UNITS", 1, UNIT_HOLD_S)}
