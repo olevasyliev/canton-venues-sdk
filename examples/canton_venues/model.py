@@ -261,9 +261,17 @@ def _route_usd(picks: dict, filled: dict) -> dict:
 
 
 def crossover_usd(rows: list[dict], side: str, a: str, b: str) -> list[float]:
-    """Dollar sizes where the better of venues a and b flips (log-interpolated)."""
+    """Dollar sizes where the better of venues a and b flips (log-interpolated). A row where either
+    venue has no positive figure (a book or pool that cannot fill the size: ``out`` holds None there)
+    is no point: ``Decimal(str(None))`` raised and, uncaught, failed the whole tick (30 Nov 2026)."""
     key = lambda r: r.get("out_net") or r["out"]  # noqa: E731  (after network fees when known)
-    pts = [r for r in rows if r["side"] == side and a in key(r) and b in key(r)]
+
+    def positive(x) -> bool:
+        try:
+            return x is not None and math.isfinite(float(x)) and float(x) > 0
+        except (TypeError, ValueError):
+            return False
+    pts = [r for r in rows if r["side"] == side and positive(key(r).get(a)) and positive(key(r).get(b))]
     out = []
     for r0, r1 in zip(pts, pts[1:]):
         e0 = edge_bps(Decimal(str(key(r0)[a])), Decimal(str(key(r0)[b])))
@@ -932,7 +940,9 @@ def usd_scan(token: str, routes: DollarRoutes, cc_in_usd: Decimal) -> list[dict]
 
 def route_order(pools: dict[str, VenuePool], side: str, size_usd: int,
                 cc_in_usd: Decimal, mid: Decimal) -> dict | None:
-    """One paper order, filled on whichever venue returns more."""
+    """One paper order, filled on whichever venue returns more. Only venues that fill the order are
+    compared: a book that runs out returns 0, which less its fee is negative, and as the runner-up it
+    made the "extra" nearly the whole order (30 Nov 2026). With fewer than two that fill, no fill."""
     if len(pools) < 2:
         return None
     cc_amount = Decimal(size_usd) / cc_in_usd
@@ -941,7 +951,10 @@ def route_order(pools: dict[str, VenuePool], side: str, size_usd: int,
     # each venue after its own network fee, so the pick and the gap are what a trader keeps
     out_usd = cc_in_usd / mid if side == "sell" else cc_in_usd
     outs = {v: o - swap_fee_usd(v, cc_in_usd, (h := pool_hop(pools[v])), CC if side == "sell" else h.b) / out_usd
-            for v, o in gross.items()}
+            for v, o in gross.items() if o > 0}
+    outs = {v: o for v, o in outs.items() if o > 0}
+    if len(outs) < 2:
+        return None
     # against the runner-up, not the worst: with four venues the worst is a straw man
     best, worst = sorted(outs, key=outs.get, reverse=True)[:2]
     extra = outs[best] - outs[worst]

@@ -50,6 +50,7 @@ Trading (``OrderTradingAdapter``), off unless the adapter is built with
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -60,14 +61,56 @@ import httpx
 from ..core.models import Balance, FundingRate, Instrument, Market, Order, OrderBook, Side, Ticker, Trade, book_levels, to_decimal
 from ..core.venue import OrderTradingAdapter, TradingDisabledError, VenueAuthError, VenueError, VenueRequestError
 
+log = logging.getLogger("cantonvenues")
+
 MAINNET_BASE_URL = "https://api.templedigitalgroup.com"
 TESTNET_BASE_URL = "https://api-testnet.templedigitalgroup.com"
 API_KEY_ENV = "TEMPLE_API_KEY"
 TAKER_FEE = Decimal("0.00025")  # 2.5 bps, the rate Temple gave us on 2026-11-28 (see the module note)
+# Each book level carries ``quantity`` and ``available_quantity``; depth is read from ``quantity``. A
+# venue sends both only if they can differ (part-filled orders, size held for settlement), and if the
+# available one is smaller, Temple's depth, fills and weight in the CC price are overstated. Nothing
+# shows which one fills (the test fixture has them equal) and the keyed book cannot be read from here,
+# so the first book a process parses says in one log line how far apart they are (adapters audit, 30
+# Nov 2026); which field to read is decided from that line, not changed blind.
+_QTY_LOGGED = False
 
 
 def _dec(value: object) -> Decimal:
     return to_decimal(value, Decimal(0))
+
+
+def _maybe(value: object) -> Decimal | None:
+    """A figure the venue may leave out: None when missing or not a number, never a real 0."""
+    try:
+        return to_decimal(value)
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+
+
+def _log_available(book: dict, stamp: datetime | None) -> None:
+    """Once per process: how many levels of this book have ``available_quantity`` != ``quantity``, the
+    summed difference (quantity minus available), and the age of the book's own timestamp."""
+    global _QTY_LOGGED
+    if _QTY_LOGGED:
+        return
+    _QTY_LOGGED = True
+    n = differ = absent = 0
+    diff = Decimal(0)
+    for lv in [*book.get("bids", []), *book.get("asks", [])]:
+        if not isinstance(lv, dict):
+            continue
+        n += 1
+        qty, avail = _maybe(lv.get("quantity")), _maybe(lv.get("available_quantity"))
+        if avail is None:
+            absent += 1
+        elif qty is not None and avail != qty:
+            differ += 1
+            diff += qty - avail
+    age = f"{(datetime.now(UTC) - stamp).total_seconds():.0f} s" if stamp is not None else "none sent"
+    log.info("temple: first book read (%s): %d of %d levels have available_quantity != quantity, "
+             "quantity - available summed %s; %d levels without available_quantity; book timestamp age %s",
+             book.get("symbol"), differ, n, diff, absent, age)
 
 
 def _ts(value: object) -> datetime:
@@ -199,11 +242,13 @@ class TempleAdapter(OrderTradingAdapter):
         """24h stats per market. Temple's ticker has no bid/ask; read ``order_book`` for those.
         ``turnover_24h`` is Temple's own ``quote_volume_24h_usd``."""
         raw = await self._get("/api/v1/market/ticker", {"symbol": wire_symbol(symbol) if symbol else None})
+        # a figure Temple leaves out is None, not a real 0 (the row is kept: its symbol is what the
+        # collector reads books by)
         return [
             Ticker(
-                symbol=t["symbol"], last_price=_dec(t.get("last_price")), index_price=Decimal(0),
-                mark_price=Decimal(0), open_interest=Decimal(0), volume_24h=_dec(t.get("volume_24h")),
-                turnover_24h=_dec(t.get("quote_volume_24h_usd")), funding_rate=Decimal(0),
+                symbol=t["symbol"], last_price=_maybe(t.get("last_price")), index_price=Decimal(0),
+                mark_price=Decimal(0), open_interest=Decimal(0), volume_24h=_maybe(t.get("volume_24h")),
+                turnover_24h=_maybe(t.get("quote_volume_24h_usd")), funding_rate=Decimal(0),
                 next_funding_time=None, best_bid=None, best_ask=None,
             )
             for t in self._list(raw, "tickers")
@@ -216,12 +261,19 @@ class TempleAdapter(OrderTradingAdapter):
         book = raw.get("orderbook") if isinstance(raw, dict) else None
         if not isinstance(book, dict) or "bids" not in book:
             raise VenueRequestError(f"unexpected orderbook response: {raw!r}")
-        return OrderBook(
+        stamp = _ts(book["timestamp"]) if book.get("timestamp") else None
+        # strict: a renamed ``quantity`` or ``price`` raises here instead of every level reading 0 and the
+        # book going one-sided with no error recorded (adapters audit, 30 Nov 2026)
+        out = OrderBook(
             symbol=book.get("symbol", symbol),
-            timestamp=_ts(book["timestamp"]) if book.get("timestamp") else datetime.now(UTC),
-            bids=book_levels((lv.get("price"), lv.get("quantity")) for lv in book["bids"] if isinstance(lv, dict)),
-            asks=book_levels((lv.get("price"), lv.get("quantity")) for lv in book["asks"] if isinstance(lv, dict)),
+            timestamp=stamp or datetime.now(UTC),
+            bids=book_levels(((lv.get("price"), lv.get("quantity")) for lv in book["bids"] or [] if isinstance(lv, dict)),
+                             strict=True),
+            asks=book_levels(((lv.get("price"), lv.get("quantity")) for lv in book.get("asks") or []
+                              if isinstance(lv, dict)), strict=True),
         )
+        _log_available(book, stamp)
+        return out
 
     async def recent_trades(self, symbol: str, limit: int = 50) -> list[Trade]:
         raw = await self._get("/api/v1/market/trades", {"symbol": wire_symbol(symbol), "limit": min(limit, 500)})

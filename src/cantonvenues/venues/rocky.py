@@ -20,6 +20,14 @@ Venue quirks this adapter absorbs:
 - ``/fapi/v1/premiumIndex`` and ``/fapi/v1/fundingRate`` answered with empty
   bodies on 2026-10-03, so mark, index and funding are left at zero and
   ``funding_history`` returns what the venue returns, which may be nothing.
+- On 2026-11-30 the spot ``/ticker/24hr`` answered ``quoteVolume "0"`` (and
+  ``count 0``) on every market while the hourly klines held real volume, and
+  left CC-USDCX and CBTC-USDM1 out. A spot route that answers 200 with an empty
+  body is an error here, not "no data" (only the perp routes are allowed that),
+  and a figure the venue does not send is None, never 0.
+- ``/depth`` carries only ``lastUpdateId`` on spot; on 2026-11-30 it was the
+  answer's own time in milliseconds on a busy book (CC-USDCX) and an idle one
+  (EXAU-CBTC, no trade in 24h), so it is read as the book's time.
 """
 
 from __future__ import annotations
@@ -42,6 +50,11 @@ _PREFIX = {SPOT: "/api/v3", PERP: "/fapi/v1"}
 
 def _dec(value: object) -> Decimal:
     return to_decimal(value, Decimal(0))
+
+
+def _maybe(value: object) -> Decimal | None:
+    """A figure the venue may leave out: None when missing, so it is never read as a real 0."""
+    return None if value is None or value == "" else to_decimal(value)
 
 
 def _ts(millis: object) -> datetime:
@@ -76,8 +89,13 @@ class RockyAdapter(MarketDataAdapter):
         if resp.status_code >= 400:
             raise VenueRequestError(f"GET {path}: HTTP {resp.status_code}: {resp.text.strip()[:200]}")
         if not resp.content.strip():
+            if self.market_type == SPOT:  # an empty spot answer read as "no tickers" published Rocky at $0
+                raise VenueRequestError(f"GET {path}: empty body")
             return None  # some perp routes answer 200 with an empty body
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise VenueRequestError(f"GET {path}: not JSON: {resp.text.strip()[:200]}") from exc
 
     # === MarketDataAdapter ===============================================
 
@@ -117,18 +135,21 @@ class RockyAdapter(MarketDataAdapter):
 
     async def tickers(self, symbol: str | None = None) -> list[Ticker]:
         raw = await self._get("/ticker/24hr", {"symbol": symbol} if symbol else None)
+        if raw is not None and not isinstance(raw, dict | list):
+            raise VenueRequestError(f"unexpected /ticker/24hr response: {raw!r}"[:300])
         rows = [raw] if isinstance(raw, dict) else (raw or [])
         out = []
         for t in rows:
             try:  # one row that will not parse (a "NaN" volume) is left out, not every ticker
                 out.append(Ticker(
                     symbol=t["symbol"],
-                    last_price=_dec(t.get("lastPrice")),
+                    # a row without its last price is refused, not priced at 0
+                    last_price=to_decimal(t.get("lastPrice")),
                     index_price=Decimal(0),
                     mark_price=Decimal(0),
                     open_interest=Decimal(0),
-                    volume_24h=_dec(t.get("volume")),
-                    turnover_24h=_dec(t.get("quoteVolume")),
+                    volume_24h=_maybe(t.get("volume")),
+                    turnover_24h=_maybe(t.get("quoteVolume")),
                     funding_rate=Decimal(0),
                     next_funding_time=None,
                     # the ticker's bid/ask are always "0": read the book instead
@@ -147,8 +168,8 @@ class RockyAdapter(MarketDataAdapter):
         return OrderBook(
             symbol=symbol,
             timestamp=_ts(stamp) if stamp else datetime.now(UTC),
-            bids=book_levels(raw.get("bids", [])),
-            asks=book_levels(raw.get("asks", [])),
+            bids=book_levels(raw.get("bids") or [], strict=True),
+            asks=book_levels(raw.get("asks") or [], strict=True),
         )
 
     async def recent_trades(self, symbol: str, limit: int = 50) -> list[Trade]:
@@ -168,18 +189,21 @@ class RockyAdapter(MarketDataAdapter):
         return sorted(trades, key=lambda t: t.timestamp, reverse=True)
 
     async def volume_candles(self, symbol: str, interval: str = "1h", limit: int = 24) -> list[dict]:
-        """Oldest first, one per ``interval``: its open time (unix seconds), quote volume and trade count.
+        """Oldest first, one per ``interval``: its open time (unix seconds), quote volume, trade count and
+        close price. An empty list is no data, not a zero: the caller decides (an empty answer read as $0
+        published Rocky's market at $0 traded; adapters audit, 30 Nov 2026).
 
         On 2026-10-28 the 24h ticker fell to $327 on CBTC-USDCX while its 1h and 1d klines still matched
         ``/trades`` exactly (23-28 Oct), so volume is read here, not from the ticker.
         """
-        raw = await self._get("/klines", {"symbol": symbol, "interval": interval, "limit": limit}) or []
-        if not isinstance(raw, list):
-            raise VenueRequestError(f"unexpected /klines response: {raw!r}")
+        raw = await self._get("/klines", {"symbol": symbol, "interval": interval, "limit": limit})
+        if not isinstance(raw, list):  # None too: a perp route's empty body is no candle series
+            raise VenueRequestError(f"unexpected /klines response: {raw!r}"[:300])
         out = []
         for k in raw:
             try:  # one candle that will not parse is left out, not the whole series
-                out.append({"t": int(k[0]) // 1000, "quote_volume": _dec(k[7]), "trades": int(k[8])})
+                out.append({"t": int(k[0]) // 1000, "quote_volume": to_decimal(k[7]), "trades": int(k[8]),
+                            "close": to_decimal(k[4])})
             except (IndexError, TypeError, ValueError, ArithmeticError) as exc:
                 log.warning("rocky: candle skipped: %r", exc)
         return sorted(out, key=lambda c: c["t"])

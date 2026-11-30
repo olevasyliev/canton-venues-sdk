@@ -155,6 +155,12 @@ here, so this adapter cannot place an order.
 - `Market` carries the constraints an order must satisfy: `tick_size` from
   `price_filter`, `min_order_size`/`size_step`/`min_notional` from
   `lot_size_filter`, `max_leverage` from `leverage_filter`.
+- `funding_interval` (instruments-info) is in minutes and a ticker's `funding_rate`
+  is per that interval. Checked live on MainNet 2026-11-30: 10 on all six markets;
+  the funding history's last settlement 15:20:00 UTC and `next_funding_time` 15:30:00;
+  the resting rate 0.0000020833 = 0.01% per 8 hours prorated to 10 minutes. The
+  tickers carry no period, so perps.json adds `funding_interval_s` and
+  `funding_rate_1h` (Canborsa's rate is per its `settlementPeriodInHours`, 1).
 - Book rows are bare `[price, size]` pairs under `result.b` / `result.a`;
   trade rows key on `i`/`s`/`S`/`v`/`p`/`seq`/`T`. `Trade.side` is the
   aggressor's side.
@@ -326,6 +332,13 @@ public routes.
 Spot symbols on 2026-10-03: CBTC-USDCX, CBTC-USDCB, CETH-USDCB, CETH-CBTC. Perps: BTCUSDT,
 ETHUSDT, CCUSDT. `/fapi/v1/premiumIndex` was empty and `/fapi/v1/openInterest` returned `"0"`.
 
+Checked live 2026-11-30: spot symbols CBTC-USDCX, EXAU-USDCX, EXAU-CBTC, CC-USDCX (16 levels a side, about
+$1.7K a side, $3.2K within 1% of mid) and CBTC-USDM1. The spot `/ticker/24hr` listed only the first three, each
+with `quoteVolume "0"` and `count 0`, while the hourly `/klines` held their volume (index 7 quote volume, index 4
+close), so volume is read from the klines; a market with neither a fresh kline nor a ticker figure above 0 is
+unknown, not $0. Spot `/depth` carries only `lastUpdateId`, which was the answer's time in milliseconds on a busy
+book and an idle one (EXAU-CBTC, no trade in 24 h); perp `/depth` adds `E`/`T`, the same time.
+
 ---
 
 # Kora adapter (`venues/kora.py`) — read-only market data
@@ -344,6 +357,9 @@ called live on MainNet on 2026-11-23 (20:50 to 21:55 UTC).
 | — | `GET /exchange/stats`, `/exchange/stats/allTime` | 501 on 2026-11-23; not used |
 
 Markets on 2026-11-23: CBTC-USDCx, CC-USDCx, cETH-USDCx, eXAU-USDCx, eXAG-USDCx, CBTC-eXAU, cETH-eXAU.
+On 2026-11-30 the depth route's `asOf` was within 7 s of the request on CC-USDCx and on cETH-eXAU, so it is read
+as the book's time (a book stamped over 10 minutes ago is left out). A market whose `volumeUsd` is stale or null
+is left out of Kora's venue total, which then carries `volume_partial` and the markets left out.
 No instrument ids are published, so its tokens match ours by symbol, as Temple's and Rocky's do. Also
 seen in the app, not read: a websocket at `wss://spot.api.prod.kora.so/public/v1/ws` and an RFQ service
 (`rfq.api.prod.kora.so`) whose quotes need a login.
@@ -360,8 +376,13 @@ locally as constant product with the fee on the input (`venues/reserves.py`). Ve
 |---|---|---|
 | OneSwap | `GET https://api.oneswap.cc/swapv2/api/rt/pools` | `assetX`/`assetY` with instrument `admin` + `id`; reserves as numbers and, under `accounting`, as decimal strings (used); `feeBps` 30 |
 | OneSwap | `GET /api/rt/tokens` | symbol, admin, id, registry URL |
-| Pool Party | `GET https://api-mainnet.cantonwallet.com/canton/pool-party/public/v1/tvl` | `pools: {"<idA>-<idB>": {id: reserve}}`; ids only, no issuer; empty pools listed |
-| Pool Party | `GET …/volume?period=24h|7d` | `perPool[name].volume` per token, in token units |
+| Pool Party | `GET https://api-mainnet.cantonwallet.com/canton/pool-party/public/v1/tvl` | `asOf` (ISO 8601), `tvl`, `pools: {"<idA>-<idB>": {id: reserve}}`; ids only, no issuer; empty pools listed |
+| Pool Party | `GET …/volume?period=24h|7d` | `asOf`, `period`, `volume`, `fees`, `perPool[name].volume` per token, in token units |
+
+On 2026-11-30 both Pool Party routes answered `"asOf": "2026-11-02T06:26:05.327Z"` and every `perPool` entry
+`{"volume": {}, "fees": {}}`: the feed had stood still for four weeks while answering 200. Since then the
+adapter keeps each route's `asOf`, a pool with an empty `volume` has no figure (not 0), and the collector reads
+a feed whose `asOf` is over 2 hours old as a failed read (summary.json `stale_feeds`).
 
 Fees: OneSwap's docs state "the pool's 0.30% swap fee" plus a per-swap network fee carved from the
 input, "typically around $1.5–2"; the collector charges $1.75 per OneSwap swap in the scanner. Pool Party
@@ -393,8 +414,16 @@ Spot order books on Canton; the largest venue by volume.
   `trades` → `{"count", "trades": [{trade_id, symbol, quantity, price, side, status, created_at}]}`.
   Ten markets on 2026-10-04: CC, CBTC, eXAU, eXAG against USDCx (live) and USDA (idle), plus CBTC/eXAU and
   USDCx/USDA. `GET /api/fees` gives the fee asset (USDCx) but no rate.
-- **Fees:** taker 1 bp, maker 0.5 bp, prepaid in USDCx; deposits/withdrawals 5-12 CC via partner wallets
-  (help.templedigitalgroup.com/en/articles/12810727-fees-rebates, read 2026-10-04).
+- **Fees:** taker 2.5 bps, maker 1.25 bps, prepaid in USDCx: the rate Temple gave us on 2026-11-28 and the
+  one an account's fee tab showed on 2026-11-05; the site uses it since 2026-11-28 (`model.BOOK_TAKER_FEE`).
+  The help center's "Temple Lightspeed v2" article (2026-09-21) says 3 and 1.5 bps and its older "Fees &
+  Rebates" article (help.templedigitalgroup.com/en/articles/12810727-fees-rebates, read 2026-10-04) 1 bp and
+  0.5 bp. Deposits/withdrawals 5-12 CC via partner wallets.
+- **Book levels:** depth is read from `quantity`; each level also carries `available_quantity`, which may be
+  smaller (part-filled orders, size held for settlement). Not yet compared on a live book (needs the key):
+  since 2026-11-30 the adapter logs, once per process, how many levels of the first book it reads differ and
+  by how much, and the age of the book's own `timestamp` (the 2026-10-04 fixture's is 1 s after its newest
+  order, so it is read as the time of the answer and a book stamped over 10 minutes ago is left out).
 
 **Temple trading (`TempleAdapter(trading=True)`).** Routes from SDK 2.1.10 `dist/api/index.js`:
 `POST /api/trading/orders` with `{symbol, side, quantity, price, order_type: "limit", order_subtype?:

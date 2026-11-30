@@ -27,6 +27,12 @@ Venue quirks this adapter absorbs:
   taken from live responses instead.
 - ``/api/v1/info`` still reports the Canton validator under a field named
   ``aptos_network``, left over from the migration.
+- ``funding_rate`` on a ticker is per funding interval, and ``funding_interval``
+  in ``instruments-info`` is in minutes: on 2026-11-30 it was 10 on all six
+  markets, the funding history's last settlement was 15:20:00 UTC and
+  ``next_funding_time`` 15:30:00, and the resting rate was
+  0.0000020833 = 0.01% per 8 hours prorated to 10 minutes. The tickers carry no
+  period, so a caller comparing venues reads it from ``markets()``.
 """
 
 from __future__ import annotations

@@ -205,9 +205,14 @@ class CantexPublicData(PoolDataAdapter):
     async def tokens(self) -> list[dict]:
         """Every token Cantex knows, with its CoinGecko id where it has one."""
         raw = await self._get("/tokens/info")
+        # a changed envelope raises, as the rest of this adapter does (``raw["data"]["pools"]``): read as
+        # [] it replaced the collector's good token list and every OneSwap and Pool Party pool lost its
+        # name (adapters audit, 30 Nov 2026)
+        if not isinstance(raw, dict) or not isinstance(raw.get("tokens"), list):
+            raise VenueRequestError(f"unexpected /tokens/info response, no tokens list: {raw!r}"[:300])
         # an entry missing its instrument or symbol names nothing and is left out (a null info, 2026-10-14)
         need = ("instrument_admin", "instrument_id", "instrument_symbol")
-        return [t["info"] for t in raw.get("tokens") or [] if isinstance(t, dict) and isinstance(t.get("info"), dict)
+        return [t["info"] for t in raw["tokens"] if isinstance(t, dict) and isinstance(t.get("info"), dict)
                 and all(t["info"].get(k) for k in need)]
 
     async def volume(self) -> dict:

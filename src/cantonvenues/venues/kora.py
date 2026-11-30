@@ -57,8 +57,10 @@ def _when(stamp: object) -> datetime:
     text = str(stamp).replace("Z", "+00:00")
     head, dot, rest = text.partition(".")
     if dot:  # Python reads at most six fractional digits
-        digits = "".join(ch for ch in rest if ch.isdigit())
-        text = f"{head}.{digits[:6]}{rest[len(digits):]}"
+        # only the digits right after the dot are the fraction: counting every digit took an offset's
+        # too, and "...00.123456789+01:00" read as UTC, an hour off (adapters audit, 30 Nov 2026)
+        n = len(rest) - len(rest.lstrip("0123456789"))
+        text = f"{head}.{rest[:min(n, 6)]}{rest[n:]}" if n else head + rest
     t = datetime.fromisoformat(text)
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
@@ -148,12 +150,13 @@ class KoraAdapter(MarketDataAdapter):
             try:  # one row that will not parse is left out, not every ticker
                 out.append(Ticker(
                     symbol=t["market"],
-                    last_price=_dec(t.get("last")),
+                    # a row without its last price is refused; a missing volume is None, not a real 0
+                    last_price=to_decimal(t.get("last")),
                     index_price=Decimal(0),
                     mark_price=Decimal(0),
                     open_interest=Decimal(0),
-                    volume_24h=_dec(t.get("volume")),
-                    turnover_24h=_dec(t.get("quoteVolume")),
+                    volume_24h=_maybe(t.get("volume")),
+                    turnover_24h=_maybe(t.get("quoteVolume")),
                     funding_rate=Decimal(0),
                     next_funding_time=None,
                     # the ticker's bid and ask come without sizes: read the book instead
@@ -184,8 +187,8 @@ class KoraAdapter(MarketDataAdapter):
             stamp = _when(raw["asOf"]) if raw.get("asOf") else datetime.now(UTC)
         except ValueError:
             stamp = datetime.now(UTC)
-        return OrderBook(symbol=symbol, timestamp=stamp,
-                         bids=book_levels(raw.get("bids") or []), asks=book_levels(raw.get("asks") or []))
+        return OrderBook(symbol=symbol, timestamp=stamp, bids=book_levels(raw.get("bids") or [], strict=True),
+                         asks=book_levels(raw.get("asks") or [], strict=True))
 
     async def recent_trades(self, symbol: str, limit: int = 50) -> list[Trade]:
         raw = await self._get(f"/exchange/trades/{symbol}", {"limit": limit})
@@ -199,8 +202,8 @@ class KoraAdapter(MarketDataAdapter):
                     symbol=symbol,
                     # the taker's side, as Kora labels it (not checked against a trade of our own)
                     side=Side.BUY if str(t.get("side")).upper() == "BUY" else Side.SELL,
-                    price=_dec(t["price"]),
-                    size=_dec(t["quantity"]),
+                    price=to_decimal(t["price"]),  # a null is no print, not one at 0
+                    size=to_decimal(t["quantity"]),
                     timestamp=_when(t["at"]),
                 ))
             except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
@@ -219,8 +222,9 @@ class KoraAdapter(MarketDataAdapter):
         out = []
         for c in raw["candles"]:
             try:  # one candle that will not parse is left out, not the whole series
-                out.append({"t": int(_when(c["openTime"]).timestamp()), "volume": _dec(c.get("v")),
-                            "close": _dec(c.get("c")), "closed": bool(c.get("closed"))})
+                # a candle without its volume or close is left out, not read as 0
+                out.append({"t": int(_when(c["openTime"]).timestamp()), "volume": to_decimal(c.get("v")),
+                            "close": to_decimal(c.get("c")), "closed": bool(c.get("closed"))})
             except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 log.warning("kora: candle skipped: %r", exc)
         return sorted(out, key=lambda c: c["t"])

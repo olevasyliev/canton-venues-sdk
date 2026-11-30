@@ -136,26 +136,53 @@ def live_levels(levels) -> tuple[BookLevel, ...]:
     return tuple(lv for lv in levels if lv.price > 0 and lv.size > 0)
 
 
-def book_levels(rows) -> tuple[BookLevel, ...]:
+def book_levels(rows, strict: bool = False) -> tuple[BookLevel, ...]:
     """One side of a book from (price, size) pairs as a venue sent them: a level that will not parse
-    (NaN, text) is left out, as a 0 one is (``live_levels``), not the whole book."""
+    (NaN, text) is left out, as a 0 one is (``live_levels``), not the whole book.
+
+    ``strict``: a side whose every level lacks its price or its size raises ``ValueError`` instead of
+    reading as empty. A renamed field (Temple's ``quantity``, say) made every level 0, so every level
+    was dropped and the book read as one-sided with no error recorded (adapters audit, 30 Nov 2026)."""
+    rows = list(rows)
     out = []
     for price, size in rows:
         try:
             out.append(BookLevel(price=to_decimal(price, Decimal(0)), size=to_decimal(size, Decimal(0))))
         except (ArithmeticError, TypeError, ValueError):
             continue
+    if strict and rows and all(p is None or p == "" or s is None or s == "" for p, s in rows):
+        raise ValueError(f"every one of {len(rows)} levels lacks a price or a size")
     return live_levels(out)
+
+
+def _side(levels, descending: bool) -> tuple[BookLevel, ...]:
+    """One side of a book best first: levels of price or size 0 or less dropped, levels at the same
+    price merged into one."""
+    merged: dict[Decimal, Decimal] = {}
+    for lv in levels or ():
+        if lv.price > 0 and lv.size > 0:
+            merged[lv.price] = merged.get(lv.price, Decimal(0)) + lv.size
+    return tuple(BookLevel(p, merged[p]) for p in sorted(merged, reverse=descending))
 
 
 @dataclass(frozen=True)
 class OrderBook:
-    """A depth snapshot. ``bids`` descend and ``asks`` ascend by price."""
+    """A depth snapshot. ``bids`` descend and ``asks`` ascend by price.
+
+    The order is enforced here, where every adapter builds its books, not assumed: ``best_bid`` is
+    ``bids[0]`` and a walk fills in delivered order, so a side sent out of order would make the worst
+    bid the best and fill a sale worst-first, and nothing would raise (adapters audit, 30 Nov 2026; the
+    live books were sorted that day). Levels at the same price are merged, and a level of price or
+    size 0 or less is dropped."""
 
     symbol: str
     timestamp: datetime
     bids: tuple[BookLevel, ...]
     asks: tuple[BookLevel, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "bids", _side(self.bids, descending=True))
+        object.__setattr__(self, "asks", _side(self.asks, descending=False))
 
     @property
     def best_bid(self) -> BookLevel | None:
@@ -195,15 +222,18 @@ class Trade:
 
 @dataclass(frozen=True)
 class Ticker:
-    """A market's current state: prices, funding, and top of book."""
+    """A market's current state: prices, funding, and top of book. ``volume_24h`` and ``turnover_24h``
+    are None where the venue sent no figure (Rocky, Kora and Temple since 30 Nov 2026: a missing figure
+    read as a real 0 published a venue at $0 traded). ``funding_rate`` is per the venue's own funding
+    interval (``Market.funding_interval_minutes``), not per hour."""
 
     symbol: str
-    last_price: Decimal
+    last_price: Decimal | None
     index_price: Decimal
     mark_price: Decimal
     open_interest: Decimal
-    volume_24h: Decimal
-    turnover_24h: Decimal
+    volume_24h: Decimal | None
+    turnover_24h: Decimal | None
     funding_rate: Decimal
     next_funding_time: datetime | None
     best_bid: BookLevel | None

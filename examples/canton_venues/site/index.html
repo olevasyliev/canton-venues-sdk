@@ -452,7 +452,7 @@ body:not(.tv) #tokenview { display: none; }
 
   <section class="block" id="perps">
     <h2>Perpetuals</h2>
-    <p class="sub">Every perp market on Rocky and Ekiden, and Canborsa's six USDCx markets with an outside spot price. Basis is the perp price over the outside spot price (CoinGecko for BTC, ETH and HYPE; gold and silver against Ekiden's spot index; CC against its Canton price). Ekiden basis uses its mark price. Funding is each venue's rate per its own period. Canborsa publishes no 24h volume.</p>
+    <p class="sub">Every perp market on Rocky and Ekiden, and Canborsa's six USDCx markets with an outside spot price. Basis is the perp price over the outside spot price (CoinGecko for BTC, ETH and HYPE; gold and silver against Ekiden's spot index; CC against its Canton price). Ekiden basis uses its mark price. Funding is each venue's rate scaled to one hour (Ekiden's is set every 10 minutes, Canborsa's every hour). Canborsa publishes no 24h volume.</p>
     <div class="panel"><div class="tablewrap"><table id="perptable"></table></div></div>
   </section>
 
@@ -807,10 +807,10 @@ function renderVenues() {
 function renderPerps() {
   const rows = D.perps.markets || [];
   const px = (v) => v == null ? "–" : price(v);
-  $("perptable").innerHTML = `<thead><tr><th class="l">Market</th><th class="l">Venue</th><th>Price</th><th>Basis</th><th class="hide-sm">Funding</th><th class="hide-sm">Spread</th><th class="hide-sm">Open interest</th><th>Volume (24h)</th></tr></thead><tbody>` +
+  $("perptable").innerHTML = `<thead><tr><th class="l">Market</th><th class="l">Venue</th><th>Price</th><th>Basis</th><th class="hide-sm">Funding / 1h</th><th class="hide-sm">Spread</th><th class="hide-sm">Open interest</th><th>Volume (24h)</th></tr></thead><tbody>` +
     rows.map((x) => `<tr><td class="l"><b>${esc(x.base)}</b><span class="muted"> / ${esc(x.quote)}</span></td><td class="l" style="color:${VC[x.venue]};font-weight:600">${V[x.venue] || esc(x.venue)}</td>
       <td class="num">${px(x.mark || x.last)}</td><td class="num ${tone(x.basis)}">${pct(x.basis)}</td>
-      <td class="num hide-sm">${x.funding_rate == null ? "–" : pct(x.funding_rate, 4)}</td>
+      <td class="num hide-sm">${x.funding_rate_1h == null ? "–" : pct(x.funding_rate_1h, 4)}</td>
       <td class="num hide-sm">${x.spread_bps == null ? "one-sided" : x.spread_bps < 1 ? "<0.01%" : (x.spread_bps / 100).toFixed(2) + "%"}</td>
       <td class="num hide-sm">${x.open_interest_usd ? money(x.open_interest_usd) : "–"}</td><td class="num">${x.turnover_24h_usd == null ? "n/a" : money(x.turnover_24h_usd)}</td></tr>`).join("") + "</tbody>";
 }

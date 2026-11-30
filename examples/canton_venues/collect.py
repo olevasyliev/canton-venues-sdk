@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import dataclasses
 import json
 import logging
@@ -85,6 +86,25 @@ TEMPLE_MAX_AGE_S = 45 * 60
 SUPPLY_EVERY_S = 3600
 # Cantex's network fee per pair from the quote check (quotecheck.py, hourly) stands this long
 PAIR_FEE_MAX_AGE_S = 3 * 3600
+# A time limit on each venue's whole read (``_within``). Every venue is awaited in turn and httpx's 30 s
+# applies per request only, so one slow venue held the whole tick: Temple reads every market's whole
+# book, two tries each, and 10 slow markets would have put ~10 minutes into each tick. A tick took 29 s
+# on average and 66 s at most for everything on 30 Nov 2026. A read past its limit is that venue's
+# failed read: left out of the tick exactly as when it errors. Reads stay one after another (rate
+# limits, and Ekiden's metal index must come before Canborsa).
+READ_S = 30
+CORE_READ_S = 45  # Cantex and Tradecraft: several requests each, and a timeout takes a core venue out
+TEMPLE_READ_S = 45
+SLOW_PART_S = 60  # each part of the slow refresh (Cantex's candles alone may wait 40 s on the socket)
+TICK_WARN_S = 240  # a tick this long is logged as a warning: the next one is due at 300 s
+# A feed whose own as-of time is older than this is frozen and read as a failed read: on 30 Nov 2026
+# both of Pool Party's routes answered "asOf": "2026-11-02T06:26:05.327Z", every pool's volume empty,
+# and the site showed it priced, $0.00 traded, its four-week-old reserves listed as live liquidity
+FEED_MAX_AGE_S = 2 * 3600
+# An order book stamped by its venue more than this long ago is a frozen book, left out as a failed one
+# is. Rocky's, Kora's and Temple's stamps were the time of the answer on 30 Nov 2026 (Rocky's and Kora's
+# checked live on a busy and an idle market; Temple's 4 Oct fixture is 1 s after its newest order)
+BOOK_MAX_AGE_S = 600
 HISTORY_KEEP_S = 8 * 24 * 3600
 DESK_KEEP = 400
 LLAMA = "https://api.llama.fi"
@@ -126,6 +146,9 @@ STEPS = [
     {"id": "kora-cc-book", "keys": ["CC"], "premium": True,
      "what": "Kora's CC/USDCx order book joins the CC price by its depth, as Temple's does (about 1% of "
              "Temple's depth when added); its USDCx books join every dollar comparison."},
+    {"id": "rocky-cc-book", "keys": ["CC"], "premium": True,
+     "what": "Rocky's CC-USDCX order book joins the CC price by its depth and every CC/USDCx comparison, as "
+             "Temple's and Kora's do (15 levels a side, about $1.8K a side, when added)."},
 ]
 # Alerts our own method made, taken out of the site's feed (founder 2026-10-15): (time, key). Between the
 # CC price step and the per-venue valuation fix on 14.10, pool tokens were valued at the market CC price
@@ -239,6 +262,15 @@ def write_json(path: Path, data) -> None:
         log.warning("%s: %d non-finite number(s) written as null", path.name, len(bad))
     tmp.write_text(json.dumps(clean, separators=(",", ":"), default=float, allow_nan=False))
     os.replace(tmp, path)
+
+
+async def _within(coro, budget: float, what: str):
+    """``coro`` with a time limit: past ``budget`` seconds it is cancelled and a ``TimeoutError`` naming
+    ``what`` is raised, which each caller handles as that read's failure (``READ_S``)."""
+    try:
+        return await asyncio.wait_for(coro, budget)
+    except TimeoutError as exc:
+        raise TimeoutError(f"{what}: no answer within {budget:g} s") from exc
 
 
 def _num(x) -> Decimal | None:
@@ -413,6 +445,20 @@ class Collector:
         self.kora_cc_book = False  # Kora's CC/USDCx book read this tick (it joins the CC price and comparisons)
         # Kora's own 24h dollar volume per market, this tick: published only under KORA_VOLUME_PUBLISHED
         self.kora_volume: dict[str, float] = {}
+        # Kora's markets whose own volume figure was stale or missing this tick: left out of its total,
+        # which then says it is partial (venues.json ``volume_partial``)
+        self.kora_volume_missing: list[str] = []
+        self.rocky_cc_book = False  # Rocky's CC-USDCX book read this tick (it joins the CC price and comparisons)
+        # Rocky's spot markets with no volume figure this tick (no fresh candle, the ticker's 0 or none)
+        self.rocky_unknown: list[str] = []
+        # this tick's feeds whose own as-of time was too old to use: a venue (FEED_MAX_AGE_S) or one book,
+        # "venue:market" (BOOK_MAX_AGE_S) -> that time, unix (summary.json ``stale_feeds``)
+        self.stale_feeds: dict[str, int] = {}
+        # this tick's best-execution pairs that failed to compute ({key, error}) and the parts of the tick
+        # that failed and were left out (summary.json ``pairs_failed``, ``sections_failed``)
+        self.pairs_failed: list[dict] = []
+        self.sections_failed: list[str] = []
+        self.connect_failed: set[str] = set()  # optional venues whose connect failed this tick (``_venue``)
 
     async def start(self) -> None:
         await self.cantex.connect()
@@ -437,7 +483,7 @@ class Collector:
         symbols = [mk["symbol"] for mk in cantex_markets if mk.get("source") == "cantex" and mk.get("symbol")]
         try:
             if symbols:  # none while Cantex is down: the last candles stay, for their hour
-                got = await self.cantex.candles(symbols, 3600, timeout=40)
+                got = await _within(self.cantex.candles(symbols, 3600, timeout=40), SLOW_PART_S, "candles")
                 if not got:  # the websocket wait ran out with nothing: no read, the last candles stand
                     raise ValueError("no candles before the timeout")
                 self.slow["candles"] = got
@@ -446,26 +492,36 @@ class Collector:
             log.warning("candles: %s", exc)
         if tc_states:  # none while Tradecraft is down: its last volumes stay, for their hour
             got = {}
-            for st in tc_states:
-                try:
-                    v = _num((await self.tradecraft.pool_volume_usd(st.token_a, st.token_b)).get("1d"))
-                    if v is None:  # a null or a non-number is unknown, not $0
-                        raise ValueError("1d volume missing")
-                    got[st.amm_id] = float(v)
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("tradecraft volume %s: %r", st.amm_id, exc)
+
+            async def tc_volumes() -> None:  # one call per pool; what is read before the limit stands
+                for st in tc_states:
+                    try:
+                        v = _num((await self.tradecraft.pool_volume_usd(st.token_a, st.token_b)).get("1d"))
+                        if v is None:  # a null or a non-number is unknown, not $0
+                            raise ValueError("1d volume missing")
+                        got[st.amm_id] = float(v)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("tradecraft volume %s: %r", st.amm_id, exc)
+            try:
+                await _within(tc_volumes(), SLOW_PART_S, "tradecraft volume")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("tradecraft volume: %s", exc)
             vols, missing = self._volume_seen("tc", got, [st.amm_id for st in tc_states])
             if vols:
                 self.slow["tc_volume"] = vols
+            # the pools with no figure in the last hour: the venue total says it is partial while they lack one
+            self.slow["tc_missing"] = sorted(missing)
             # stamped only when every pool has a figure: one failing pool cut the venue's total 41%
             # with nothing said; now the total ages out after an hour and the watchdog tells
             if vols and not missing:
                 self.sources["tc_volume"] = self.fresh["tradecraft"] = int(time.time())
         try:
             # the per-protocol daily breakdown feeds each venue page's volume history
-            dex = await self._json(f"{LLAMA}/overview/dexs/Canton", {"excludeTotalDataChart": "true"})
+            dex = await _within(self._json(f"{LLAMA}/overview/dexs/Canton", {"excludeTotalDataChart": "true"}),
+                                SLOW_PART_S, "defillama volume")
             # Canton's TVL as DefiLlama's dated daily point, so the page can say which day it is
-            tvl = (await self._json(f"{LLAMA}/v2/historicalChainTvl/Canton") or [{}])[-1]
+            tvl = (await _within(self._json(f"{LLAMA}/v2/historicalChainTvl/Canton"), SLOW_PART_S,
+                                 "defillama tvl") or [{}])[-1]
             now = int(time.time())
             # An internal cross-check and the venue pages' "on Canton" gate; the public figures are our
             # own (venues.json), and only the TVL, which we do not measure, is shown, with its day
@@ -490,7 +546,9 @@ class Collector:
         # Tradecraft's own hourly volume per pool, last week, summed into complete days; once an hour
         if tc_states and time.time() - self.slow.get("tc_hist_t", 0) >= 3600:
             try:
-                hist = [await self.tradecraft.volume_history(st.token_a, st.token_b, "week") for st in tc_states]
+                async def tc_history() -> list:
+                    return [await self.tradecraft.volume_history(st.token_a, st.token_b, "week") for st in tc_states]
+                hist = await _within(tc_history(), SLOW_PART_S, "tradecraft volume history")
                 venue_history.set_daily(self.vhist, "tradecraft", "tradecraft",
                                         venue_history.hourly_to_days(hist), int(time.time()))
                 self.slow["tc_hist_t"] = time.time()
@@ -499,7 +557,7 @@ class Collector:
         temple = await self._venue("temple")
         if temple is not None:
             try:
-                vol = await temple.settled_volume(24)
+                vol = await _within(temple.settled_volume(24), READ_S, "temple settled volume")
                 total = _num(vol.get("total_volume_usd"))
                 if total is None:
                     raise ValueError("total_volume_usd missing or not a number")
@@ -518,12 +576,20 @@ class Collector:
                 # (it was dropped, and its books went unread for the tick); its volume ages out
                 log.warning("temple settled volume: %r", exc)
         try:
-            self.slow["tokens_info"] = await self.cantex.tokens()
+            got = await _within(self.cantex.tokens(), READ_S, "tokens info")
+            if not got:  # an empty list would leave every OneSwap and Pool Party pool unnamed: the last stands
+                raise ValueError("an empty token list")
+            self.slow["tokens_info"] = got
         except Exception as exc:  # noqa: BLE001
             log.warning("tokens info: %s", exc)
         if self.slow.get("tokens_info") and time.time() - self.supply.get("t", 0) >= SUPPLY_EVERY_S:
-            got = await supply.read(self._json, [(m.key(t["instrument_symbol"]), t["instrument_admin"],
-                                                  t["instrument_id"]) for t in self.slow["tokens_info"]])
+            try:
+                got = await _within(supply.read(self._json, [(m.key(t["instrument_symbol"]), t["instrument_admin"],
+                                                              t["instrument_id"]) for t in self.slow["tokens_info"]]),
+                                    SLOW_PART_S, "supply")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("supply: %s", exc)
+                got = {}
             if got:  # no registry answered: the last supplies stand (and one that did not keeps its own)
                 self.supply = {"t": int(time.time()), "supply": {**self.supply.get("supply", {}), **got}}
                 write_json(self.state / "supply.json", self.supply)
@@ -531,7 +597,8 @@ class Collector:
         try:
             ids = {t["coingecko_id"] for t in self.slow.get("tokens_info", []) if t.get("coingecko_id")}
             if ids and "images" not in self.slow:
-                rows = await self._json(GECKO_MARKETS, {"vs_currency": "usd", "ids": ",".join(sorted(ids))})
+                rows = await _within(self._json(GECKO_MARKETS, {"vs_currency": "usd", "ids": ",".join(sorted(ids))}),
+                                     READ_S, "coingecko images")
                 by_id = {c["id"]: c["image"] for c in rows}
                 self.slow["images"] = {
                     m.key(t["instrument_symbol"]): by_id.get(t.get("coingecko_id"))
@@ -546,11 +613,16 @@ class Collector:
         if name not in self.optional:
             return None
         if name not in self.live:
+            # one try a tick: each may take its whole time limit, and Rocky is asked for three times
+            # (its CC book, its other books, its candles)
+            if name in self.connect_failed:
+                return None
             try:
-                await self.optional[name].connect()
+                await _within(self.optional[name].connect(), READ_S, f"{name} connect")
                 self.live.add(name)
             except Exception as exc:  # noqa: BLE001
                 log.warning("%s: connect: %s", name, exc)
+                self.connect_failed.add(name)
                 await self.optional[name].close()
                 return None
         return self.optional[name]
@@ -589,24 +661,35 @@ class Collector:
 
     async def _rocky_volume(self) -> None:
         """Rocky's 24h volume per spot market from its own hourly candles, the last 24 (the newest still
-        filling). Its 24h ticker fell from $1.45M to $740 between 08:02 and 08:59 UTC on 2026-10-28 while
-        the candles matched its trades; a market whose candles fail keeps the ticker's figure."""
+        filling), and each market's last close. Its 24h ticker fell from $1.45M to $740 between 08:02 and
+        08:59 UTC on 2026-10-28 while the candles matched its trades, and on 2026-11-30 it read 0 on every
+        market and left out CC-USDCX and CBTC-USDM1; a market whose candles fail or come back empty has no
+        candle figure (never $0), and ``_rocky_spot`` falls back to a ticker figure above 0, else unknown."""
         rocky = await self._venue("rocky")
         if rocky is None:
             return
+        got: dict[str, Decimal] = {}
+        last: dict[str, Decimal] = {}
+
+        async def read() -> None:  # one market after another; what is read before the limit stands
+            for s in [mk.symbol for mk in await rocky.markets()]:
+                try:
+                    candles = await rocky.volume_candles(s, "1h", 24)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("rocky candles %s: %r", s, exc)
+                    continue
+                if not candles:  # no data is no figure, not a zero
+                    log.warning("rocky candles %s: none returned", s)
+                    continue
+                got[s] = sum((c["quote_volume"] for c in candles), Decimal(0))
+                if candles[-1].get("close"):
+                    last[s] = candles[-1]["close"]
         try:
-            symbols = [mk.symbol for mk in await rocky.markets()]
+            await _within(read(), SLOW_PART_S, "rocky candles")
         except Exception as exc:  # noqa: BLE001
             log.warning("rocky candles: %r", exc)
-            return
-        got: dict[str, Decimal] = {}
-        for s in symbols:
-            try:
-                got[s] = sum((c["quote_volume"] for c in await rocky.volume_candles(s, "1h", 24)), Decimal(0))
-            except Exception as exc:  # noqa: BLE001
-                log.warning("rocky candles %s: %r", s, exc)
         if got:
-            self.rocky_candles = {"t": int(time.time()), "markets": got}
+            self.rocky_candles = {"t": int(time.time()), "markets": got, "last": last}
 
     def _depth_backed(self, venue: str, symbol: str, book, base: str, quote: str, mid, quote_usd) -> Decimal:
         """A book's depth within 1% (``m.book_depth_usd``) without the sides that show more than exists of
@@ -628,84 +711,163 @@ class Collector:
     async def _rocky_spot(self, books, cc_usd, usdcx_usd) -> tuple[dict, dict, float | None]:
         """Rocky's dollar-quoted books: per token its quote over every book (depth-weighted, the deepest
         named), the books themselves ({token: {market: (book, quote key)}}, also the markets of the
-        routes inside Rocky, ``_hops``), and Rocky spot volume."""
+        routes inside Rocky, ``_hops``), and Rocky spot volume (None when no market has a figure)."""
         self.rocky_books = {}
+        self.rocky_unknown = []
         rocky = await self._venue("rocky")
         if rocky is None:
             return {}, {}, None
         try:
-            tickers = {t.symbol: t for t in await rocky.tickers()}
-            markets = await rocky.markets()
-            # A dollar token is worth its peg here, not its price in Canton's pools: valuing USDC.B at
-            # its pool premium (0.28% on 2026-10-04) made a CBTC trip through Rocky's USDC.B book look
-            # like $150 per $100K when the same books at par lost $128. Off its peg by more than 1% (the
-            # dollar routes' guard), USDC.B is its pool price here too, not $1.
-            usdcb = m.weighted_usd([(self._venue_usd(v, p, cc_usd), m.amm_depth_usd(p, cc_usd))
-                                    for v, p in books.get("USDC.B", {}).items()])
-            par = usdcb is None or abs(usdcb - 1) <= Decimal("0.01")
-            quote_usd = {q: (usdcx_usd if k == USDCX else Decimal(1) if par else usdcb) for q, k in ROCKY_QUOTES.items()}
-            found: dict = {}
-            kept: dict = {}
-            tried = failed = 0
-            for mk in markets:  # every dollar-quoted book of a token we price
-                quote, k = m.key(mk.quote), m.key(mk.base)
-                if quote not in quote_usd or k not in books:
-                    continue
-                tried += 1
-                try:  # one book that does not answer is left out, not every Rocky book
-                    book = await rocky.order_book(mk.symbol, 100)
-                except Exception as exc:  # noqa: BLE001
-                    failed += 1
-                    log.warning("rocky book %s: %r", mk.symbol, exc)
-                    continue
-                if book.mid_price is None:
-                    continue
-                bv = m.BookVenue("rocky", mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
-                                 tuple((lv.price, lv.size) for lv in book.asks), quote_usd[quote],
-                                 m.BOOK_TAKER_FEE["rocky"])
-                kept.setdefault(k, {})[mk.symbol] = (bv, ROCKY_QUOTES[quote])
-                found.setdefault(k, []).append({
-                    "symbol": mk.symbol, "quote": ROCKY_QUOTES[quote],
-                    "price_usd": book.mid_price * quote_usd[quote],
-                    "depth_usd": self._depth_backed("rocky", mk.symbol, book, k, ROCKY_QUOTES[quote],
-                                                    book.mid_price, quote_usd[quote]),
-                    "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2)})
-            if tried and not found:  # every book failed or one-sided: Rocky was not read, not "priced"
-                raise ValueError(f"no usable book ({failed} of {tried} failed)")
-            # a token's depth on Rocky is every one of its books (CBTC: a USDCx and a USDC.B book, each
-            # ~$35M within 1%, only the deeper one counted before 2026-10-14); the deepest is named
-            out: dict = {}
-            for k, bs in found.items():
-                top, depth = max(bs, key=lambda b: b["depth_usd"]), sum(b["depth_usd"] for b in bs)
-                out[k] = {**top, "price_usd": r(m.weighted_usd([(b["price_usd"], b["depth_usd"]) for b in bs])
-                                               or top["price_usd"], 8),
-                          "depth_usd": r(depth, 2), "books": len(bs)}
-            volume = Decimal(0)
-            books_usd: dict[str, float] = {}
-            fresh = time.time() - self.rocky_candles.get("t", 0) <= VOLUME_MAX_AGE_S
-            candles = self.rocky_candles.get("markets", {}) if fresh else {}
-            for mk in markets:  # volume over every book, a CBTC-quoted one through the CBTC price
-                t, quote, k = tickers.get(mk.symbol), m.key(mk.quote), m.key(mk.base)
-                q_usd = quote_usd.get(quote) or (Decimal(str(out[quote]["price_usd"])) if quote in out else None)
-                if t and not q_usd and quote in m.STABLES and k in out and t.last_price:
-                    # a dollar token we price no Rocky book in (USDM1: CBTC/USDM1 from 23 Oct 2026, $1.4M
-                    # missed that week) counts at $1 while the book's own last price puts it within 1% of
-                    # the peg; its Canton pool price is no guide (USDM1's pool sat untraded for days)
-                    implied = Decimal(str(out[k]["price_usd"])) / t.last_price
-                    q_usd = Decimal(1) if abs(implied - 1) <= Decimal("0.01") else None
-                if not (t and q_usd):
-                    continue
-                turnover = candles.get(mk.symbol, t.turnover_24h)  # its own candles, else the ticker
-                volume += turnover * q_usd
-                books_usd[mk.symbol] = float(turnover * q_usd)
-                if k in out:
-                    out[k]["volume_24h_usd"] = r((out[k].get("volume_24h_usd") or 0) + float(turnover * q_usd), 2)
-            self.fresh["rocky"] = int(time.time())
-            self.rocky_books = books_usd
-            return {k: {"rocky": v} for k, v in out.items()}, kept, float(volume)
+            return await _within(self._rocky_read(rocky, books, cc_usd, usdcx_usd), READ_S, "rocky")
         except Exception as exc:  # noqa: BLE001
             self._drop("rocky", exc)
             return {}, {}, None
+
+    async def _rocky_read(self, rocky, books, cc_usd, usdcx_usd) -> tuple[dict, dict, float | None]:
+        tickers = {t.symbol: t for t in await rocky.tickers()}
+        markets = await rocky.markets()
+        # A dollar token is worth its peg here, not its price in Canton's pools: valuing USDC.B at
+        # its pool premium (0.28% on 2026-10-04) made a CBTC trip through Rocky's USDC.B book look
+        # like $150 per $100K when the same books at par lost $128. Off its peg by more than 1% (the
+        # dollar routes' guard), USDC.B is its pool price here too, not $1.
+        usdcb = m.weighted_usd([(self._venue_usd(v, p, cc_usd), m.amm_depth_usd(p, cc_usd))
+                                for v, p in books.get("USDC.B", {}).items()])
+        par = usdcb is None or abs(usdcb - 1) <= Decimal("0.01")
+        quote_usd = {q: (usdcx_usd if k == USDCX else Decimal(1) if par else usdcb) for q, k in ROCKY_QUOTES.items()}
+        found: dict = {}
+        kept: dict = {}
+        tried = failed = 0
+        for mk in markets:  # every dollar-quoted book of a token we price (CC's: ``_rocky_cc``)
+            quote, k = m.key(mk.quote), m.key(mk.base)
+            if quote not in quote_usd or k not in books:
+                continue
+            tried += 1
+            try:  # one book that does not answer is left out, not every Rocky book
+                book = await rocky.order_book(mk.symbol, 100)
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                log.warning("rocky book %s: %r", mk.symbol, exc)
+                continue
+            if book.mid_price is None:
+                continue
+            # a crossed book is no market, as Temple's and Kora's already were (Rocky's was walked as is)
+            if book.best_bid.price >= book.best_ask.price or self._stale_book("rocky", mk.symbol, book):
+                failed += 1
+                if book.best_bid.price >= book.best_ask.price:
+                    log.warning("rocky book %s: crossed, left out", mk.symbol)
+                continue
+            bv = m.BookVenue("rocky", mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
+                             tuple((lv.price, lv.size) for lv in book.asks), quote_usd[quote],
+                             m.BOOK_TAKER_FEE["rocky"])
+            kept.setdefault(k, {})[mk.symbol] = (bv, ROCKY_QUOTES[quote])
+            found.setdefault(k, []).append({
+                "symbol": mk.symbol, "quote": ROCKY_QUOTES[quote],
+                "price_usd": book.mid_price * quote_usd[quote],
+                "depth_usd": self._depth_backed("rocky", mk.symbol, book, k, ROCKY_QUOTES[quote],
+                                                book.mid_price, quote_usd[quote]),
+                "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2)})
+        if tried and not found:  # every book failed or one-sided: Rocky was not read, not "priced"
+            raise ValueError(f"no usable book ({failed} of {tried} failed)")
+        # a token's depth on Rocky is every one of its books (CBTC: a USDCx and a USDC.B book, each
+        # ~$35M within 1%, only the deeper one counted before 2026-10-14); the deepest is named
+        out: dict = {}
+        for k, bs in found.items():
+            top, depth = max(bs, key=lambda b: b["depth_usd"]), sum(b["depth_usd"] for b in bs)
+            out[k] = {**top, "price_usd": r(m.weighted_usd([(b["price_usd"], b["depth_usd"]) for b in bs])
+                                           or top["price_usd"], 8),
+                      "depth_usd": r(depth, 2), "books": len(bs)}
+        # Volume per market from Rocky's own hourly candles while they are fresh; a market without one
+        # takes its 24h ticker's figure only above 0, else its volume is unknown, not $0. On 2026-11-30
+        # the ticker read "0" on every market and left out CC-USDCX and CBTC-USDM1: with the candles an
+        # hour stale Rocky read $0.00 traded, and a market with candles but no ticker row was not counted.
+        volume, known, unknown = Decimal(0), False, []
+        books_usd: dict[str, float] = {}
+        fresh = time.time() - self.rocky_candles.get("t", 0) <= VOLUME_MAX_AGE_S
+        candles = self.rocky_candles.get("markets", {}) if fresh else {}
+        closes = self.rocky_candles.get("last", {}) if fresh else {}
+        for mk in markets:  # volume over every book, a CBTC-quoted one through the CBTC price
+            t, quote, k = tickers.get(mk.symbol), m.key(mk.quote), m.key(mk.base)
+            q_usd = quote_usd.get(quote) or (Decimal(str(out[quote]["price_usd"])) if quote in out else None)
+            if not q_usd and quote in m.STABLES and k in out:
+                # a dollar token we price no Rocky book in (USDM1: CBTC/USDM1 from 23 Oct 2026, $1.4M
+                # missed that week) counts at $1 while the book's own last price puts it within 1% of
+                # the peg; its Canton pool price is no guide (USDM1's pool sat untraded for days). The
+                # last price is the ticker's, else the last candle's close (no ticker row on 2026-11-30)
+                last = (t.last_price if t is not None else None) or closes.get(mk.symbol)
+                if last:
+                    implied = Decimal(str(out[k]["price_usd"])) / last
+                    q_usd = Decimal(1) if abs(implied - 1) <= Decimal("0.01") else None
+            if not q_usd:  # a quote token we cannot value: not counted
+                continue
+            if mk.symbol in candles:  # its own candles
+                turnover = candles[mk.symbol]
+            elif t is not None and t.turnover_24h:  # else the ticker, only a figure above 0
+                turnover = t.turnover_24h
+            else:
+                unknown.append(mk.symbol)
+                continue
+            known = True
+            volume += turnover * q_usd
+            books_usd[mk.symbol] = float(turnover * q_usd)
+            if k in out:
+                out[k]["volume_24h_usd"] = r((out[k].get("volume_24h_usd") or 0) + float(turnover * q_usd), 2)
+        if unknown:
+            log.warning("rocky volume unknown for %s: no fresh candle and no ticker figure above 0", unknown)
+        self.fresh["rocky"] = int(time.time())
+        self.rocky_books = books_usd
+        self.rocky_unknown = sorted(unknown)
+        return {k: {"rocky": v} for k, v in out.items()}, kept, (float(volume) if known or not unknown else None)
+
+    async def _rocky_cc(self, usdcx_usd) -> m.BookVenue | None:
+        """Rocky's CC-USDCX book (15 levels and about $1.8K a side on 2026-11-30), which joins every CC/USDCx
+        comparison and the CC price by its depth as Temple's and Kora's do (``m.CCBook``). It is read
+        apart from ``_rocky_spot``, which needs the CC price this book is part of, and it fails alone:
+        Rocky's other books are read and judged there. ``_rocky_spot`` left it out of everything (it
+        reads only tokens with a CC pool, and CC is none)."""
+        self.rocky_cc_book = False
+        rocky = await self._venue("rocky")
+        if rocky is None:
+            return None
+
+        async def read():
+            mk = next((x for x in await rocky.markets() if m.key(x.base) == CC and m.key(x.quote) == USDCX), None)
+            return (mk, await rocky.order_book(mk.symbol, 100)) if mk is not None else None
+        try:
+            got = await _within(read(), READ_S, "rocky CC book")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rocky CC book: %r", exc)
+            return None
+        if got is None:
+            return None
+        mk, book = got
+        if book.mid_price is None:  # a side empty: no market to compare
+            return None
+        if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
+            log.warning("rocky book %s: crossed, left out", mk.symbol)
+            return None
+        if self._stale_book("rocky", mk.symbol, book):
+            return None
+        # its sides that show more than exists are noted for pools.json, as Temple's and Kora's are
+        self._depth_backed("rocky", mk.symbol, book, CC, USDCX, book.mid_price, usdcx_usd)
+        self.rocky_cc_book = True
+        return m.BookVenue("rocky", mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
+                           tuple((lv.price, lv.size) for lv in book.asks), usdcx_usd, m.BOOK_TAKER_FEE["rocky"])
+
+    def _stale_book(self, venue: str, symbol: str, book) -> bool:
+        """Whether ``book``'s own time, as its venue stamped it, is over ``BOOK_MAX_AGE_S`` old: then it is
+        named in summary.json ``stale_feeds`` and logged, and the caller leaves it out as it would a book
+        that failed. A frozen book walked as live is the frozen Pool Party feed's bug again. A book with
+        no stamp of the venue's own carries the time of the read and is never stale."""
+        ts = getattr(book, "timestamp", None)
+        if not isinstance(ts, datetime):
+            return False
+        age = time.time() - ts.timestamp()
+        if age <= BOOK_MAX_AGE_S:
+            return False
+        self.stale_feeds[f"{venue}:{symbol}"] = int(ts.timestamp())
+        log.warning("%s book %s: stamped %s by the venue, %.0f min old: left out", venue, symbol,
+                    ts.isoformat(timespec="seconds"), age / 60)
+        return True
 
     async def _temple_spot(self, books, usdcx_usd) -> tuple[dict, dict, dict | None, m.BookVenue | None]:
         """Temple's USDCx books, in the same shape as Rocky's, plus its CC/USDCx quote for the premium
@@ -722,52 +884,59 @@ class Collector:
         self.temple_read = set()
         if temple is None or not temple.has_key:
             return {}, {}, None, None
-        try:
-            out, kept, cc, cc_book, errors = {}, {}, None, None, []
-            for t in await temple.tickers():
-                base, _, quote = t.symbol.partition("/")
-                k = m.key(base)
-                if quote != "USDCx":
-                    continue
-                book = None
-                for attempt in range(2):  # one book that fails is asked again, then left out alone (one
-                    try:                  # 502 dropped every Temple book, its CC book included)
-                        book = await temple.order_book(t.symbol, 0)  # every level: 200 a side cut large sizes short
-                        break
-                    except Exception as exc:  # noqa: BLE001
-                        if attempt:
-                            errors.append(f"{t.symbol}: {type(exc).__name__}: {exc}"[:120])
-                if book is None or book.mid_price is None:
-                    continue
-                if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
-                    errors.append(f"{t.symbol}: crossed book")
-                    continue
-                depth = self._depth_backed("temple", t.symbol, book, k, USDCX, book.mid_price, usdcx_usd)
-                info = {"symbol": t.symbol, "quote": USDCX, "price_usd": r(book.mid_price * usdcx_usd, 8),
-                        "depth_usd": r(depth, 2),
-                        "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2),
-                        "volume_24h_usd": None}
-                bv = m.BookVenue("temple", t.symbol, tuple((lv.price, lv.size) for lv in book.bids),
-                                 tuple((lv.price, lv.size) for lv in book.asks), usdcx_usd,
-                                 m.BOOK_TAKER_FEE["temple"])
-                self.temple_read.add(t.symbol)
-                if k == CC:
-                    cc, cc_book = info, bv
-                    continue
-                out[k] = {"temple": info}
-                kept[k] = {"temple": bv}
-            self.temple_priced, self.temple_cc_book = bool(out), cc_book is not None
-            now = int(time.time())
-            if self.temple_priced:  # the keyed read, stamped apart from the keyless settled volume
-                self.sources["temple_book"] = now
-            if self.temple_cc_book:  # the deepest CC/USDCx market: without it CC is priced by the pools
-                self.sources["temple_cc_book"] = now
-            self.temple_error = "; ".join(errors)[:200] or None
-            return out, kept, cc, cc_book
+        try:  # every book within one limit: past it, Temple is not read this tick, as when it errors
+            return await _within(self._temple_read(temple, usdcx_usd), TEMPLE_READ_S, "temple books")
         except Exception as exc:  # noqa: BLE001
+            self.temple_priced = self.temple_cc_book = False
             self.temple_error = f"{type(exc).__name__}: {exc}"[:200]  # a key that stops working is seen
             self._drop("temple", exc)
             return {}, {}, None, None
+
+    async def _temple_read(self, temple, usdcx_usd) -> tuple[dict, dict, dict | None, m.BookVenue | None]:
+        out, kept, cc, cc_book, errors = {}, {}, None, None, []
+        for t in await temple.tickers():
+            base, _, quote = t.symbol.partition("/")
+            k = m.key(base)
+            if quote != "USDCx":
+                continue
+            book = None
+            for attempt in range(2):  # one book that fails is asked again, then left out alone (one
+                try:                  # 502 dropped every Temple book, its CC book included)
+                    book = await temple.order_book(t.symbol, 0)  # every level: 200 a side cut large sizes short
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    if attempt:
+                        errors.append(f"{t.symbol}: {type(exc).__name__}: {exc}"[:120])
+            if book is None or book.mid_price is None:
+                continue
+            if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
+                errors.append(f"{t.symbol}: crossed book")
+                continue
+            if self._stale_book("temple", t.symbol, book):  # a frozen book is no market either
+                errors.append(f"{t.symbol}: book stamped over {BOOK_MAX_AGE_S // 60} min ago")
+                continue
+            depth = self._depth_backed("temple", t.symbol, book, k, USDCX, book.mid_price, usdcx_usd)
+            info = {"symbol": t.symbol, "quote": USDCX, "price_usd": r(book.mid_price * usdcx_usd, 8),
+                    "depth_usd": r(depth, 2),
+                    "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2),
+                    "volume_24h_usd": None}
+            bv = m.BookVenue("temple", t.symbol, tuple((lv.price, lv.size) for lv in book.bids),
+                             tuple((lv.price, lv.size) for lv in book.asks), usdcx_usd,
+                             m.BOOK_TAKER_FEE["temple"])
+            self.temple_read.add(t.symbol)
+            if k == CC:
+                cc, cc_book = info, bv
+                continue
+            out[k] = {"temple": info}
+            kept[k] = {"temple": bv}
+        self.temple_priced, self.temple_cc_book = bool(out), cc_book is not None
+        now = int(time.time())
+        if self.temple_priced:  # the keyed read, stamped apart from the keyless settled volume
+            self.sources["temple_book"] = now
+        if self.temple_cc_book:  # the deepest CC/USDCx market: without it CC is priced by the pools
+            self.sources["temple_cc_book"] = now
+        self.temple_error = "; ".join(errors)[:200] or None
+        return out, kept, cc, cc_book
 
     async def _kora_spot(self, books, usdcx_usd) -> tuple[dict, dict, m.BookVenue | None]:
         """Kora's USDCx books from its public API, in Temple's shape, plus its CC/USDCx book, which joins
@@ -781,59 +950,71 @@ class Collector:
         """
         self.kora_cc_book = False
         self.kora_volume = {}
+        self.kora_volume_missing = []
         kora = await self._venue("kora")
         if kora is None:
             return {}, {}, None
         try:
-            markets = await kora.markets()
-            fees = await kora.taker_fees()
-            out, kept, cc_book, errors, tried = {}, {}, None, [], 0
-            for mk in markets:
-                if not mk.is_trading or m.key(mk.quote) != USDCX:
-                    continue
-                k = m.key(mk.base)
-                tried += 1
-                try:  # one book that fails is left out alone, not every Kora book
-                    book = await kora.order_book(mk.symbol)
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"{mk.symbol}: {type(exc).__name__}: {exc}"[:120])
-                    continue
-                if book.mid_price is None:  # a side empty: no market to compare
-                    continue
-                if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
-                    errors.append(f"{mk.symbol}: crossed book")
-                    continue
-                fee = fees.get(mk.symbol, m.BOOK_TAKER_FEE["kora"])
-                depth = self._depth_backed("kora", mk.symbol, book, k, USDCX, book.mid_price, usdcx_usd)
-                info = {"symbol": mk.symbol, "quote": USDCX, "price_usd": r(book.mid_price * usdcx_usd, 8),
-                        "depth_usd": r(depth, 2),
-                        "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2),
-                        "volume_24h_usd": None}
-                bv = m.BookVenue("kora", mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
-                                 tuple((lv.price, lv.size) for lv in book.asks), usdcx_usd, fee)
-                if k == CC:
-                    cc_book = bv
-                    continue
-                out[k] = {"kora": info}
-                kept[k] = {"kora": bv}
-            if tried and not out and cc_book is None:  # every book failed or one-sided: Kora was not read
-                raise ValueError(f"no usable book ({'; '.join(errors)[:200]})")
-            for e in errors:
-                log.warning("kora book %s", e)
-            try:  # its own dollar figure per market, kept apart (KORA_VOLUME_PUBLISHED)
-                self.kora_volume = {s: float(v["usd"]) for s, v in (await kora.volumes_usd()).items()
-                                    if v["usd"] is not None and not v["stale"]}
-            except Exception as exc:  # noqa: BLE001
-                log.warning("kora volume: %r", exc)
-            if KORA_VOLUME_PUBLISHED:
-                for k, v in out.items():
-                    v["kora"]["volume_24h_usd"] = r(self.kora_volume.get(v["kora"]["symbol"]), 2)
-            self.kora_cc_book = cc_book is not None
-            self.fresh["kora"] = int(time.time())
-            return out, kept, cc_book
+            return await _within(self._kora_read(kora, usdcx_usd), READ_S, "kora")
         except Exception as exc:  # noqa: BLE001
+            self.kora_cc_book, self.kora_volume, self.kora_volume_missing = False, {}, []
             self._drop("kora", exc)
             return {}, {}, None
+
+    async def _kora_read(self, kora, usdcx_usd) -> tuple[dict, dict, m.BookVenue | None]:
+        markets = await kora.markets()
+        fees = await kora.taker_fees()
+        out, kept, cc_book, errors, tried = {}, {}, None, [], 0
+        for mk in markets:
+            if not mk.is_trading or m.key(mk.quote) != USDCX:
+                continue
+            k = m.key(mk.base)
+            tried += 1
+            try:  # one book that fails is left out alone, not every Kora book
+                book = await kora.order_book(mk.symbol)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{mk.symbol}: {type(exc).__name__}: {exc}"[:120])
+                continue
+            if book.mid_price is None:  # a side empty: no market to compare
+                continue
+            if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
+                errors.append(f"{mk.symbol}: crossed book")
+                continue
+            if self._stale_book("kora", mk.symbol, book):  # its asOf over 10 min old: a frozen book
+                errors.append(f"{mk.symbol}: book stamped over {BOOK_MAX_AGE_S // 60} min ago")
+                continue
+            fee = fees.get(mk.symbol, m.BOOK_TAKER_FEE["kora"])
+            depth = self._depth_backed("kora", mk.symbol, book, k, USDCX, book.mid_price, usdcx_usd)
+            info = {"symbol": mk.symbol, "quote": USDCX, "price_usd": r(book.mid_price * usdcx_usd, 8),
+                    "depth_usd": r(depth, 2),
+                    "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2),
+                    "volume_24h_usd": None}
+            bv = m.BookVenue("kora", mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
+                             tuple((lv.price, lv.size) for lv in book.asks), usdcx_usd, fee)
+            if k == CC:
+                cc_book = bv
+                continue
+            out[k] = {"kora": info}
+            kept[k] = {"kora": bv}
+        if tried and not out and cc_book is None:  # every book failed or one-sided: Kora was not read
+            raise ValueError(f"no usable book ({'; '.join(errors)[:200]})")
+        for e in errors:
+            log.warning("kora book %s", e)
+        try:  # its own dollar figure per market, kept apart (KORA_VOLUME_PUBLISHED)
+            vols = await kora.volumes_usd()
+            self.kora_volume = {s: float(v["usd"]) for s, v in vols.items() if v["usd"] is not None and not v["stale"]}
+            # a market whose figure Kora marks stale (or sends none) is left out of the total, which then
+            # says so: it was a partial sum published as the whole (adapters audit, 30 Nov 2026)
+            listed = {mk.symbol for mk in markets if mk.is_trading} | set(vols)
+            self.kora_volume_missing = sorted(listed - set(self.kora_volume))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("kora volume: %r", exc)
+        if KORA_VOLUME_PUBLISHED:
+            for k, v in out.items():
+                v["kora"]["volume_24h_usd"] = r(self.kora_volume.get(v["kora"]["symbol"]), 2)
+        self.kora_cc_book = cc_book is not None
+        self.fresh["kora"] = int(time.time())
+        return out, kept, cc_book
 
     def _metal(self, base: str, index: Decimal | None, now: int) -> Decimal | None:
         """Ekiden's index for a metal as its spot price, or None: market closed, no index, or an index
@@ -864,7 +1045,7 @@ class Collector:
 
         rocky = await self._venue("rocky_perp")
         if rocky is not None:
-            try:
+            async def read_rocky() -> list[dict]:
                 markets = {mk.symbol: mk for mk in await rocky.markets()}
                 read = []  # kept only once the whole read succeeds: a failure halfway shows the venue down
                 for t in await rocky.tickers():
@@ -873,27 +1054,52 @@ class Collector:
                         continue
                     book = await rocky.order_book(t.symbol, 20)
                     bid, ask = book.best_bid, book.best_ask
+                    # a crossed or frozen book gives no top of book (Rocky's perp books were not checked)
+                    if bid and ask and bid.price >= ask.price:
+                        log.warning("rocky_perp book %s: crossed, no bid or ask taken", t.symbol)
+                        bid = ask = None
+                    elif self._stale_book("rocky_perp", t.symbol, book):
+                        bid = ask = None
                     read.append(self._perp_row("rocky_perp", t.symbol, mk.base, mk.quote or "?", t.last_price,
                                                None, None, None, None, t.turnover_24h, bid, ask,
                                                spot(mk.base), None))
-                rows += read
+                return read
+            try:
+                rows += await _within(read_rocky(), READ_S, "rocky perps")
                 self.fresh["rocky_perp"] = int(time.time())
             except Exception as exc:  # noqa: BLE001
                 self._drop("rocky_perp", exc)
         ekiden = await self._venue("ekiden")
         if ekiden is not None:
-            try:
+            async def read_ekiden() -> list[dict]:
+                # its funding rate is per its own interval, in minutes (10 on every market on 2026-11-30;
+                # ekiden.py): read with its markets each tick, unknown (null) when that read fails
+                interval: dict[str, int] = {}
+                try:
+                    interval = {mk.symbol: mk.funding_interval_minutes * 60 for mk in await ekiden.markets()
+                                if mk.funding_interval_minutes and mk.funding_interval_minutes > 0}
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("ekiden funding intervals: %r", exc)
+                read = []  # kept only once the whole read succeeds, as Rocky's perps are
                 for t in await ekiden.tickers():
                     base, _, quote = t.symbol.partition("-")
-                    # dollars resting within 1% of mid, the quote token counted at $1 like turnover
+                    # dollars resting within 1% of mid, the quote token counted at $1 like turnover; a
+                    # crossed or frozen book measures nothing (Ekiden's was not checked before 30 Nov 2026)
                     book = await ekiden.order_book(t.symbol, 200)
-                    depth = (m.book_depth_usd(book.bids, book.asks, book.mid_price, Decimal(1))
-                             if book.mid_price else None)
+                    usable = bool(book.mid_price) and book.best_bid.price < book.best_ask.price
+                    if book.mid_price and not usable:
+                        log.warning("ekiden book %s: crossed, no depth taken", t.symbol)
+                    usable = usable and not self._stale_book("ekiden", t.symbol, book)
+                    depth = m.book_depth_usd(book.bids, book.asks, book.mid_price, Decimal(1)) if usable else None
                     ref = self._metal(base, t.index_price, now) if base in METALS else spot(base)
-                    rows.append(self._perp_row("ekiden", t.symbol, base, quote, t.last_price, t.mark_price,
+                    read.append(self._perp_row("ekiden", t.symbol, base, quote, t.last_price, t.mark_price,
                                                t.index_price, t.funding_rate, t.open_interest * t.mark_price,
                                                t.turnover_24h, t.best_bid, t.best_ask,
-                                               float(ref) if ref is not None else None, depth))
+                                               float(ref) if ref is not None else None, depth,
+                                               funding_interval_s=interval.get(t.symbol)))
+                return read
+            try:
+                rows += await _within(read_ekiden(), READ_S, "ekiden")
                 self.fresh["ekiden"] = int(time.time())
             except Exception as exc:  # noqa: BLE001
                 self._drop("ekiden", exc)
@@ -913,34 +1119,45 @@ class Collector:
         if canborsa is None:
             return []
         try:
-            markets = await canborsa.markets()
-            funding = await canborsa.funding_rates()
-            listed = {mk.symbol: mk for mk in markets if mk.symbol in CANBORSA_PERPS}
-            prices, _ = await canborsa.stream(sorted(listed))
+            async def read() -> tuple:
+                markets = await canborsa.markets()
+                funding = await canborsa.funding_rates()
+                listed = {mk.symbol: mk for mk in markets if mk.symbol in CANBORSA_PERPS}
+                prices, _ = await canborsa.stream(sorted(listed))
+                return markets, funding, listed, prices
+            markets, funding, listed, prices = await _within(read(), READ_S, "canborsa")
             if not prices:
                 raise ValueError(f"no price from the socket for {len(listed)} markets")
-            read = []
+            read_rows = []
             for sym in sorted(listed):
                 p = prices.get(sym)
                 if p is None:
                     continue
                 base = CANBORSA_PERPS[sym]
                 ref = self.metal_spot.get(base) if base in METALS else spot(base)
+                # its funding rate is per settlement period (``settlementPeriodInHours``, 1 on every market)
+                hours = listed[sym].funding_hours
                 # only .price of a bid or ask is read; the quote carries no size
-                read.append(self._perp_row("canborsa", sym, base, "USDCx", p.price, None, None, funding.get(sym),
-                                           None, None, BookLevel(p.bid, Decimal(0)), BookLevel(p.ask, Decimal(0)),
-                                           float(ref) if ref is not None else None))
+                read_rows.append(self._perp_row("canborsa", sym, base, "USDCx", p.price, None, None, funding.get(sym),
+                                                None, None, BookLevel(p.bid, Decimal(0)), BookLevel(p.ask, Decimal(0)),
+                                                float(ref) if ref is not None else None,
+                                                funding_interval_s=hours * 3600 if hours and hours > 0 else None))
             # its markets are quoted in four dollar tokens, each counted at $1 like every perp turnover
             self.canborsa_30d = float(sum(mk.volume_30d for mk in markets))
             self.fresh["canborsa"] = int(time.time())
-            return read
+            return read_rows
         except Exception as exc:  # noqa: BLE001
             self._drop("canborsa", exc)
             return []
 
     @staticmethod
     def _perp_row(venue, symbol, base, quote, last, mark, index, funding, oi_usd, turnover,
-                  bid, ask, spot_usd, depth=None) -> dict:
+                  bid, ask, spot_usd, depth=None, funding_interval_s: int | None = None) -> dict:
+        """One perps.json row. ``funding_rate`` is the venue's rate per its own period, as published
+        since October (bots read it); ``funding_interval_s`` is that period and ``funding_rate_1h`` the
+        rate scaled linearly to one hour, both null when the period is unknown. Ekiden's rate is per 10
+        minutes and Canborsa's per hour, so side by side in one column Ekiden read about 9x cheaper than
+        it was (adapters audit, 30 Nov 2026)."""
         ref = mark if mark else last
         return {
             "venue": venue, "symbol": symbol, "base": base, "quote": quote,
@@ -952,6 +1169,9 @@ class Collector:
             "bid": r(bid.price, 8) if bid else None, "ask": r(ask.price, 8) if ask else None,
             "spread_bps": r((ask.price / bid.price - 1) * 10_000, 2) if bid and ask else None,
             "depth_1pct_usd": r(depth, 2) if depth is not None else None,
+            "funding_interval_s": funding_interval_s or None,
+            "funding_rate_1h": (r(Decimal(str(funding)) * 3600 / funding_interval_s, 8)
+                                if funding is not None and funding_interval_s else None),
         }
 
     def _venue_usd(self, venue: str, pool, cc_usd) -> Decimal:
@@ -1076,6 +1296,13 @@ class Collector:
             own["kora"] = sum(self.kora_volume.values())
         if "poolparty" in self.live and self.slow.get("pp_volume") is not None:
             own["poolparty"] = self._pp_volume_usd(self.cc_usd_last)[1]
+        # A venue total that leaves out markets with no figure says so (30 Nov 2026): Kora's sum skipped a
+        # market Kora marks stale, Tradecraft's a pool with no 24h figure in the last hour (its total still
+        # ages out after an hour), Rocky's a market with no fresh candle and no ticker figure; each was a
+        # partial sum published as the whole. Each row then carries ``volume_partial`` and the markets.
+        partial = {"kora": self.kora_volume_missing if own.get("kora") is not None else [],
+                   "tradecraft": (self.slow.get("tc_missing") or []) if own.get("tradecraft") is not None else [],
+                   "rocky": self.rocky_unknown if own.get("rocky") is not None else []}
         rows = []
         for v in VENUES:
             vol = own.get(v["id"])
@@ -1105,6 +1332,9 @@ class Collector:
             if v["id"] == "kora" and own.get("kora") is not None:
                 # each market's 24h volume in dollars as Kora reports it (only under KORA_VOLUME_PUBLISHED)
                 rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.kora_volume.items())}
+            if partial.get(v["id"]):  # last in the row: the total is the sum of the markets with a figure
+                rows[-1]["volume_partial"] = True
+                rows[-1]["volume_missing_markets"] = list(partial[v["id"]])
         spot = [x for x in rows if x["kind"] != "Perpetuals" and x["volume_24h_usd"]]
         total = sum(x["volume_24h_usd"] for x in spot)
         priced = sum(x["volume_24h_usd"] for x in spot if x["status"] == "priced")
@@ -1147,6 +1377,8 @@ class Collector:
         rk = [v for s, v in self.rocky_books.items() if CC in (m.key(s.split("-")[0]), m.key(s.split("-")[-1]))]
         if rk:
             out["rocky"] = sum(rk)
+        elif self.rocky_cc_book:  # its CC book compared, its volume unknown this tick: None, not left out
+            out["rocky"] = None
         if self.kora_cc_book:  # a CC market whose volume is not counted (KORA_VOLUME_PUBLISHED) is unknown
             kc = [v for s, v in self.kora_volume.items() if CC in (m.key(s.split("-")[0]), m.key(s.split("-")[-1]))]
             out["kora"] = sum(kc) if KORA_VOLUME_PUBLISHED and kc else None
@@ -1158,8 +1390,9 @@ class Collector:
         ids = sorted({g for g, _ in m.REFERENCES.values() if not g.startswith("spot:")}
                      | {USDCX_GECKO} | set(PERP_SPOT.values()))
         try:
-            got = await self._json(GECKO, {"ids": ",".join(ids), "vs_currencies": "usd",
-                                           "include_24hr_change": "true", "include_last_updated_at": "true"})
+            got = await _within(self._json(GECKO, {"ids": ",".join(ids), "vs_currencies": "usd",
+                                                   "include_24hr_change": "true", "include_last_updated_at": "true"}),
+                                READ_S, "coingecko")
             # an answer without CC's or USDCx's price is no read: every premium and peg hangs on them
             usable = isinstance(got, dict) and all(
                 isinstance((got.get(g) or {}).get("usd"), int | float) and math.isfinite(got[g]["usd"])
@@ -1254,9 +1487,12 @@ class Collector:
             if src is None:
                 continue
             try:
-                pools = await src.pools()
-                if venue == "poolparty":
-                    got = await src.volume()  # a pool whose volume will not parse keeps its last good one
+                async def read(src=src, venue=venue) -> tuple:
+                    return await src.pools(), (await src.volume() if venue == "poolparty" else None)
+                pools, got = await _within(read(), READ_S, venue)
+                # a feed frozen at its source is a failed read: its pools leave every price and table
+                self._feed_fresh(venue, src)
+                if venue == "poolparty":  # a pool whose volume will not parse keeps its last good one
                     vols, _ = self._volume_seen("pp", got, list(got))
                     self.slow["pp_volume"] = vols
                 self.fresh[venue] = int(time.time())
@@ -1302,17 +1538,35 @@ class Collector:
                     m.FORMULAS["cp"](cc_res, tok_res, p.fee), "cp", p.fee)
                 self.slow.setdefault("pp_pool_of", {})[(venue, m.key(sym))] = p.pool_id
 
-    def _pp_volume_usd(self, cc_usd) -> tuple[dict[str, float], float]:
+    def _feed_fresh(self, venue: str, src) -> None:
+        """Raise when an adapter's feed carries its own as-of time (``as_of``: route -> time; Pool Party's
+        ``asOf``) and the oldest is over ``FEED_MAX_AGE_S`` old. The read then fails like any other (left
+        out of the tick, its row "down", its volume unknown, ``optional_down`` names it for the
+        watchdog), and summary.json ``stale_feeds`` gives that time. On 30 Nov 2026 Pool Party's routes
+        both answered as of 2 Nov 06:26 UTC and the site showed it priced, $0.00 traded, four weeks of
+        standing reserves as live liquidity. A feed with no as-of time is not judged."""
+        stamps = [t for t in (getattr(src, "as_of", None) or {}).values() if isinstance(t, datetime)]
+        if not stamps:
+            return
+        oldest = min(stamps)
+        age = time.time() - oldest.timestamp()
+        if age > FEED_MAX_AGE_S:
+            self.stale_feeds[venue] = int(oldest.timestamp())
+            raise ValueError(f"feed frozen: as of {oldest.astimezone(UTC):%Y-%m-%d %H:%M} UTC, "
+                             f"{age / 3600:.0f} h old (limit {FEED_MAX_AGE_S // 3600} h)")
+
+    def _pp_volume_usd(self, cc_usd) -> tuple[dict[str, float], float | None]:
         """Pool Party volume per CC-paired token key, and its total, in dollars.
 
         The total is the CC side of every CC pool (``Amulet`` legs, named token or not) at our CC
         price: Pool Party reports token amounts, not dollars. Its other legs (EDELx, USDC.B, ...)
-        may be the other side of the same trades, so adding them could count a trade twice.
+        may be the other side of the same trades, so adding them could count a trade twice. A pool
+        with no figure is unknown, not 0 (the adapter leaves it out), so the total is None when no
+        pool has a CC figure: every pool read {} on the frozen feed and the venue showed $0.00.
         """
         per_pool = self.slow.get("pp_volume") or {}
-        total, by_key = 0.0, {}
-        for name, vol in per_pool.items():
-            total += float(vol.get("Amulet", 0)) * float(cc_usd)
+        legs = [float(vol["Amulet"]) for vol in per_pool.values() if "Amulet" in vol]
+        total, by_key = (sum(legs) * float(cc_usd) if legs else None), {}
         for (venue, key), pool_id in (self.slow.get("pp_pool_of") or {}).items():
             vol = per_pool.get(pool_id) or {}
             if venue == "poolparty" and "Amulet" in vol:
@@ -1386,11 +1640,23 @@ class Collector:
 
     async def tick(self) -> None:
         """One tick. ``tick_no`` advances even when it fails: a failed slow tick used to repeat the slow
-        refresh (40 s of candles, a call per Tradecraft pool) on every tick until it passed."""
+        refresh (40 s of candles, a call per Tradecraft pool) on every tick until it passed. A tick that
+        runs past ``TICK_WARN_S`` is logged as a warning, failed or not: each venue's read has its own
+        limit (``READ_S``), and this says when they add up to more than the five minutes between ticks."""
+        began = time.monotonic()
         try:
             await self._tick()
         finally:
             self.tick_no += 1
+            if (took := time.monotonic() - began) > TICK_WARN_S:
+                log.warning("tick %d took %.0f s, over %d s: the next one starts late", self.tick_no, took,
+                            TICK_WARN_S)
+
+    def _section_failed(self, section: str) -> None:
+        """Inside an ``except``: log the failure with its traceback and name ``section`` in summary.json
+        ``sections_failed``. The section is left out of this tick; the rest is published."""
+        log.exception("%s: failed, left out of this tick", section)
+        self.sections_failed.append(section)
 
     def _pair_fees(self, now: int) -> None:
         """Cantex's network fee per pair, as its own quotes named it (``<state>/quote_check.json``),
@@ -1412,13 +1678,14 @@ class Collector:
         now = int(time.time())
         now_ms = now * 1000
         self._pair_fees(now)
+        self.stale_feeds, self.pairs_failed, self.sections_failed, self.connect_failed = {}, [], [], set()
         # A core venue that does not answer is left out of this tick: none of its prices are shown (an
         # older read is never passed off as current), its row says down, and the rest is published.
         cx_states, cx_volume, tickers = [], {}, []
         try:
-            cx_states = await self.cantex.pool_states()
-            cx_volume = await self.cantex.volume()
-            tickers = await self.cantex.tickers()
+            async def read_cantex() -> tuple:
+                return await self.cantex.pool_states(), await self.cantex.volume(), await self.cantex.tickers()
+            cx_states, cx_volume, tickers = await _within(read_cantex(), CORE_READ_S, "cantex")
             self.cx_stats = {"t": now, "volume": cx_volume, "tickers": tickers}
             self.fresh["cantex"] = now
             self.down.pop("cantex", None)
@@ -1429,8 +1696,9 @@ class Collector:
             if self.cx_stats and now - self.cx_stats["t"] <= CX_STATS_MAX_AGE_S:
                 cx_volume, tickers = self.cx_stats["volume"], self.cx_stats["tickers"]
         try:
-            tc_states = await self.tradecraft.pool_states()
-            tc_pools = await self.tradecraft.pools()
+            async def read_tradecraft() -> tuple:
+                return await self.tradecraft.pool_states(), await self.tradecraft.pools()
+            tc_states, tc_pools = await _within(read_tradecraft(), CORE_READ_S, "tradecraft")
             self.down.pop("tradecraft", None)
         except Exception as exc:  # noqa: BLE001
             self._core_down("tradecraft", now, exc)
@@ -1441,7 +1709,7 @@ class Collector:
             markets = []
             if "cantex" not in self.down:
                 try:
-                    markets = await self.cantex.markets()
+                    markets = await _within(self.cantex.markets(), READ_S, "cantex markets")
                 except Exception as exc:  # noqa: BLE001
                     log.warning("cantex markets: %s", exc)
             await self._refresh_slow(tc_states, markets)
@@ -1449,6 +1717,13 @@ class Collector:
         if gecko:
             self.slow["gecko_last"] = gecko
 
+        # What every figure is computed from fails the tick on purpose: CC's instrument and the pools
+        # (``_books``, ``_reserve_venues``), the pools marked not trading, the CC price, each token's
+        # price (``_prices``) and every venue's markets (``_hops``). Published without them every number
+        # would be wrong; the last good files stay up and summary.json says the tick failed. Everything
+        # computed from them below is isolated, a token, a pair or a section at a time, so one bad value
+        # leaves out only itself: on 29 Nov 2026 one CC pair no venue could fill at $500K raised in the
+        # ladder and 14 ticks failed, nothing published for an hour.
         fees_cc, lp_fees_cc = _num(cx_volume.get("fees_cc")), _num(cx_volume.get("lp_fees_cc"))
         lp_share_cx = lp_fees_cc / fees_cc if fees_cc and lp_fees_cc is not None else Decimal("0.9")
         books = self._books(cx_states, tc_states, tc_pools, lp_share_cx)
@@ -1461,11 +1736,14 @@ class Collector:
         self.over = {}
         t_ob, t_books, _, temple_cc_book = await self._temple_spot(books, usdcx_usd)
         k_ob, k_books, kora_cc_book = await self._kora_spot(books, usdcx_usd)
+        rocky_cc_book = await self._rocky_cc(usdcx_usd)
         # Temple's CC/USDCx book is one of the CC/USDCx markets: it weighs in the CC price by its depth
         # (as every token's price weighs its venues) and joins every CC/USDCx comparison (best
         # execution, the scanner, the paper router, the dollar routes' CC leg); the token list and the
-        # pool tables stay the pools'. Kora's CC/USDCx book the same way, from 2026-11-23.
-        cc_books = {v: b for v, b in (("temple", temple_cc_book), ("kora", kora_cc_book))
+        # pool tables stay the pools'. Kora's CC/USDCx book the same way, from 2026-11-23, and Rocky's
+        # CC-USDCX book from 2026-11-30 (about $3.2K within 1% of its mid that day, past the $1K floor a
+        # two-swap route through it needs; asked directly it fills small sizes and "cannot fill" the rest).
+        cc_books = {v: b for v, b in (("temple", temple_cc_book), ("kora", kora_cc_book), ("rocky", rocky_cc_book))
                     if b is not None and b.bids and b.asks}
         cc_markets = {**stable, **{v: m.CCBook(v, next(iter(stable.values())).token, b) for v, b in cc_books.items()}}
         self.still = {}
@@ -1473,7 +1751,9 @@ class Collector:
         cc_usd = m.cc_price_usd(cc_markets, usdcx_usd)
         self.cc_usd_last = cc_usd
         # a venue's tokens are valued through its own CC/USDCx market only when that market holds $1K or
-        # more: a $47 pool 20% off moved every price on its venue 20% (replay, 2026-10-15)
+        # more: a $47 pool 20% off moved every price on its venue 20% (replay, 2026-10-15). A CC book is
+        # kept whatever its size: a book venue has no pools to value through it, so its entry shows only
+        # in CC's premium by venue (checked for Rocky's small CC book, 30 Nov 2026)
         self.cc_at = {v: p.mid * usdcx_usd for v, p in cc_markets.items()
                       if isinstance(p, m.CCBook) or 2 * p.cc_reserve * cc_usd >= MIN_MARKET_USD}
 
@@ -1486,7 +1766,11 @@ class Collector:
                 for b in v.values():
                     held = ob_books.setdefault(k, {})
                     held[_book_name(held, b)] = (b, USDCX)
-        perps = await self._perps(gecko, cc_usd, now)
+        try:  # each perp venue fails alone inside; a failure of the whole leaves perps.json as it was
+            perps = await self._perps(gecko, cc_usd, now)
+        except Exception:  # noqa: BLE001
+            self._section_failed("perps")
+            perps = None
         self._still_pools(books, candidates, cc_usd, ob, now)
         # the comparisons leave out every pool marked not trading (its rows still list it)
         cmp_books = {k: {v: p for v, p in pools.items() if (v, k) not in self.still}
@@ -1495,43 +1779,83 @@ class Collector:
         self._still_others(candidates, prices, now)
         hops = self._hops(books, cc_markets, ob_books, prices)
 
-        series = self._usd_series(now_ms, usdcx_usd)
+        try:  # without it each token's history falls back to our own samples
+            series = self._usd_series(now_ms, usdcx_usd)
+        except Exception:  # noqa: BLE001
+            self._section_failed("candle_series")
+            series = {}
         self._mark_steps(now)
         self._record(now, cc_usd, prices)
         own = self._own_series()
 
         self.book_only = book_only(books, ob)
-        tokens = self._tokens(books, cc_usd, tickers, series, own, now_ms, ob, prices)
-        premium = self._premium(books, cc_usd, gecko, ob, prices, now, quiet=m.idle(tokens))
+        tokens = self._tokens(books, cc_usd, tickers, series, own, now_ms, ob, prices)  # a token at a time
+        premium = self._premium(books, cc_usd, gecko, ob, prices, now, quiet=m.idle(tokens))  # likewise
         dollar = self._dollar_routes(books, hops, ob_books, prices, usdcx_usd)
-        cc_pairs = self._execution(self._cc_routes(books, hops), cc_usd, prices)
+        cc_pairs = self._execution(self._cc_routes(books, hops), cc_usd, prices)  # a pair at a time
         # CC/USDCx stays the default view; order-book tokens in dollars come right after it
-        execution = cc_pairs[:1] + self._usd_execution(books, dollar, prices, cc_usd) + cc_pairs[1:]
-        scan = m.scan({k: v for k, v in cmp_books.items() if len(v) > 1}, cc_usd)
+        head = cc_pairs[:1] if cc_pairs and cc_pairs[0]["key"] == USDCX else []
+        execution = head + self._usd_execution(books, dollar, prices, cc_usd) + cc_pairs[len(head):]
+        scan = []
+        for k, v in cmp_books.items():  # a token at a time: one that fails leaves out its own trips
+            if len(v) > 1:
+                try:
+                    scan += m.scan({k: v}, cc_usd)
+                except Exception:  # noqa: BLE001
+                    self._section_failed(f"scan:{k}")
         for k, routes in dollar.items():
-            scan += m.usd_scan(k, routes, cc_usd)
+            try:
+                scan += m.usd_scan(k, routes, cc_usd)
+            except Exception:  # noqa: BLE001
+                self._section_failed(f"scan:{k}:USD")
         scan.sort(key=lambda x: -x["net_usd"])
         if not self.down:  # the paper desk trades only on a full view of the venues
-            self._paper(cmp_books, cc_usd, cc_usd / prices[USDCX], scan, now)
-        lp = self._lp(books, cc_usd, tickers, tc_states)
+            saved = copy.deepcopy(self.desk)  # a desk that fails halfway is put back as it was
+            try:
+                self._paper(cmp_books, cc_usd, cc_usd / prices[USDCX], scan, now)
+            except Exception:  # noqa: BLE001
+                self.desk = saved
+                self._section_failed("paper")
+        try:  # failed, lp.json keeps its last content (its own ``t`` says when)
+            lp_doc = {"t": now, "pools": self._lp(books, cc_usd, tickers, tc_states),
+                      "unpriced_pools": self._unpriced_json(cc_usd), "other_pools": self._other_json(prices)}
+        except Exception:  # noqa: BLE001
+            self._section_failed("lp")
+            lp_doc = None
+        try:
+            cc_24h = self._cc_volume(books, tickers, tc_states, cc_usd, now)
+        except Exception:  # noqa: BLE001
+            self._section_failed("cc_volume")
+            cc_24h = None
+        # the heartbeat itself: a summary that cannot be built fails the tick on purpose
         summary = self._summary(cc_usd, cx_volume, gecko, series, now_ms, books, now,
-                                time.monotonic() - started,
-                                cc_24h=self._cc_volume(books, tickers, tc_states, cc_usd, now))
-        venues = self._venues(summary["cantex_24h"]["volume_usd"], rocky_spot_vol, perps, now)
+                                time.monotonic() - started, cc_24h=cc_24h)
+        try:  # failed, venues.json keeps its last content, and the venue pages and their history wait
+            venues = self._venues(summary["cantex_24h"]["volume_usd"], rocky_spot_vol, perps or [], now)
+        except Exception:  # noqa: BLE001
+            self._section_failed("venues")
+            venues = None
         if self.kora_volume and not KORA_VOLUME_PUBLISHED:  # read, not published: for our own look only
             log.info("kora 24h volume as Kora reports it (not published): %s",
                      {s: round(v) for s, v in sorted(self.kora_volume.items())})
 
         write_json(self.api / "tokens.json", {"t": now, "tokens": tokens})
         write_json(self.api / "premium.json", {"t": now, "assets": premium})
+        # ``pairs_failed`` (from 2026-11-30, last): the pairs that could not be computed this tick, left out
+        # of ``pairs`` with the error, so a reader can tell a pair that failed from one no longer compared
         write_json(self.api / "execution.json", {"t": now, "sizes_usd": list(m.SIZES_USD),
-                                                  "network_fee": m.fee_table_json(), "pairs": execution})
+                                                  "network_fee": m.fee_table_json(), "pairs": execution,
+                                                  "pairs_failed": self.pairs_failed})
         try:
-            # an hour without a core venue is left unrecorded: it would credit its rivals with that hour
+            # an hour without a core venue is left unrecorded: it would credit its rivals with that hour.
+            # ``read``: the venues read this tick, so a reader can drop an hour that compared a venue
+            # whose books were not read (Temple counted only when its keyed books were)
             if not self.down:
-                exec_history.record(self.state / "exec", now, execution, m.fee_table_json())
+                read = ({v for v in self.live if v != "temple"} | {v for v in CORE if v not in self.down}
+                        | ({"temple"} if self.temple_priced or self.temple_cc_book else set()))
+                exec_history.record(self.state / "exec", now, execution, m.fee_table_json(), read=sorted(read))
         except Exception:  # noqa: BLE001
-            log.exception("execution history")
+            self._section_failed("execution_history")
         # each route carries its own cost_cc: every venue's network fee, plus the CC/USDCx leg's on a
         # route through a pool
         write_json(self.api / "scan.json", {"t": now,
@@ -1541,8 +1865,8 @@ class Collector:
                                             "min_usd": float(m.MIN_ROUTE_USD), "routes": scan})
         write_json(self.api / "desk.json", self.desk)
         write_json(self.state / "pools_still.json", self.pool_still)
-        write_json(self.api / "lp.json", {"t": now, "pools": lp, "unpriced_pools": self._unpriced_json(cc_usd),
-                                          "other_pools": self._other_json(prices)})
+        if lp_doc is not None:
+            write_json(self.api / "lp.json", lp_doc)
         pools_doc = {
             "t": now, "cc_usd": float(cc_usd),
             "pools": {k: {v: m.pool_to_json(p) for v, p in pools.items()} for k, pools in books.items()},
@@ -1568,8 +1892,8 @@ class Collector:
                                   _finite(market_archive.reading(pools_doc, tokens, m.fee_table_json()), []))
             if slow:
                 market_archive.prune(self.state / "market", now)
-        except Exception:
-            log.exception("market archive")
+        except Exception:  # noqa: BLE001
+            self._section_failed("market_archive")
         try:  # what selling each token for dollars nets at any size (exit_cost.py)
             exit_doc = exit_cost.build(_finite(pools_doc, []), tokens, now)
             # the worst so far counts only ticks that read the venues holding most of the depth (both
@@ -1578,36 +1902,58 @@ class Collector:
             if not self.down and self.temple_priced and now - self.fresh.get("rocky", 0) <= 600:
                 self.exit_worst.update(exit_doc)
             write_json(self.api / "exit.json", self.exit_worst.attach(exit_doc))
-        except Exception:
-            log.exception("exit cost")
+        except Exception:  # noqa: BLE001
+            self._section_failed("exit")
         write_json(self.api / "history.json", self.history)
-        write_json(self.api / "venues.json", venues)
-        write_json(self.api / "perps.json", {"t": now, "markets": perps})
+        if venues is not None:
+            write_json(self.api / "venues.json", venues)
+        if perps is not None:
+            write_json(self.api / "perps.json", {"t": now, "markets": perps})
+        # a section that failed this tick is shown on the pages as its file last had it
         pages = {"venues": venues, "tokens": {"t": now, "tokens": tokens},
                  "execution": {"t": now, "pairs": execution},
-                 "lp": {"t": now, "pools": lp, "unpriced_pools": self._unpriced_json(cc_usd),
-                        "other_pools": self._other_json(prices)},
-                 "perps": {"t": now, "markets": perps}, "summary": summary}
-        try:  # one hourly reading of every venue's figures, for its page's charts
-            live = {s: f for s, f in venue_pages.facts(pages).items() if f["status"] in venue_pages.LIVE}
-            # written on every slow refresh too, so the weekly card (weekly.py, its own timer) reads the
-            # daily record within minutes of a UTC day closing, not up to an hour later
-            if venue_history.record_hourly(self.vhist, now, live) or slow:
-                write_json(self.api / "venue_history.json", self.vhist)
-        except Exception:  # noqa: BLE001
-            log.exception("venue history")
-        pages["history"] = self.vhist
-        try:  # a page per venue, its share card redrawn every few ticks
-            venue_pages.build(self.out, pages, now, cards=self.tick_no % SLOW_EVERY == 0, guard=self.guard,
-                              fresh=self.fresh)
-        except Exception:  # one bad page must not fail the tick
-            log.exception("venue pages")
+                 "lp": lp_doc if lp_doc is not None else load_json(
+                     self.api / "lp.json", {"t": now, "pools": [], "unpriced_pools": [], "other_pools": []}),
+                 "perps": {"t": now, "markets": perps} if perps is not None else load_json(
+                     self.api / "perps.json", {"t": now, "markets": []}),
+                 "summary": summary}
+        if venues is not None:  # without this tick's venue rows the pages and their history wait a tick
+            try:  # one hourly reading of every venue's figures, for its page's charts
+                live = {s: f for s, f in venue_pages.facts(pages).items() if f["status"] in venue_pages.LIVE}
+                # written on every slow refresh too, so the weekly card (weekly.py, its own timer) reads the
+                # daily record within minutes of a UTC day closing, not up to an hour later
+                if venue_history.record_hourly(self.vhist, now, live) or slow:
+                    write_json(self.api / "venue_history.json", self.vhist)
+            except Exception:  # noqa: BLE001
+                self._section_failed("venue_history")
+            pages["history"] = self.vhist
+            try:  # a page per venue, its share card redrawn every few ticks
+                venue_pages.build(self.out, pages, now, cards=self.tick_no % SLOW_EVERY == 0, guard=self.guard,
+                                  fresh=self.fresh)
+            except Exception:  # noqa: BLE001  (one bad page must not fail the tick)
+                self._section_failed("venue_pages")
         if not self.down:  # alerts and the channel's post of the day wait for a tick with every core venue
-            await self._alerts(tokens, premium, scan, now)
-            await self._morning(tokens)
-            await self._x_morning(tokens)
-        # the tick's heartbeat, written last: a fresh ``t`` means every file above was written (the
-        # watchdog reads it; a tick that failed earlier leaves the last one, then marks it an error)
+            # Each is caught: they run after every data file is written, and an exception here failed
+            # the tick, so summary.json (the heartbeat) was not refreshed although the data was fresh
+            for name, step in (("alerts", lambda: self._alerts(tokens, premium, scan, now)),
+                               ("channel_post", lambda: self._morning(tokens)),
+                               ("x_post", lambda: self._x_morning(tokens))):
+                try:
+                    await step()
+                except Exception:  # noqa: BLE001
+                    self._section_failed(name)
+        # new fields, last, only when there is something to say: the pairs left out of execution.json, the
+        # sections that failed and were left out or kept their last file, and the feeds or books whose own
+        # as-of time was too old to use (venue or "venue:market" -> that time)
+        if self.pairs_failed:
+            summary["pairs_failed"] = [p["key"] for p in self.pairs_failed]
+        if self.sections_failed:
+            summary["sections_failed"] = list(self.sections_failed)
+        if self.stale_feeds:
+            summary["stale_feeds"] = dict(sorted(self.stale_feeds.items()))
+        # the tick's heartbeat, written last: a fresh ``t`` means every file above was written but those
+        # ``sections_failed`` names (the watchdog reads it; a tick that failed earlier leaves the last
+        # one, then marks it an error)
         write_json(self.api / "summary.json", summary)
         log.info("tick %d: %d tokens, %d on 2 venues, %d routes clear, %.1fs", self.tick_no + 1,
                  len(tokens), sum(len(v) > 1 for v in books.values()),
@@ -1807,61 +2153,71 @@ class Collector:
                 temple_vol[k] = temple_vol.get(k, 0.0) + v
         out = []
         for sym in [*books, *book_only(books, ob)]:
-            pools = books.get(sym, {})
-            price = prices[sym]
-            venues = {}
-            for v, p in pools.items():
-                venues[v] = {"price_usd": r(self._venue_usd(v, p, cc_usd), 8),
-                             "liquidity_usd": r(2 * p.cc_reserve * cc_usd, 2),
-                             "depth_1pct_usd": r(m.amm_depth_usd(p, cc_usd), 2),
-                             **({"not_trading_since": st["since"]} if (st := self.still.get((v, sym))) else {})}
-            vol = vol_cx.get(sym, 0.0) + pp_vol.get(sym, 0.0) + temple_vol.get(sym, 0.0)
-            for v, info in ob.get(sym, {}).items():
-                # a book's liquidity is what rests within 1% of mid, not a pool's full reserves
-                venues[v] = {"price_usd": info["price_usd"], "liquidity_usd": info["depth_usd"],
-                             "depth_1pct_usd": info["depth_usd"], "market": info["symbol"],
-                             "spread_bps": info["spread_bps"],
-                             # depth summed over several books (Rocky's CBTC: USDCx and USDC.B), the
-                             # deepest named in ``market``: said, so no page names one book for the sum
-                             **({"books": info["books"]} if (info.get("books") or 1) > 1 else {})}
-                vol += info.get("volume_24h_usd") or 0  # a book with no ticker row yet has none
-            if "tradecraft" in pools:
-                vol += sum(v for k, v in tc_vol.items()
-                           if k.upper().replace("TC ", "").replace(" LP", "") in
-                           (f"CC/{sym}", f"{sym}/CC"))
-            src = series.get(sym) or own.get(sym) or []
-            week = [(t, v) for t, v in src if t >= now_ms - 7 * 86400_000]
-            if sym not in series:  # own samples every 5 min: the last of each hour, so 168 points span
-                hourly: dict[int, tuple] = {}  # the week (its last 168 samples were 14 hours)
-                for t, v in week:
-                    hourly[t // 3_600_000] = (t, v)
-                week = list(hourly.values())
-            spark = [round(v, 8) for t, v in week][-168:]
-            unknown = ("oneswap" in venues or ("tradecraft" in venues and not tc_live)
-                       or ("temple" in venues and not temple_live)
-                       or ("kora" in venues and not KORA_VOLUME_PUBLISHED))
-            traded = None if vol == 0 and unknown else vol > 0
-            # under $1K traded in 24h its price is CC's times a frozen pool ratio: a 24h "move" would be
-            # CC's (USDM1 -6.6%, six $20 pools -7.1% on 2026-10-15, CC -12.5%), so none is published
-            quiet = traded is False or (traded and vol < m.MIN_TRADED_USD)
-            out.append({
-                "symbol": _label(sym, books, ob),
-                "key": sym,
-                "image": self.slow.get("images", {}).get(sym),
-                "price_usd": r(price, 8),
-                "liquidity_usd": r(sum(x["liquidity_usd"] for x in venues.values()), 2),
-                "volume_24h_usd": r(vol, 2),
-                # False when it traded nowhere in 24h (OneSwap publishes no volume, so a token there is
-                # unknown): its price is then CC's times a frozen ratio, and alerts and the pegs post
-                # skip it (USDM1's pool did not trade for 8 days while CC walked it "off its peg")
-                "traded_24h": traded,
-                "change_24h": None if quiet else r(m.change(src, now_ms, 86400_000)),
-                "change_7d": r(m.change(src, now_ms, 7 * 86400_000)),
-                "history_source": "cantex candles" if sym in series else "own samples",
-                "venues": venues,
-                "spark_7d": spark,
-            })
+            try:  # one token that fails is left out of tokens.json this tick, not every token
+                out.append(self._token_row(sym, books, cc_usd, series, own, now_ms, ob, prices, vol_cx, pp_vol,
+                                           temple_vol, tc_vol, tc_live, temple_live))
+            except Exception:  # noqa: BLE001
+                self._section_failed(f"tokens:{sym}")
         return sorted(out, key=lambda t: -(t["liquidity_usd"] or 0))
+
+    def _token_row(self, sym, books, cc_usd, series, own, now_ms, ob, prices, vol_cx, pp_vol, temple_vol, tc_vol,
+                   tc_live, temple_live) -> dict:
+        pools = books.get(sym, {})
+        price = prices[sym]
+        venues = {}
+        for v, p in pools.items():
+            venues[v] = {"price_usd": r(self._venue_usd(v, p, cc_usd), 8),
+                         "liquidity_usd": r(2 * p.cc_reserve * cc_usd, 2),
+                         "depth_1pct_usd": r(m.amm_depth_usd(p, cc_usd), 2),
+                         **({"not_trading_since": st["since"]} if (st := self.still.get((v, sym))) else {})}
+        vol = vol_cx.get(sym, 0.0) + pp_vol.get(sym, 0.0) + temple_vol.get(sym, 0.0)
+        for v, info in ob.get(sym, {}).items():
+            # a book's liquidity is what rests within 1% of mid, not a pool's full reserves
+            venues[v] = {"price_usd": info["price_usd"], "liquidity_usd": info["depth_usd"],
+                         "depth_1pct_usd": info["depth_usd"], "market": info["symbol"],
+                         "spread_bps": info["spread_bps"],
+                         # depth summed over several books (Rocky's CBTC: USDCx and USDC.B), the
+                         # deepest named in ``market``: said, so no page names one book for the sum
+                         **({"books": info["books"]} if (info.get("books") or 1) > 1 else {})}
+            vol += info.get("volume_24h_usd") or 0  # a book with no ticker row yet has none
+        if "tradecraft" in pools:
+            vol += sum(v for k, v in tc_vol.items()
+                       if k.upper().replace("TC ", "").replace(" LP", "") in
+                       (f"CC/{sym}", f"{sym}/CC"))
+        src = series.get(sym) or own.get(sym) or []
+        week = [(t, v) for t, v in src if t >= now_ms - 7 * 86400_000]
+        if sym not in series:  # own samples every 5 min: the last of each hour, so 168 points span
+            hourly: dict[int, tuple] = {}  # the week (its last 168 samples were 14 hours)
+            for t, v in week:
+                hourly[t // 3_600_000] = (t, v)
+            week = list(hourly.values())
+        spark = [round(v, 8) for t, v in week][-168:]
+        # a Pool Party pool with no volume figure is unknown too, not 0 (its feed sent {} for every pool)
+        unknown = ("oneswap" in venues or ("tradecraft" in venues and not tc_live)
+                   or ("temple" in venues and not temple_live)
+                   or ("kora" in venues and not KORA_VOLUME_PUBLISHED)
+                   or ("poolparty" in venues and sym not in pp_vol))
+        traded = None if vol == 0 and unknown else vol > 0
+        # under $1K traded in 24h its price is CC's times a frozen pool ratio: a 24h "move" would be
+        # CC's (USDM1 -6.6%, six $20 pools -7.1% on 2026-10-15, CC -12.5%), so none is published
+        quiet = traded is False or (traded and vol < m.MIN_TRADED_USD)
+        return {
+            "symbol": _label(sym, books, ob),
+            "key": sym,
+            "image": self.slow.get("images", {}).get(sym),
+            "price_usd": r(price, 8),
+            "liquidity_usd": r(sum(x["liquidity_usd"] for x in venues.values()), 2),
+            "volume_24h_usd": r(vol, 2),
+            # False when it traded nowhere in 24h (OneSwap publishes no volume, so a token there is
+            # unknown): its price is then CC's times a frozen ratio, and alerts and the pegs post
+            # skip it (USDM1's pool did not trade for 8 days while CC walked it "off its peg")
+            "traded_24h": traded,
+            "change_24h": None if quiet else r(m.change(src, now_ms, 86400_000)),
+            "change_7d": r(m.change(src, now_ms, 7 * 86400_000)),
+            "history_source": "cantex candles" if sym in series else "own samples",
+            "venues": venues,
+            "spark_7d": spark,
+        }
 
     def _premium(self, books, cc_usd, gecko, ob, prices, now: int | None = None,
                  quiet: set[str] = frozenset()) -> list[dict]:
@@ -1881,57 +2237,61 @@ class Collector:
         # a token on an order book alone (Temple's BETH) has no pools: its books give its price and per venue
         candidates = [(CC, None)] + [(s, p) for s, p in books.items()] + [(s, {}) for s in book_only(books, ob)]
         for sym, pools in candidates:
-            missing = "no reference price"
-            if sym in m.REFERENCES:
-                gid, label = m.REFERENCES[sym]
-                if gid.startswith("spot:"):  # a metal's spot price, while its market trades (_metal)
-                    ref = self.metal_spot.get(gid[5:])
-                    if not m.metals_open(now):
-                        missing = "spot market closed"
-                else:  # a CoinGecko price, while it is fresh
-                    ref = _gecko_usd(gecko, gid, now)
-                kind = "reference"
-            elif sym in m.NO_SPOT:
-                rows.append({"key": sym, "kind": "reference", "reference": m.NO_SPOT[sym],
-                             "status": "no spot price connected"})
-                continue
-            elif sym in m.STABLES:
-                gid, label, ref, kind = None, "1.00 peg", 1.0, "peg"
-            else:
-                continue
-            if sym != CC and sym in quiet:
-                rows.append({"key": sym, "symbol": _label(sym, books, ob), "kind": kind,
-                             "reference": label, "status": "traded under $1K in 24h"})
-                continue
-            canton = cc_usd if sym == CC else prices[sym]
-            if ref is None:
-                rows.append({"key": sym, "kind": kind, "reference": label, "status": missing})
-                continue
-            prem = m.premium(canton, Decimal(str(ref)))
-            per_venue = {}
-            if pools:
-                for v, p in pools.items():
-                    if (v, sym) in self.still:  # not trading: its price is no Canton price
-                        continue
-                    pv = m.premium(self._venue_usd(v, p, cc_usd), Decimal(str(ref)))
-                    per_venue[v] = r(pv, 6)
-            for v, info in ob.get(sym, {}).items():
-                per_venue[v] = r(m.premium(Decimal(str(info["price_usd"])), Decimal(str(ref))), 6)
-            if sym == CC:  # each CC/USDCx market on its own: the pools' gap to Temple's book shows here
-                per_venue = {v: r(m.premium(px, Decimal(str(ref))), 6) for v, px in self.cc_at.items()}
-            keep(sym, prem)
-            rows.append({
-                "key": sym,
-                "symbol": CC if sym == CC else _label(sym, books, ob),
-                "kind": kind,
-                "reference": label,
-                "reference_id": gid,
-                "canton_usd": r(canton, 8),
-                "reference_usd": r(ref, 8),
-                "premium": r(prem, 6),
-                "premium_by_venue": per_venue,
-                "status": "ok" if prem is not None else "unit mismatch, excluded",
-            })
+            try:  # one token that fails is left out of premium.json this tick, not every token
+                missing = "no reference price"
+                if sym in m.REFERENCES:
+                    gid, label = m.REFERENCES[sym]
+                    if gid.startswith("spot:"):  # a metal's spot price, while its market trades (_metal)
+                        ref = self.metal_spot.get(gid[5:])
+                        if not m.metals_open(now):
+                            missing = "spot market closed"
+                    else:  # a CoinGecko price, while it is fresh
+                        ref = _gecko_usd(gecko, gid, now)
+                    kind = "reference"
+                elif sym in m.NO_SPOT:
+                    rows.append({"key": sym, "kind": "reference", "reference": m.NO_SPOT[sym],
+                                 "status": "no spot price connected"})
+                    continue
+                elif sym in m.STABLES:
+                    gid, label, ref, kind = None, "1.00 peg", 1.0, "peg"
+                else:
+                    continue
+                if sym != CC and sym in quiet:
+                    rows.append({"key": sym, "symbol": _label(sym, books, ob), "kind": kind,
+                                 "reference": label, "status": "traded under $1K in 24h"})
+                    continue
+                canton = cc_usd if sym == CC else prices[sym]
+                if ref is None:
+                    rows.append({"key": sym, "kind": kind, "reference": label, "status": missing})
+                    continue
+                prem = m.premium(canton, Decimal(str(ref)))
+                per_venue = {}
+                if pools:
+                    for v, p in pools.items():
+                        if (v, sym) in self.still:  # not trading: its price is no Canton price
+                            continue
+                        pv = m.premium(self._venue_usd(v, p, cc_usd), Decimal(str(ref)))
+                        per_venue[v] = r(pv, 6)
+                for v, info in ob.get(sym, {}).items():
+                    per_venue[v] = r(m.premium(Decimal(str(info["price_usd"])), Decimal(str(ref))), 6)
+                if sym == CC:  # each CC/USDCx market on its own: the pools' gap to Temple's book shows here
+                    per_venue = {v: r(m.premium(px, Decimal(str(ref))), 6) for v, px in self.cc_at.items()}
+                row = {
+                    "key": sym,
+                    "symbol": CC if sym == CC else _label(sym, books, ob),
+                    "kind": kind,
+                    "reference": label,
+                    "reference_id": gid,
+                    "canton_usd": r(canton, 8),
+                    "reference_usd": r(ref, 8),
+                    "premium": r(prem, 6),
+                    "premium_by_venue": per_venue,
+                    "status": "ok" if prem is not None else "unit mismatch, excluded",
+                }
+                keep(sym, prem)  # recorded only once its row is whole
+                rows.append(row)
+            except Exception:  # noqa: BLE001
+                self._section_failed(f"premium:{sym}")
         for k, col in h["premium"].items():
             col.extend([None] * (n - len(col)))
         return rows
@@ -1965,14 +2325,17 @@ class Collector:
         markets (``m.Route``), so a venue without a CC pool for the token still competes."""
         out = {}
         for sym, pools in books.items():
-            label = next(iter(pools.values())).token
-            routes = {}
-            for v, hs in hops.items():
-                paths = m.venue_paths(hs, CC, sym, MIN_MARKET_USD)
-                if paths:
-                    routes[v] = m.Route(v, label, CC, sym, tuple(paths),
-                                        pools[v].cc_reserve if v in pools else Decimal(0))
-            out[sym] = routes
+            try:  # one token whose routes fail is left out of best execution, not every token
+                label = next(iter(pools.values())).token
+                routes = {}
+                for v, hs in hops.items():
+                    paths = m.venue_paths(hs, CC, sym, MIN_MARKET_USD)
+                    if paths:
+                        routes[v] = m.Route(v, label, CC, sym, tuple(paths),
+                                            pools[v].cc_reserve if v in pools else Decimal(0))
+                out[sym] = routes
+            except Exception:  # noqa: BLE001
+                self._section_failed(f"routes:{sym}")
         return out
 
     def _dollar_routes(self, books, hops, ob_books, prices, usdcx_usd) -> dict:
@@ -1984,59 +2347,79 @@ class Collector:
             dollar["USDC.B"] = usdcx_usd
         out = {}
         for sym in sorted(ob_books):
-            label = (next(iter(books[sym].values())).token if sym in books  # a book-only token: its book's base
-                     else next(iter(ob_books[sym].values()))[0].symbol.replace("-", "/").partition("/")[0])
-            routes = {v: [m.Route(v, label, d, sym, tuple(paths)) for d in dollar
-                          if (paths := m.venue_paths(hs, d, sym, MIN_MARKET_USD))] for v, hs in hops.items()}
-            out[sym] = m.DollarRoutes(routes, dollar)
+            try:  # one token whose routes fail is left out of the dollar pairs and the scan, not every token
+                label = (next(iter(books[sym].values())).token if sym in books  # a book-only token: its book's base
+                         else next(iter(ob_books[sym].values()))[0].symbol.replace("-", "/").partition("/")[0])
+                routes = {v: [m.Route(v, label, d, sym, tuple(paths)) for d in dollar
+                              if (paths := m.venue_paths(hs, d, sym, MIN_MARKET_USD))] for v, hs in hops.items()}
+                out[sym] = m.DollarRoutes(routes, dollar)
+            except Exception:  # noqa: BLE001
+                self._section_failed(f"routes:{sym}:USD")
         return out
 
     def _execution(self, routes, cc_usd, prices) -> list[dict]:
         """A CC pair per token two or more venues can trade with CC, each by its best route. A dollar
         size becomes token amounts at the market prices of CC and the token (the prices every other
         figure uses): at the pools' blend by CC reserve, which Temple's book does not weigh in, a
-        "$50K" buy spent 52.2K USDCx and Temple "cost" 4.4% on 2026-10-15, the pools 4.3% over it."""
+        "$50K" buy spent 52.2K USDCx and Temple "cost" 4.4% on 2026-10-15, the pools 4.3% over it.
+
+        Each pair is built on its own: one that raises is logged, left out of execution.json this tick
+        and named in its ``pairs_failed`` (29 Nov 2026: one CC pair no venue could fill at $500K raised
+        in the ladder, and with it every tick for an hour)."""
         out = []
         for sym, pools in routes.items():
             if len(pools) < 2:
                 continue
-            mid = cc_usd / prices[sym] if prices.get(sym) else m.blended_mid(list(pools.values()))
-            rows = m.ladder(pools, cc_usd, mid)
-            out.append({
-                "key": sym,
-                "kind": "cc",
-                "venues": sorted(pools),
-                "symbol": next(iter(pools.values())).token,
-                "mid": {v: r(p.mid, 12) for v, p in pools.items()},
-                # token per CC at market prices: what sizes are converted at and cost_bps is against
-                "market_mid": r(mid, 12),
-                # venues whose pool for this pair is marked not trading: left out of the comparison
-                **({"not_trading": nt} if (nt := {v: st for (v, k), st in self.still.items() if k == sym}) else {}),
-                # a venue that trades this token on an order book (Temple's CC/USDCx, its CBTC/USDCx
-                # after a CC/USDCx order), as a dollar pair names it
-                **({"books": bk} if (bk := {v: {"market": b.market, "fee": float(b.fee)}
-                                            for v, p in pools.items() if (b := _book_of(p))}) else {}),
-                "rows": rows,
-                "crossover_usd": {s: m.crossover_usd(rows, s, "cantex", "tradecraft")
-                                  for s in ("sell", "buy")},
-            })
+            try:
+                mid = cc_usd / prices[sym] if prices.get(sym) else m.blended_mid(list(pools.values()))
+                rows = m.ladder(pools, cc_usd, mid)
+                out.append({
+                    "key": sym,
+                    "kind": "cc",
+                    "venues": sorted(pools),
+                    "symbol": next(iter(pools.values())).token,
+                    "mid": {v: r(p.mid, 12) for v, p in pools.items()},
+                    # token per CC at market prices: what sizes are converted at and cost_bps is against
+                    "market_mid": r(mid, 12),
+                    # venues whose pool for this pair is marked not trading: left out of the comparison
+                    **({"not_trading": nt} if (nt := {v: st for (v, k), st in self.still.items() if k == sym}) else {}),
+                    # a venue that trades this token on an order book (Temple's CC/USDCx, its CBTC/USDCx
+                    # after a CC/USDCx order), as a dollar pair names it
+                    **({"books": bk} if (bk := {v: {"market": b.market, "fee": float(b.fee)}
+                                                for v, p in pools.items() if (b := _book_of(p))}) else {}),
+                    "rows": rows,
+                    "crossover_usd": {s: m.crossover_usd(rows, s, "cantex", "tradecraft")
+                                      for s in ("sell", "buy")},
+                })
+            except Exception as exc:  # noqa: BLE001
+                self._pair_failed(sym, exc)
         return sorted(out, key=lambda p: (p["key"] != USDCX, p["key"]))
 
+    def _pair_failed(self, key: str, exc: Exception) -> None:
+        """Inside an ``except``: a best-execution pair that could not be computed, logged with its
+        traceback and named in execution.json and summary.json ``pairs_failed``."""
+        log.exception("execution %s: failed, left out of this tick", key)
+        self.pairs_failed.append({"key": key, "error": f"{type(exc).__name__}: {exc}"[:200]})
+
     def _usd_execution(self, books, dollar, prices, cc_usd) -> list[dict]:
-        """Tokens that also trade on an order book: every venue against dollars, by its best route."""
+        """Tokens that also trade on an order book: every venue against dollars, by its best route. A
+        pair that raises is left out alone, as in ``_execution``."""
         out = []
         for sym, routes in sorted(dollar.items()):
             if len(routes.venues) < 2:
                 continue
-            rows = m.usd_ladder(routes, prices[sym], cc_usd)
-            out.append({
-                "key": sym + ":USD", "kind": "usd", "token": sym,
-                "symbol": next(iter(routes.routes.values()))[0].token,  # a book-only token has no pool to name it
-                "venues": routes.venues,
-                "books": {v: {"market": h.market, "fee": float(h.fee)} for v, h in routes.books.items()},
-                **({"not_trading": nt} if (nt := {v: st for (v, k), st in self.still.items() if k == sym}) else {}),
-                "rows": rows,
-            })
+            try:
+                rows = m.usd_ladder(routes, prices[sym], cc_usd)
+                out.append({
+                    "key": sym + ":USD", "kind": "usd", "token": sym,
+                    "symbol": next(iter(routes.routes.values()))[0].token,  # a book-only token has no pool to name it
+                    "venues": routes.venues,
+                    "books": {v: {"market": h.market, "fee": float(h.fee)} for v, h in routes.books.items()},
+                    **({"not_trading": nt} if (nt := {v: st for (v, k), st in self.still.items() if k == sym}) else {}),
+                    "rows": rows,
+                })
+            except Exception as exc:  # noqa: BLE001
+                self._pair_failed(sym + ":USD", exc)
         return out
 
     def _paper(self, books, cc_usd, mid, scan, now) -> None:
@@ -2210,9 +2593,15 @@ async def main() -> None:
                 now = int(time.time())
                 c.fail_times = [t for t in c.fail_times if now - t <= 3600] + [now]
                 c.last_error = {"t": now, "error": str(exc)[:300]}
-                s = load_json(c.api / "summary.json", {})
-                s.update(status="error", error=str(exc)[:300], error_t=now, failed_ticks_1h=len(c.fail_times))
-                write_json(c.api / "summary.json", s)
+                try:
+                    s = load_json(c.api / "summary.json", {})
+                    s.update(status="error", error=str(exc)[:300], error_t=now, failed_ticks_1h=len(c.fail_times))
+                    write_json(c.api / "summary.json", s)
+                except Exception:  # noqa: BLE001
+                    # a full disk fails this write too: raised here it left the loop and the process
+                    # exited, and systemd restarted it every 30 s into the same failure (infra audit,
+                    # 30 Nov 2026). The loop goes on; the watchdog sees the summary age.
+                    log.exception("tick failed, and summary.json could not be marked")
             if args.once:
                 break
             await asyncio.sleep(max(5, args.interval - (time.monotonic() - began)))

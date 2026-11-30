@@ -18,11 +18,18 @@ Venue-shape notes:
   CCTools' normalised pool feed (``feeRate: 0.003`` on every Send pool), a third
   party; constant product with the fee on the input is assumed.
 - Empty pools (both reserves ``"0"``) are listed and are skipped here.
+- Both routes carry the feed's own time, ``asOf`` (ISO 8601, Z). On 2026-11-30 both answered
+  ``"asOf": "2026-11-02T06:26:05.327Z"`` with every pool's ``volume`` empty: the feed had stood still
+  for four weeks while it answered 200. ``as_of`` keeps each route's last ``asOf`` so a caller can
+  tell a frozen feed from a live one; this adapter does not judge the age itself.
+- A pool whose ``volume`` is empty (or missing) has no figure and is left out of ``volume()``: on the
+  frozen feed every pool read as {} and the venue as $0 traded.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from decimal import Decimal
 
 import httpx
@@ -44,6 +51,15 @@ class PoolPartyPublicData:
     def __init__(self, *, base_url: str = BASE_URL, client: httpx.AsyncClient | None = None) -> None:
         self._base = base_url.rstrip("/")
         self._client = client
+        # each route's own as-of time at its last read ("tvl", "volume"); None when it sent none
+        self.as_of: dict[str, datetime | None] = {}
+
+    @staticmethod
+    def _as_of(raw: dict) -> datetime | None:
+        try:
+            return datetime.fromisoformat(str(raw["asOf"]).replace("Z", "+00:00")) if raw.get("asOf") else None
+        except ValueError:
+            return None
 
     async def __aenter__(self) -> PoolPartyPublicData:
         await self.connect()
@@ -78,8 +94,12 @@ class PoolPartyPublicData:
 
     async def pools(self) -> list[ReservePool]:
         raw = await self._get("/tvl")
+        # a changed envelope raises, as Kora's and Temple's do: read as {} it was a venue with no pools
+        if not isinstance(raw.get("pools"), dict):
+            raise VenueRequestError(f"unexpected /tvl response, no pools map: {raw!r}"[:300])
+        self.as_of["tvl"] = self._as_of(raw)
         out = []
-        for name, reserves in (raw.get("pools") or {}).items():
+        for name, reserves in raw["pools"].items():
             if not isinstance(reserves, dict) or len(reserves) != 2:
                 continue
             (a, ra), (b, rb) = sorted(reserves.items(), key=lambda kv: name.find(kv[0]))
@@ -98,12 +118,19 @@ class PoolPartyPublicData:
         return out
 
     async def volume(self, period: str = "24h") -> dict[str, dict[str, Decimal]]:
-        """Per pool, volume in each token's own units over ``period`` (24h or 7d)."""
+        """Per pool, volume in each token's own units over ``period`` (24h or 7d). A pool with no
+        figure (an empty ``volume``) is left out: unknown, not 0."""
         raw = await self._get("/volume", {"period": period})
+        if not isinstance(raw.get("perPool"), dict):
+            raise VenueRequestError(f"unexpected /volume response, no perPool map: {raw!r}"[:300])
+        self.as_of["volume"] = self._as_of(raw)
         out: dict[str, dict[str, Decimal]] = {}
-        for name, p in (raw.get("perPool") or {}).items():
+        for name, p in raw["perPool"].items():
             try:  # a pool whose volume will not parse is left out, not every pool (a null, 2026-10-14)
-                out[name] = {tok: to_decimal(v) for tok, v in ((p or {}).get("volume") or {}).items()}
+                vol = {tok: to_decimal(v) for tok, v in ((p or {}).get("volume") or {}).items()}
             except (ArithmeticError, AttributeError) as exc:
                 log.warning("poolparty: volume of %s skipped: %r", name, exc)
+                continue
+            if vol:
+                out[name] = vol
         return out

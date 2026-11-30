@@ -24,19 +24,28 @@ def _last_t(path: Path) -> int | None:
     return json.loads(lines[-1])["t"] if lines else None
 
 
-def sample(now: int, pairs: list[dict], fees: dict) -> dict:
+def sample(now: int, pairs: list[dict], fees: dict, read: list[str] | None = None) -> dict:
     """One line: ``rows`` as [pair, side, size, best, edge_bps, best_net, edge_net_bps], and the
-    venues each pair compared (from 2026-10-14)."""
+    venues each pair compared (from 2026-10-14).
+
+    ``read`` (from 2026-11-30, last): the venues actually read in that tick, sorted. An hour was
+    recorded whenever Cantex and Tradecraft answered, even with Temple's, Kora's or Rocky's books
+    unread, and it then counted as a win for whoever was left (Temple is best 92-100% of hours at $1K
+    and up). The hour is still recorded; a reader drops those where a venue it compares is not in
+    ``read``. Absent on older lines."""
     rows = []
     for p in pairs:
         for r in p["rows"]:
             rows.append([p["key"], r["side"], r["size_usd"], r["best"], round(r["edge_bps"], 2),
                          r.get("best_net"), round(r.get("edge_net_bps") or 0.0, 2)])
-    return {"t": int(now), "network_fee": fees, "rows": rows,
-            "venues": {p["key"]: sorted(p.get("venues") or []) for p in pairs}}
+    out = {"t": int(now), "network_fee": fees, "rows": rows,
+           "venues": {p["key"]: sorted(p.get("venues") or []) for p in pairs}}
+    if read is not None:
+        out["read"] = sorted(read)
+    return out
 
 
-def record(directory: Path, now: int, pairs: list[dict], fees: dict) -> bool:
+def record(directory: Path, now: int, pairs: list[dict], fees: dict, read: list[str] | None = None) -> bool:
     """Append a sample when the last one is an hour old or more. True when one was written."""
     path = directory / (time.strftime("%Y-%m-%d", time.gmtime(now)) + ".jsonl")
     last = _last_t(path)
@@ -46,5 +55,5 @@ def record(directory: Path, now: int, pairs: list[dict], fees: dict) -> bool:
         return False
     directory.mkdir(parents=True, exist_ok=True)
     with path.open("a") as f:
-        f.write(json.dumps(sample(now, pairs, fees), separators=(",", ":")) + "\n")
+        f.write(json.dumps(sample(now, pairs, fees, read), separators=(",", ":")) + "\n")
     return True
