@@ -19,9 +19,13 @@ asked again once, ``RETRY_AFTER_S`` later (Cantex's 429 outlasted its SDK's own 
 twice on 15-16.10, Tradecraft answered 503 once). Written: ``api/v1/quotecheck.json`` (public: when,
 what was checked, every gap) and the fees for the collector.
 
-Telegram to the owner (the pair contact.py and crosscheck.py use), once per incident: a venue failing
-``REPEATS`` checks in a row (the same trade off, or the venue not answering), and once more when it
-agrees again (``<state>/quotecheck_alerts.json`` keeps the count). A single failed check is in the public record and the channel's gate, not in a
+Telegram to the owner (the pair contact.py and crosscheck.py use), once per incident: the same trade
+off ``REPEATS`` checks in a row (a price on the site may be off: open a session), or the venue's quote
+engine not answering ``DOWN_REPEATS`` checks in a row, a day (nothing to do: the site prices its pools
+from their reserves as before; founder 10.11: a minor trouble is told once, after a day); and once
+more when it agrees again (``<state>/quotecheck_alerts.json`` keeps the count). On 1 Dec 2026 OneSwap's
+quote engine refused every pool from 17:20 UTC ("network fee unavailable: measured swap traffic is
+required") and the message after two checks said our math and its quotes disagree: they had not met. A single failed check is in the public record and the channel's gate, not in a
 message: of 19 checks from 15.10 14:20 to 16.10 08:20 UTC, five failed, each told hourly: two Cantex
 429s and a Tradecraft 503 (what the second ask is for) and two Cantex gaps of 1.2 and 1.7 bp on 2 of
 72 trades. Size alone is no sign: on 16.10 08:49 cETH->CC $100 was 31.6 bp off and agreed to the
@@ -55,7 +59,8 @@ SIZES_USD = (100, 1_000, 10_000)
 MIN_POOL_USD = 20_000   # a pool this deep or more is checked (twice its CC side)
 GAP_BP = Decimal(1)     # ours and the venue's agree to the last digit when the math is the same
 MAX_POOLS = 12          # per venue, the deepest first
-REPEATS = 2             # a venue failing this many checks in a row is told
+REPEATS = 2             # the same trade off its venue's quote this many checks in a row is told
+DOWN_REPEATS = 24       # a venue's quote engine not answering this many hourly checks in a row (a day)
 RETRY_AFTER_S = 60      # a venue that did not answer is asked again this long after
 ALERTS = "quotecheck_alerts.json"
 NO_KEYS = "no Cantex keys on this machine"
@@ -65,6 +70,25 @@ UNCHECKED = {"poolparty": "it publishes no quote",
              "temple": "an order book: the book we walk is its own",
              "rocky": "an order book: the book we walk is its own",
              "kora": "an order book: the book we walk is its own"}
+
+
+def _why(exc: BaseException) -> str:
+    """Why a venue was not checked, in the venue's own words where it gave any: an HTTP error names the
+    status, the path and the error the venue's body carries, not httpx's boilerplate with its link."""
+    resp = getattr(exc, "response", None)
+    if resp is not None and isinstance(getattr(resp, "status_code", None), int):
+        try:
+            body = resp.json()
+            said = body.get("error") or body.get("message") if isinstance(body, dict) else None
+        except ValueError:
+            said = None
+        said = said or resp.text.strip() or resp.reason_phrase
+        try:
+            where = f" on {resp.request.url.path}"
+        except RuntimeError:  # a response built without its request
+            where = ""
+        return f"HTTP {resp.status_code}{where}: {said}"[:200]
+    return f"{type(exc).__name__}: {exc}"[:200]
 
 
 def _gap_bp(ours: Decimal, theirs: Decimal) -> float | None:
@@ -277,16 +301,17 @@ def alerts(record: dict, prev: dict) -> tuple[str | None, dict]:
     streak, told = dict(prev.get("streak") or {}), set(prev.get("told") or [])
     before = prev.get("trades") or {}
     trades = {_trade(r): before.get(_trade(r), 0) + 1 for r in record["rows"] if not r["ok"]}
-    lines = []
+    lines, gaps, downs = [], False, False
     for v, s in record["venues"].items():
         if v in UNCHECKED:
             continue
         down = _failure(v, s, record["rows"]) if s.get("status") == "not checked" else None
         streak[v] = streak.get(v, 0) + 1 if down else 0
         held = [r for r in record["rows"] if r["venue"] == v and not r["ok"] and trades[_trade(r)] >= REPEATS]
-        if v not in told and down and streak[v] >= REPEATS:
-            lines.append(f"{down}; {streak[v]} checks in a row")
+        if v not in told and down and streak[v] >= DOWN_REPEATS:
+            lines.append(f"{down}; its quote engine has not answered {streak[v]} hourly checks in a row")
             told.add(v)
+            downs = True
         elif v not in told and held:
             worst = max(abs(r["gap_bp"]) for r in held if r["gap_bp"] is not None) if any(
                 r["gap_bp"] is not None for r in held) else 0.0
@@ -294,13 +319,18 @@ def alerts(record: dict, prev: dict) -> tuple[str | None, dict]:
                          f"in a row, largest {worst:.1f} bp ("
                          + html.escape(", ".join(f"{r['trade']} ${r['size_usd']:,}" for r in held[:4])) + ")")
             told.add(v)
+            gaps = True
         elif v in told and s.get("status") == "ok":
             told.discard(v)
             lines.append(f"{v}: agrees again, {s['agree']} of {s['checked']} trades")
     text = "<b>cantonvenues.com quote check</b>\n" + "\n".join(lines) if lines else None
-    if text and any("agrees again" not in line for line in lines):
+    if gaps:
         text += ("\nOur pool math and the venue's quote engine disagree: a price on the site may be off. "
                  "What to do: open a Canton session so it gets looked at.")
+    if downs:
+        text += ("\nNothing was compared, so nothing is known to be off: the site prices the venue's pools "
+                 "from their reserves as before, and a pool that stops trading drops out on its own. Nothing "
+                 "for you to do: one message when it answers again.")
     return text, {"streak": streak, "trades": trades, "told": sorted(told)}
 
 
@@ -309,7 +339,7 @@ async def _twice(venue: str, ask):
     try:
         return await ask()
     except Exception as exc:  # noqa: BLE001
-        log.warning("%s: %s; asking again in %d s", venue, f"{type(exc).__name__}: {exc}"[:200], RETRY_AFTER_S)
+        log.warning("%s: %s; asking again in %d s", venue, _why(exc), RETRY_AFTER_S)
     await asyncio.sleep(RETRY_AFTER_S)
     return await ask()
 
@@ -320,13 +350,13 @@ async def run(api: Path, state: Path, dry: bool) -> dict:
     try:
         rows += await _twice("tradecraft", lambda: _tradecraft(cc_usd))
     except Exception as exc:  # noqa: BLE001
-        failed["tradecraft"] = f"{type(exc).__name__}: {exc}"[:200]
+        failed["tradecraft"] = _why(exc)
     if os.getenv("CANTEX_OPERATOR_KEY"):
         try:
             got, fees = await _twice("cantex", lambda: _cantex(cc_usd))
             rows += got
         except Exception as exc:  # noqa: BLE001
-            failed["cantex"] = f"{type(exc).__name__}: {exc}"[:200]
+            failed["cantex"] = _why(exc)
     else:
         failed["cantex"] = NO_KEYS
     os_fees: dict[str, Decimal] = {}
@@ -336,7 +366,7 @@ async def run(api: Path, state: Path, dry: bool) -> dict:
             rows += got
             os_fees = oneswap_fees(got)
         except Exception as exc:  # noqa: BLE001
-            failed["oneswap"] = f"{type(exc).__name__}: {exc}"[:200]
+            failed["oneswap"] = _why(exc)
     else:
         failed["oneswap"] = NO_ONESWAP_KEY
     now = int(time.time())

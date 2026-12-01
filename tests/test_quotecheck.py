@@ -231,15 +231,45 @@ def _told(*checks):
     return out
 
 
-def test_one_failed_check_is_not_told_and_two_in_a_row_are_told_once():
+def test_one_failed_check_is_not_told_and_a_day_without_answers_is_told_once():
     ok, gap, down = _record(cantex="ok"), _record(cantex="gap"), _record(cantex="down")
     # 16.10 06:20 and 08:20 UTC: one gap, then a pass: nothing
     assert _told(ok, gap, ok) == [None, None, None]
-    # a venue that does not answer twice: told on the second, once, then once when it agrees again
-    sent = _told(gap, down, down, down, ok, ok)
-    assert sent[0] is None and sent[1] is None and sent[3] is None and sent[5] is None
-    assert "cantex: not checked (VenueRequestError: API error 429); 2 checks in a row" in sent[2]
-    assert sent[4] == "<b>cantonvenues.com quote check</b>\ncantex: agrees again, 72 of 72 trades"
+    # a venue that does not answer: told once after a day of hourly checks, then once when it agrees again
+    day = qc.DOWN_REPEATS
+    sent = _told(gap, *[down] * (day + 1), ok, ok)
+    assert sent[:day] == [None] * day and sent[day + 1] is None and sent[-1] is None
+    assert f"cantex: not checked (VenueRequestError: API error 429); its quote engine has not answered " \
+           f"{day} hourly checks in a row" in sent[day]
+    assert "Nothing for you to do" in sent[day] and "disagree" not in sent[day]
+    assert sent[day + 2] == "<b>cantonvenues.com quote check</b>\ncantex: agrees again, 72 of 72 trades"
+
+
+def test_a_venue_that_refuses_to_quote_is_not_called_a_disagreement():
+    """1 Dec 2026 17:20 UTC: OneSwap's quote engine answered 400 on every pool ("network fee unavailable:
+    measured swap traffic is required"); two checks later the owner read "our pool math and the venue's
+    quote engine disagree: a price on the site may be off", with httpx's boilerplate and its link for
+    the reason. Nothing had been compared."""
+    import httpx
+    req = httpx.Request("POST", "https://api.oneswap.cc/swapv2/api/rt/pool/rt-u8y4x7/quote")
+    resp = httpx.Response(400, json={"error": "network fee unavailable: measured swap traffic is required"},
+                          request=req)
+    why = qc._why(httpx.HTTPStatusError("Client error '400 Bad Request'", request=req, response=resp))
+    assert why == ("HTTP 400 on /swapv2/api/rt/pool/rt-u8y4x7/quote: "
+                   "network fee unavailable: measured swap traffic is required")
+    assert qc._why(httpx.HTTPStatusError("x", request=req, response=httpx.Response(503, text="no server",
+                                                                                 request=req))) \
+        == "HTTP 503 on /swapv2/api/rt/pool/rt-u8y4x7/quote: no server"
+    assert qc._why(RuntimeError("API error 429")) == "RuntimeError: API error 429"
+    refused = qc.summarise([], {"oneswap": why}, {}, 1)
+    sent = _told(*[refused] * qc.DOWN_REPEATS)
+    assert sent[:-1] == [None] * (qc.DOWN_REPEATS - 1)
+    assert "oneswap: not checked (HTTP 400 on /swapv2/api/rt/pool/rt-u8y4x7/quote: network fee unavailable" in sent[-1]
+    assert "disagree" not in sent[-1] and "may be off" not in sent[-1] and "mozilla" not in sent[-1]
+    # a gap that holds on one venue while another does not answer: each says its own thing
+    both = _told(*[_record(cantex="gap", tradecraft="down")] * qc.DOWN_REPEATS)
+    assert "disagree" in both[1] and "Nothing for you to do" not in both[1]
+    assert "Nothing for you to do" in both[-1] and "disagree" not in both[-1]
 
 
 def test_a_different_trade_off_on_each_check_is_not_told_and_the_same_trade_twice_is():
@@ -283,12 +313,13 @@ def test_a_venue_that_does_not_answer_is_asked_again(monkeypatch):
         asyncio.run(qc._twice("tradecraft", down))
 
 
-def test_the_run_keeps_the_count_between_checks_and_sends_only_on_the_second(tmp_path, monkeypatch):
+def test_the_run_keeps_the_count_between_checks_and_sends_only_when_it_is_reached(tmp_path, monkeypatch):
     api, state = tmp_path / "api", tmp_path / "state"
     api.mkdir()
     state.mkdir()
     (api / "summary.json").write_text(json.dumps({"cc_usd": "0.106"}))
     monkeypatch.setattr(qc, "RETRY_AFTER_S", 0)
+    monkeypatch.setattr(qc, "DOWN_REPEATS", 2)  # a day of hourly checks, two here
     monkeypatch.delenv("CANTEX_OPERATOR_KEY", raising=False)
     monkeypatch.delenv("ONESWAP_SDK_KEY", raising=False)
     sent = []
@@ -300,4 +331,4 @@ def test_the_run_keeps_the_count_between_checks_and_sends_only_on_the_second(tmp
     asyncio.run(qc.run(api, state, dry=False))
     assert sent == [] and json.loads((state / qc.ALERTS).read_text())["streak"]["tradecraft"] == 1
     asyncio.run(qc.run(api, state, dry=False))
-    assert len(sent) == 1 and "tradecraft: not checked" in sent[0] and "2 checks in a row" in sent[0]
+    assert len(sent) == 1 and "tradecraft: not checked" in sent[0] and "2 hourly checks in a row" in sent[0]
