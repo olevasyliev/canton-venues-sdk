@@ -1810,7 +1810,7 @@ def venue_series(slug: str, f: dict, hist: dict, own_days: list[dict] | None = N
     h = hist.get("hourly") or {}
     ts = h.get("t") or []
     cols = (h.get("venues") or {}).get(slug) or {}
-    for key, title in (("tvl", "Liquidity in pools"), ("spot_volume", "Spot volume, last 24 hours"),
+    for key, title in (("tvl", "Pool reserves"), ("spot_volume", "Spot volume, last 24 hours"),
                        ("perp_volume", "Perps volume, last 24 hours"), ("open_interest", "Open interest")):
         if f.get(key) is None or (key == "spot_volume" and len(pts) >= MIN_DAILY_POINTS):
             continue
