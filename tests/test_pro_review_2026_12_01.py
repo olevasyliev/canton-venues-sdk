@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "canton_venues"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import channel  # noqa: E402
 import model as m  # noqa: E402
 import spread_study  # noqa: E402
 import venue_pages as vp  # noqa: E402
@@ -63,3 +64,11 @@ def test_a_tokens_depth_and_reserves_are_two_figures_and_a_pool_not_trading_is_i
         assert set(t["venues_trading"]) == set(live)
         assert t["depth_1pct_usd"] == round(sum(x["depth_1pct_usd"] or 0 for x in live.values()), 2)
         assert t["reserves_usd"] == round(sum(x["liquidity_usd"] for x in live.values() if "market" not in x), 2)
+
+
+def test_the_weekly_execution_post_says_when_a_venues_fee_stopped_being_assumed():
+    # hours before 1 Dec 2026 charged Kora and Rocky an assumed 1.5 CC; the week's post says so, then none
+    t = 1796125056  # 1 Dec 2026, 11:37 UTC
+    st = {"assumed": [], "fee": None, "until": [("Kora", t), ("Rocky", t)]}
+    assert channel.assumed_fee_note(st) == "; Kora and Rocky: network fee assumed at 1.5 CC until 1 Dec, none since"
+    assert channel.assumed_fee_note({"assumed": [], "fee": None, "until": []}) == ""

@@ -1011,7 +1011,7 @@ function feeTaken(r, v) {
   const f = (D.execution.network_fee || {})[v], usd = (r.fee_usd || {})[v], cc = D.summary?.cc_usd;
   if (usd == null) return `Network fee per trade: ${feeNote(v)}`;
   const two = (r.swaps || {})[v] === 2 ? ", its two swaps together" : "";
-  const what = usd === 0 ? "none" : `${money(usd)}${cc ? ` (${amt(usd / cc)} CC)` : ""}${two}`;
+  const what = usd === 0 ? "none" : `${money(usd)}${cc ? ` (${(usd / cc).toFixed(2)} CC)` : ""}${two}`;
   return `Network fee taken off: ${what}${f?.source && usd !== 0 ? `. ${f.source}` : f?.source ? ` (${f.source.replace(/^none per trade: /, "")})` : ""}`;
 }
 function renderExecution() {

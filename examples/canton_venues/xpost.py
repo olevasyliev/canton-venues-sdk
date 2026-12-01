@@ -141,8 +141,11 @@ def execution(samples: list[dict], checked: set[str] | None = None) -> XPost | N
     short = f" Buys and sells checked every hour{hours}, pool fees, price impact and network fees included{fee}"
     live = f"\n\nLive: {SHORT_SITE}/#execution"
     # the method and an assumed fee go first; a venue added this week goes in only where it fits
+    # the fee note alone before nothing: a window whose venues' fee changed says so even when the method is cut
+    fee_only = f" {note[0].upper()}{note[1:]}." if note else ""
     options = [f"The runner-up returned a median {edges}.{a}{b}{live}"
-               for a, b in ((joined, method), ("", method), (joined, short), ("", short), (joined, ""), ("", ""))]
+               for a, b in ((joined, method), ("", method), (joined, short), ("", short), ("", fee_only),
+                            (joined, ""), ("", ""))]
     reply = next((r for r in options if _fits(r)), options[-1])
     return XPost("execution", text, reply) if _fits(text, reply) else None
 

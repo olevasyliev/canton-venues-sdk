@@ -334,7 +334,15 @@ def execution_stats(samples: list[dict], checked: set[str] | None = None) -> dic
     compared = {v for s in samples for v in _compared(s)}
     assumed = sorted(NAMES.get(v, v) for v, f in fees.items()
                      if f.get("basis") == "assumed" and (v in compared or not compared))
-    return {"span": _span(samples[-1]["t"] - samples[0]["t"]), "rows": rows, "assumed": assumed,
+    # a venue whose fee was assumed in some of the window's hours and is not now (Kora and Rocky, 1 Dec 2026:
+    # an assumed 1.5 CC, then none per trade): its earlier hours carried the assumption, said with the date
+    was: dict[str, int] = {}
+    for s in kept:
+        for v, f in (s.get("network_fee") or {}).items():
+            if f.get("basis") == "assumed" and v in compared and (fees.get(v) or {}).get("basis") != "assumed":
+                was[v] = max(was.get(v, 0), s["t"])
+    until = [(NAMES.get(v, v), t) for v, t in sorted(was.items(), key=lambda x: NAMES.get(x[0], x[0]))]
+    return {"span": _span(samples[-1]["t"] - samples[0]["t"]), "rows": rows, "assumed": assumed, "until": until,
             "fee": next((f for f in fees.values() if f.get("basis") == "assumed"), None) if assumed else None,
             "joined": joined, "hours": (len(kept), len(samples)), "named_today": checked is not None,
             "other": any(v == OTHER for _, ranked, _ in rows for v, _ in ranked)}
@@ -379,11 +387,17 @@ def joined_note(st: dict, short: bool = False) -> list[str]:
 def assumed_fee_note(st: dict) -> str:
     """"; Rocky publishes no network fee, so its fee is assumed at 1.5 CC", or "" when none is assumed."""
     assumed, each = st["assumed"], st["fee"]
-    if not assumed:
-        return ""
-    n = (", ".join(assumed[:-1]) + " and " + assumed[-1]) if len(assumed) > 1 else assumed[0]
-    verb, own = ("publish", "theirs") if len(assumed) > 1 else ("publishes", "its fee")
-    return f"; {n} {verb} no network fee, so {own} is assumed at {each['point']:g} {each['unit'].upper()}"
+    out = ""
+    if assumed:
+        n = (", ".join(assumed[:-1]) + " and " + assumed[-1]) if len(assumed) > 1 else assumed[0]
+        verb, own = ("publish", "theirs") if len(assumed) > 1 else ("publishes", "its fee")
+        out = f"; {n} {verb} no network fee, so {own} is assumed at {each['point']:g} {each['unit'].upper()}"
+    if until := st.get("until"):
+        names = [x for x, _ in until]
+        n = (", ".join(names[:-1]) + " and " + names[-1]) if len(names) > 1 else names[0]
+        day = datetime.fromtimestamp(max(t for _, t in until), UTC).strftime("%-d %b")
+        out += f"; {n}: network fee assumed at 1.5 CC until {day}, none since"
+    return out
 
 
 def execution_post(samples: list[dict], checked: set[str] | None = None) -> Post | None:

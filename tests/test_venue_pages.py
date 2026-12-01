@@ -335,7 +335,7 @@ def test_token_tile_names_the_tokens_and_a_listing_venue_its_own_markets():
     assert tiles["Markets"]["names"] == ["CBTC", "CC", "eXAU"] and tiles["Markets"]["n"] == "3 traded in the last 24h"
     # in place of the keyed book's depth: its share and its largest market, computed
     assert tiles["Largest market"]["v"] == "$17.1M" and tiles["Largest market"]["n"] == "CBTC/USDCx, 24h"
-    assert tiles["Share of spot volume"]["n"] == "of Canton DEX spot volume"
+    assert tiles["Share of spot volume"]["n"] == "of the spot volume Canton DEXes report"
     assert not any("excluded" in p["n"] or "we price" in p["k"].lower() for p in vp.stats(f["temple"]))
     assert any("we price 1 of them as tokens (CBTC)" in m for m in f["temple"]["method"])
     # many names: four at most, then a count of the rest

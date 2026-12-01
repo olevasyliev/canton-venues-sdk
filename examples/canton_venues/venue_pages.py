@@ -767,7 +767,8 @@ def _leads(f, i, perp_id, name_of, rows, llama, spot_vol, kind_vol, perp_vol, tv
                      "short": short or _short(title), "big": big if big is not None else short_money(value),
                      "cap": cap if cap is not None else sub})
 
-    share = f"{round(f['spot_share'] * 100)}% of Canton DEX spot volume" if f.get("spot_share") else ""
+    # of the venues that publish a 24h figure (OneSwap does not): "the spot volume Canton DEXes report"
+    share = f"{round(f['spot_share'] * 100)}% of the spot volume Canton DEXes report" if f.get("spot_share") else ""
     if f.get("spot_volume") and (r := _lead(spot_vol, i)):
         sc = where("spot_volume", i)
         add("spot_volume", "The largest spot venue on Canton" if sc == "canton" else "The largest spot venue",
@@ -1146,10 +1147,10 @@ def perp_tile(f: dict) -> dict:
 
 
 def spot_share_text(f: dict) -> str:
-    """"82% of Canton DEX spot volume": the venue's share of the spot volume of every Canton DEX with
-    public market data (we track all of it). Empty under 1%."""
+    """"82% of the spot volume Canton DEXes report": the venue's share of the 24h spot volume of every Canton
+    DEX that publishes one (OneSwap does not). Empty under 1%."""
     s = f.get("spot_share")
-    return f"{s * 100:.0f}% of Canton DEX spot volume" if s and s >= 0.01 else ""
+    return f"{s * 100:.0f}% of the spot volume Canton DEXes report" if s and s >= 0.01 else ""
 
 
 def stats(f: dict) -> list[dict]:
@@ -1174,7 +1175,7 @@ def stats(f: dict) -> list[dict]:
         # volume and its largest market take its place
         if f.get("spot_share"):
             out.append({"k": "Share of spot volume", "v": f"{f['spot_share'] * 100:.0f}%", "m": "share",
-                        "n": "of Canton DEX spot volume"})
+                        "n": "of the spot volume Canton DEXes report"})
         if big := largest_market(f):
             out.append({"k": "Largest market", "v": short_money(big[1]), "m": "market", "n": f"{big[0]}, 24h"})
     elif f.get("deepest") and f["deepest"]["usd"]:
