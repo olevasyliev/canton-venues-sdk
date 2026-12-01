@@ -783,7 +783,8 @@ def test_best_price_table_reads_per_token_and_size(tmp_path):
     assert not re.search(r"\d of \d", " ".join(text.parts))  # no "2 of 6" tallies
 
 
-def test_venue_history_series():
+def test_venue_history_series(monkeypatch):
+    monkeypatch.setattr(vp, "LONG_HISTORY_S", 0)  # a three-day history is drawn here; the 60-day rule is below
     dex = {"totalDataChartBreakdown": [[T - 86400, {"Temple": 30.0, "Cantex": 10.0}],
                                        [T, {"Temple": 20.0, "Cantex": 20.0, "Other": 10.0}]]}
     per, total = vh.llama_daily(dex, T)
@@ -832,7 +833,8 @@ def _hist(n_hourly: int, n_daily: int) -> dict:
             "daily_total": [[t, 100.0] for t, _ in days]}
 
 
-def test_a_history_panel_draws_only_once_it_is_a_line(tmp_path):
+def test_a_history_panel_draws_only_once_it_is_a_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(vp, "LONG_HISTORY_S", 0)
     """No "recording since" placeholders: a series under its minimum is left out, and the History
     heading with it; the same pages grow their panels by themselves as readings accrue."""
     pytest.importorskip("PIL")
@@ -944,7 +946,10 @@ def test_no_venue_page_has_right_now_or_perpetuals_and_every_other_section_stays
         f = facts[slug]
         want = (["Overview", f"Share {f['name']}"] + (["History"] if f["series"] else [])
                 + ([f"Where {f['name']} is the best price"] if f["quotes"] else [])
-                + (["Tokens"] if f["tokens"] else []) + (["Pools"] if f.get("pools") else [])
+                + (["Tokens"] if f["tokens"] else [])
+                + (["Fee APR for liquidity providers"] if any(
+                    p.get("fee_apr") is not None and p["tvl_usd"] >= 1000 and not p.get("not_trading_since")
+                    for p in f.get("pools") or []) else [])
                 + [f"How we track {f['name']}"])
         assert _h2(page) == want, slug
     assert {"rocky", "ekiden", "canborsa", "tradecraft", "temple", "pool-party"} <= set(pages)
@@ -1056,7 +1061,8 @@ def test_the_broadest_fact_leads():
     assert all((rule, scope) in vp.SCORE for rule in vp.CATEGORIES for scope in ("read",))
 
 
-def test_no_outside_list_is_named_in_public_copy_but_its_charts_are_credited(tmp_path):
+def test_no_outside_list_is_named_in_public_copy_but_its_charts_are_credited(tmp_path, monkeypatch):
+    monkeypatch.setattr(vp, "LONG_HISTORY_S", 0)
     pytest.importorskip("PIL")
     d = {**data(), "history": _hist(vp.MIN_HOURLY_POINTS, vp.MIN_DAILY_POINTS)}
     vp.build(tmp_path, d, T)
@@ -1706,7 +1712,7 @@ def test_a_venue_whose_feed_stood_still_keeps_its_page_marked_not_read(tmp_path)
     intent = parse_qs(urlparse(next(h for h in _links(page) if "intent/post" in h)).query)["text"][0]
     assert "$" not in intent and "Not read: its public feed has stood still since 9 Sep 2026" in intent
     # the figures of the last read stay, dated by the line above; a zero volume is shown as unknown
-    assert 'id="overview"' in page and ">unknown</div>" in page and "<h2>Pools</h2>" in page
+    assert 'id="overview"' in page and ">unknown</div>" in page
     # listed on the venues index, marked, with no figure
     idx = (tmp_path / "venues" / "index.html").read_text()
     row = idx.split('data-href="pool-party/"', 1)[1].split("</tr>", 1)[0]
@@ -1776,3 +1782,23 @@ def test_the_venues_index_ranks_every_row_by_its_place(tmp_path):
     idx = (tmp_path / "venues" / "index.html").read_text()
     ranks = re.findall(r'<td class="l rank num">(\d*)</td>', idx)
     assert ranks == [str(k) for k in range(1, len(ranks) + 1)]
+
+
+def test_a_daily_history_that_repeats_the_overviews_thirty_days_is_not_drawn_twice():
+    # the Overview draws the last 30 days; History's daily chart only where it reaches 60 days back (1 Dec 2026)
+    f = vp.facts(data())["temple"]
+    short = [{"t": T - k * 86400, "usd": 10.0} for k in range(40)]
+    long = [{"t": T - k * 86400, "usd": 10.0} for k in range(70)]
+    assert vp.venue_series("temple", f, {}, short) == []
+    assert vp.venue_series("temple", f, {}, long)[0]["kind"] == "daily"
+
+
+def test_the_second_pools_table_is_fee_apr_only_not_the_overviews_reserves_again(tmp_path):
+    pytest.importorskip("PIL")
+    pages = _ov_build(tmp_path, ov_data())
+    for slug, page in pages.items():
+        assert "<h2>Pools</h2>" not in page, slug
+    tc = pages["tradecraft"]
+    if "<h2>Fee APR for liquidity providers</h2>" in tc:
+        block = tc.split("<h2>Fee APR for liquidity providers</h2>", 1)[1].split("</section>", 1)[0]
+        assert "Reserves" not in block and "Volume" not in block

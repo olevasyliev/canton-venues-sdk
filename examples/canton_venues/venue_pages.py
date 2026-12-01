@@ -1766,6 +1766,7 @@ def _day(t: int) -> str:
 # when no panel qualifies); it appears by itself as the readings accrue.
 MIN_HOURLY_POINTS = 24
 MIN_DAILY_POINTS = 3
+LONG_HISTORY_S = 60 * 86400  # a daily history shorter than this repeats the Overview's 30 days
 
 
 def venue_series(slug: str, f: dict, hist: dict, own_days: list[dict] | None = None) -> list[dict]:
@@ -1799,7 +1800,9 @@ def venue_series(slug: str, f: dict, hist: dict, own_days: list[dict] | None = N
         sub = f"Each day's volume, from {f['name']}'s own record, since {_day(pts[0][0])}." if pts else ""
     else:
         sub = f"Each day's volume since {_day(pts[0][0])}, from an outside daily record (credited below)." if pts else ""
-    if len(pts) >= MIN_DAILY_POINTS:
+    # the Overview already draws the last 30 days: History's daily chart only where it reaches at least 60 days
+    # back (Kora's 8 days and Tradecraft's two months drew the same bars twice, 1 Dec 2026)
+    if len(pts) >= MIN_DAILY_POINTS and pts[-1][0] - pts[0][0] >= LONG_HISTORY_S:
         # the source is credited once, in the page's method notes (``HISTORY_CREDIT``), not here; the share of
         # Canton's volume is gone (1 Dec 2026): its outside total left Kora out, so it read 93% beside a 71% headline
         out.append({"kind": "daily", "title": "Volume by day", "source": "defillama" if outside else "own",
@@ -2111,18 +2114,17 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
     {tables}
   </section>""")
 
-    if f.get("pools"):
-        rows = [[(f"<b>{e(p['pair'])}</b>" if p.get("priced", True)
-                  else f'<b>{e(p["pair"])}</b><span class="muted"> (not priced)</span>')
-                 + ('<span class="muted"> (not trading)</span>' if p.get("not_trading_since") else ""),
-                 money(p["tvl_usd"]), money(p.get("volume_24h_usd")),
-                 NA if p.get("fee") is None else f"{p['fee'] * 100:.2f}%",
-                 NA if p.get("fee_apr") is None else f"{p['fee_apr'] * 100:.1f}%"]
-                for p in f["pools"] if p["tvl_usd"] >= 100][:20]
+    # what the Overview does not show: what each pool pays its liquidity providers. Until 1 Dec 2026 this was a
+    # second "Pools" table repeating the Overview's reserves and volume (a reviewer read two Pools blocks)
+    earning = sorted((p for p in f.get("pools") or [] if p.get("fee_apr") is not None and p["tvl_usd"] >= 1000
+                      and not p.get("not_trading_since")), key=lambda p: -p["fee_apr"])[:20]
+    if earning:
+        rows = [[f"<b>{e(p['pair'])}</b>", NA if p.get("fee") is None else f"{p['fee'] * 100:.2f}%",
+                 f"{p['fee_apr'] * 100:.1f}%"] for p in earning]
         parts.append(f"""  <section class="block">
-    <h2>Pools</h2>
-    <p class="sub">Pools by reserves: a CC pool is twice its CC reserve at our CC price, so it counts even when we cannot price its other token; a pool of two other tokens is both sides at our prices (twice the side we price). Reserves are not depth: what a pool trades near its price is in the Overview. Fee APR is the last 24h of the providers' part of the fees over reserves, annualised.</p>
-    <div class="panel">{_table([("Pool", "l"), ("Reserves", ""), ("Volume (24h)", ""), ("Fee", ""), ("Fee APR", "")], rows)}</div>
+    <h2>Fee APR for liquidity providers</h2>
+    <p class="sub">Each trading pool of $1K or more, highest first: the last 24 hours of the providers' part of its fees over its reserves, annualised. Rewards and price moves are not included.</p>
+    <div class="panel">{_table([("Pool", "l"), ("Fee", ""), ("Fee APR", "")], rows)}</div>
   </section>""")
 
 
