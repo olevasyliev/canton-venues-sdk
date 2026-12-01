@@ -68,7 +68,7 @@ TERMS = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Terms</p>
     <p>Figures are computed automatically and can be wrong, late or incomplete; each page states its method and sources. Check a price on the venue itself before you trade. The service is provided as is, without warranty, and to the extent the law allows, its operator is not liable for losses that come from using it.</p>
 
     <h2>Using the data</h2>
-    <p>The open API, the MCP server and the site are free to use for any purpose, including in commercial products. Please credit Canton Venues (cantonvenues.com) where you show the data. Keep within the limits (computed answers such as quotes and trade checks: 30 a minute per IP address), and don't try to get around them or overload the service. Paid plans (<a href="/pricing/">pricing</a>) are governed by the agreement for each plan; they never take anything away from the free API.</p>
+    <p>The open API, the MCP server and the site are free to use for any purpose, including in commercial products. Please credit Canton Venues (cantonvenues.com) where you show the data. Keep within the limits (computed answers such as quotes and trade checks: 30 a minute per IP address), and don't try to get around them or overload the service. Paid plans (<a href="/pricing/">pricing</a>) are set out in a short written agreement we send with the payment details, for each customer; they never take anything away from the free API.</p>
 
     <h2>Venues</h2>
     <p>Venue names and marks belong to their owners. A venue listed here has not necessarily endorsed Canton Venues, and no venue can pay for its place in the rankings.</p>

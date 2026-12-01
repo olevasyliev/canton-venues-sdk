@@ -92,6 +92,8 @@ button { font: inherit; color: inherit; }
 .gstrip .wrap { display: flex; gap: 22px; align-items: center; height: 38px; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
 .gstrip b { color: var(--accent); font-weight: 600; }
 .gstrip .sp { margin-left: auto; color: var(--text-3); }
+/* on a phone the strip scrolls: its right edge fades so a figure is never read cut in half */
+@media (max-width: 720px) { .gstrip .wrap { -webkit-mask-image: linear-gradient(to right, #000 85%, transparent); mask-image: linear-gradient(to right, #000 85%, transparent); padding-right: 24px; } }
 
 /* header */
 .head { border-bottom: 1px solid var(--line); background: var(--bg); position: sticky; top: 0; z-index: 10; }
@@ -297,8 +299,8 @@ td.note { color: var(--text-2); font-size: 13px; white-space: normal; min-width:
 
 /* api */
 .apigrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 32px; }
-.apigrid div { display: grid; grid-template-columns: 13em 1fr; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
-.apigrid a { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+.apigrid div { display: grid; grid-template-columns: 16.5em 1fr; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.apigrid a { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
 .apigrid span { color: var(--text-2); }
 pre.curl { margin: 16px 0 0; font: 12.5px/1.6 ui-monospace, Menlo, monospace; color: var(--text); background: var(--bg-2); border-radius: 10px; padding: 14px 16px; overflow-x: auto; }
 
@@ -479,7 +481,7 @@ body:not(.tv) #tokenview { display: none; }
 
   <section class="block" id="perps">
     <h2>Perpetuals</h2>
-    <p class="sub">Every perp market on Rocky and Ekiden, and Canborsa's six USDCx markets with an outside spot price. Basis is the perp price over the outside spot price (CoinGecko for BTC, ETH and HYPE; gold and silver against Ekiden's spot index; CC against its Canton price). Ekiden basis uses its mark price. Funding is each venue's rate scaled to one hour (Ekiden's is set every 10 minutes, Canborsa's every hour). Spread is the best ask minus the best bid, as a share of mid. A dash: the venue does not publish that figure (Rocky's funding and open interest, Canborsa's open interest). Canborsa publishes no 24h volume, only 30 days.</p>
+    <p class="sub">Every perp market on Rocky and Ekiden, and Canborsa's six USDCx markets with an outside spot price. Basis is the perp price over the outside spot price (CoinGecko for BTC, ETH and HYPE; CC against its Canton price; Ekiden's gold and silver have no basis here, since their only spot price is Ekiden's own index, which their mark follows). Ekiden basis uses its mark price. Funding is each venue's rate scaled to one hour (Ekiden's is set every 10 minutes, Canborsa's every hour). Spread is the best ask minus the best bid, as a share of mid. A dash: the venue does not publish that figure (Rocky's funding and open interest, Canborsa's open interest). Canborsa publishes no 24h volume, only 30 days.</p>
     <div class="panel"><div class="tablewrap"><table id="perptable"></table></div></div>
   </section>
 
@@ -584,7 +586,7 @@ function amt(v) {
   return v.toLocaleString("en-US", { maximumFractionDigits: d, minimumFractionDigits: Math.min(d, 2) });
 }
 const pctAbs = (f, d = 2) => f == null || !isFinite(f) ? "–" : Math.abs(f * 100).toFixed(d) + "%";
-const pct = (f, d = 2) => f == null || !isFinite(f) ? "–" : (f > 0 ? "+" : f < 0 ? "-" : "") + pctAbs(f, d);
+const pct = (f, d = 2) => f == null || !isFinite(f) ? "–" : (Math.abs(f * 100) < 0.5 * Math.pow(10, -d) ? "" : f > 0 ? "+" : "-") + pctAbs(f, d);
 const tone = (f) => f == null ? "flat" : f > 0.00005 ? "up" : f < -0.00005 ? "down" : "flat";
 const chg = (f) => `<span class="chg ${tone(f)}">${pctAbs(f)}</span>`;
 const usdSize = (v) => v >= 1000 ? "$" + (v / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "K" : "$" + Math.round(v);
@@ -594,10 +596,13 @@ function icon(t, size = 24) {
   if (t.image) return `<img class="ico" src="${esc(t.image)}" alt="" width="${size}" height="${size}" loading="lazy">`;
   return `<span class="ico ph" style="width:${size}px;height:${size}px">${esc(String(t.symbol || "?").replace(/^[a-z]/, "").slice(0, 2).toUpperCase())}</span>`;
 }
-function spark(vals, w = 136, h = 44) {
+function spark(vals, w = 136, h = 44, peg = false) {
   // fewer than a day of points draws a trend that is not there
   if (!vals || vals.length < 24) return `<svg class="spark" width="${w}" height="${h}"></svg>`;
-  const lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1;
+  // a dollar token on a fixed $0.99 to $1.01 scale: auto-scaled, a 0.1% wobble drew like a crash (1 Dec 2026)
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (peg) { lo = Math.min(lo, 0.99); hi = Math.max(hi, 1.01); }
+  const span = hi - lo || 1;
   const pts = vals.map((v, i) => `${(i / (vals.length - 1) * w).toFixed(1)},${(h - 3 - (v - lo) / span * (h - 6)).toFixed(1)}`).join(" ");
   const col = vals[vals.length - 1] >= vals[0] ? "var(--up)" : "var(--down)";
   return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
@@ -703,7 +708,7 @@ function renderTable() {
         <td class="num hide-sm">${money(t.volume_24h_usd)}</td>
         <td class="l hide-sm"><span class="venuechips">${chips(t)}</span></td>
         <td class="num hide-sm ${p == null ? "flat" : tone(p)}" style="font-weight:600">${p == null ? "–" : pct(p)}</td>
-        <td class="hide-sm" style="width:150px">${spark(t.spark_7d)}</td></tr>`;
+        <td class="hide-sm" style="width:150px">${spark(t.spark_7d, 136, 44, premOf(t.key)?.kind === "peg")}</td></tr>`;
     }).join("") + "</tbody>";
 }
 
@@ -749,10 +754,11 @@ function renderPremium() {
     const all = list.flatMap((a) => [a.premium, ...Object.values(a.premium_by_venue || {})]).filter((x) => x != null);
     const span = Math.max(0.005, Math.min(0.05, Math.max(0, ...all.map(Math.abs)) * 1.1));
     const pos = (p) => 50 + Math.max(-1, Math.min(1, p / span)) * 50;
-    return `<div class="panel"><h3>${title}</h3><p class="sub">${sub}</p>${list.map((a) => {
+    const sp = (span * 100).toFixed(span < 0.01 ? 2 : 1);
+    return `<div class="panel"><h3>${title}</h3><p class="sub">${sub} The bar runs from -${sp}% to +${sp}%; each dot is one venue (tap or hover for its figure).</p>${list.map((a) => {
       const t = toks.find((x) => x.key === a.key) || { symbol: a.symbol, image: a.key === "CC" ? D.summary.cc_image : null };
       const x = pos(a.premium);
-      const dots = Object.entries(a.premium_by_venue || {}).filter(([, v]) => v != null).map(([v, val]) => `<span class="vd" style="left:${pos(val)}%;background:${VC[v]}"></span>`).join("");
+      const dots = Object.entries(a.premium_by_venue || {}).filter(([, v]) => v != null).map(([v, val]) => `<span class="vd" title="${esc(`${V[v] || v} ${pct(val)}`)}" style="left:${pos(val)}%;background:${VC[v]}"></span>`).join("");
       return `<div class="prow" data-prem="${esc(a.key)}"><span class="name">${icon(t, 22)}<span>${esc(a.symbol)}<br><span class="muted">${a.kind === "peg" ? "vs $1.00" : "vs " + esc(a.reference)}</span></span></span>
         <div class="bar"><span class="axis"></span><span class="fill" style="left:${Math.min(50, x)}%;width:${Math.abs(x - 50)}%;background:${a.premium >= 0 ? "var(--up)" : "var(--down)"}"></span>${dots}</div>
         <span class="val num ${tone(a.premium)}">${pct(a.premium)}</span></div>`;
@@ -761,10 +767,10 @@ function renderPremium() {
   const closed = (D.premium?.assets || []).filter((a) => a.status === "spot market closed").map((a) => a.reference.replace(" spot", ""));
   const quiet = (D.premium?.assets || []).filter((a) => a.status === "traded under $1K in 24h").map((a) => a.symbol);
   $("prem").innerHTML = group("Against an outside market", "BTC, ETH and global CC from CoinGecko; gold and silver against their spot price (Ekiden's index) while the spot market trades." + (closed.length ? ` The ${closed.join(" and ")} spot market is closed now.` : ""), refs) +
-    group("Stablecoins against $1.00", "The Canton price of each dollar token." + (quiet.length ? ` Not shown: ${quiet.map(esc).join(", ")}, traded under $1K in 24h, so their price only follows CC.` : ""), pegs);
+    group("Stablecoins against $1.00", "The Canton price of each dollar token." + (quiet.length ? ` Not shown: ${quiet.map(esc).join(", ")}, traded under $1K in 24h, so ${quiet.length === 1 ? "its price only follows" : "their prices only follow"} CC.` : ""), pegs);
   bindPremTip();
   const top = refs[0];
-  if (top) $("premlead").innerHTML = `Largest gap right now: <b>${esc(top.symbol)}</b> trades <b class="${tone(top.premium)}">${pctAbs(top.premium)} ${top.premium >= 0 ? "above" : "below"}</b> ${esc(top.reference)} on Canton. Positive means Canton pays more, and dots show each venue on its own.`;
+  if (top) $("premlead").innerHTML = `Largest gap against an outside market right now: <b>${esc(top.symbol)}</b> trades <b class="${tone(top.premium)}">${pctAbs(top.premium)} ${top.premium >= 0 ? "above" : "below"}</b> ${esc(top.reference)} on Canton. Positive means Canton pays more, and dots show each venue on its own.`;
 }
 
 function premTipHTML(a) {
@@ -884,18 +890,22 @@ function lineChart(id, pts, fmt, opts = {}) {
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
   const R = 16 + 7 * Math.max(...[Math.min(...ys), Math.max(...ys)].map((v) => fmt(v).length));
   const W = Math.max(280, el.clientWidth), H = opts.h || 240, L = 8, T = 12, B = 24;
-  let lo = Math.min(...ys, opts.zero ? 0 : Infinity), hi = Math.max(...ys, opts.zero ? 0 : -Infinity);
+  let lo = Math.min(...ys, opts.zero || opts.base0 ? 0 : Infinity), hi = Math.max(...ys, opts.zero ? 0 : -Infinity);
   if (hi === lo) { hi += Math.abs(hi) * 0.01 || 1; lo -= Math.abs(lo) * 0.01 || 1; }
-  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const pad = (hi - lo) * 0.08; if (!opts.base0) lo -= pad; hi += pad;
+  // round grid values (1, 2 or 5 x 10^k apart), not quarters of the range ("$13.63M, $24.76M")
+  const st0 = (hi - lo) / 4, mg = Math.pow(10, Math.floor(Math.log10(st0))), q = st0 / mg;
+  const gstep = (q < 1.5 ? 1 : q < 3.5 ? 2 : q < 7.5 ? 5 : 10) * mg;
   const x = (t) => L + (t - xs[0]) / (xs[xs.length - 1] - xs[0] || 1) * (W - L - R), y = (v) => T + (hi - v) / (hi - lo) * (H - T - B);
   const up = ys[ys.length - 1] >= ys[0], col = opts.color || (up ? "var(--up)" : "var(--down)");
   const gaps = xs.slice(1).map((t, i) => t - xs[i]).sort((a, b) => a - b), med = gaps[gaps.length >> 1] || 1;
   const path = pts.map((p, i) => `${i && p[0] - pts[i - 1][0] <= 3 * med ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
   let g = "";
-  for (let i = 0; i <= 3; i++) { const v = lo + (hi - lo) * (i + 0.5) / 4; g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${W - R + 8}" y="${y(v)}" dominant-baseline="central">${fmt(v)}</text>`; }
+  for (let v = Math.ceil(lo / gstep) * gstep; v <= hi + 1e-9; v += gstep) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${W - R + 8}" y="${y(v)}" dominant-baseline="central">${fmt(Math.abs(v) < gstep / 1e6 ? 0 : v)}</text>`;
   if (opts.zero) g += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--text-3)" stroke-dasharray="3 4"/>`;
   const span = xs[xs.length - 1] - xs[0], days = span > 2 * 86400000;
-  for (let i = 0; i <= 4; i++) { const t = xs[0] + span * i / 4; g += `<text x="${x(t)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${new Date(t).toLocaleString("en-GB", days ? { day: "numeric", month: "short", timeZone: "UTC" } : { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })}</text>`; }
+  let prevLab = "";  // a date said once (a short span gave "29 Nov, 29 Nov")
+  for (let i = 0; i <= 4; i++) { const t = xs[0] + span * i / 4, lab = new Date(t).toLocaleString("en-GB", days ? { day: "numeric", month: "short", timeZone: "UTC" } : { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }); if (lab === prevLab) continue; prevLab = lab; g += `<text x="${x(t)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${lab}</text>`; }
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img">${g}<path d="${path}L${x(xs[xs.length - 1])},${H - B}L${x(xs[0])},${H - B}Z" fill="${col}" opacity=".08"/><path d="${path}" fill="none" stroke="${col}" stroke-width="2"/><line class="cur" stroke="var(--text-3)" y1="${T}" y2="${H - B}" style="display:none"/><circle class="curd" r="4" fill="${col}" style="display:none"/></svg><div class="tip" style="display:none"></div>`;
   const svg = el.querySelector("svg"), tip = el.querySelector(".tip"), cur = el.querySelector(".cur"), dot = el.querySelector(".curd");
   svg.addEventListener("mousemove", (e) => {
@@ -905,6 +915,11 @@ function lineChart(id, pts, fmt, opts = {}) {
     tip.style.display = ""; tip.textContent = `${utcDay(p[0] / 1000)} ${new Date(p[0]).toISOString().slice(11, 16)} UTC · ${fmt(p[1])}`;
   });
   svg.addEventListener("mouseleave", () => { tip.style.display = "none"; cur.style.display = "none"; dot.style.display = "none"; });
+}
+// why a token shows no outside price: premium.json's own status for it, else that it has no outside market
+function refWhy(key) {
+  const a = (D.premium?.assets || []).find((x) => x.key === key);
+  return a && a.status && a.status !== "ok" ? a.status : "no outside market we read";
 }
 /* Canton Coin has no row in tokens.json (every pool is against it): its own short view */
 function renderCC(view) {
@@ -943,7 +958,7 @@ function renderToken() {
       <div class="stat" title="Dollars that trade within 1% of the market price, bids and asks together, on every venue that trades it"><div class="k">Depth ±1%</div><div class="v num">${money(t.depth_1pct_usd ?? t.liquidity_usd)}</div></div>
       ${hasPools ? `<div class="stat" title="The whole holdings of its pools at our prices: not what trades near the price"><div class="k">Pool reserves</div><div class="v num">${money(t.reserves_usd ?? 0)}</div></div>` : ""}
       <div class="stat" title="Each venue's own 24h figure (Temple, Kora and Rocky report theirs; pools from their own records; OneSwap publishes none)"><div class="k">Volume (24h)</div><div class="v num">${money(t.volume_24h_usd)}</div></div>
-      <div class="stat"><div class="k">${prem ? (prem.kind === "peg" ? "vs $1.00" : "vs " + esc(prem.reference)) : "Outside reference"}</div><div class="v ${prem ? tone(prem.premium) : "flat"}">${prem ? pct(prem.premium) : "none"}</div></div>
+      <div class="stat"><div class="k">${prem ? (prem.kind === "peg" ? "vs $1.00" : "vs " + esc(prem.reference)) : "Outside reference"}</div><div class="v ${prem ? tone(prem.premium) : "flat"}">${prem ? pct(prem.premium) : `<span class="muted" style="font-size:14px">${esc(refWhy(key))}</span>`}</div></div>
       <div class="stat" title="Venues that trade it now; a pool marked not trading does not count"><div class="k">Venues</div><div class="v">${nLive}</div></div>
     </div>
     <div class="grid2" style="${prem ? "" : "grid-template-columns:1fr"}">
@@ -1078,7 +1093,7 @@ function renderExecution() {
       ${vs.map((v) => `<td class="num${netOut(r)[v] == null && partOf(r, v) ? " pf" : ""}" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. ${feeTaken(r, v)}.`)}"` : ""}>${netOut(r)[v] == null ? (partOf(r, v) ? partCell(r, v) : noFill(r, v)) : fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
       <td class="num hide-sm">${lead(r)}</td>
       <td>${fillable(pair, r) && VURL[netBest(r)] ? `<a class="tradehere" href="${VURL[netBest(r)]}" target="_blank" rel="noopener" data-trade="${esc(`${pair.key} ${S.side} ${r.size_usd}`)}">${V[netBest(r)]} ↗</a>` : ""}</td></tr>`).join("") + "</tbody>";
-  const bookNote = Object.entries(pair.books || {}).map(([v, b]) => ` ${V[v]} trades it on its ${esc(b.market)} book with a ${+(b.fee * 100).toFixed(4)}% taker fee${v === "rocky" ? " (the rate in Rocky's own example: it publishes no fee schedule)" : v === "kora" ? " (the rate Kora's API states for this market)" : v === "temple" ? " (the rate Temple gave us on 28 Nov 2026; its help center says 3 bps)" : ""}.`).join("");
+  const bookNote = Object.entries(pair.books || {}).map(([v, b]) => ` ${V[v]} trades it on its ${esc(b.market)} book with a ${+(b.fee * 1e4).toFixed(2)} bps taker fee${v === "rocky" ? " (the rate in Rocky's own example: it publishes no fee schedule)" : v === "kora" ? " (the rate Kora's API states for this market)" : v === "temple" ? " (the rate Temple gave us on 28 Nov 2026; its help center says 3 bps)" : ""}.`).join("");
   $("execnote").innerHTML = (usd ? `Same dollar amount on every venue, each by its best route on its own markets: one order on a book, a pool against a dollar token, or dollars to CC to ${sym} through two of its own pools. USDC.B counts as USDCx while it holds within 1% of $1.`
     : `Each venue by its best route on its own markets, one swap or two${pair.key === "USDCX" ? "" : " (Temple: CC to USDCx, then USDCx to the token)"}. Pool fees and price impact included.`) + bookNote + (usd ? " Cost is measured against the Canton price." : "");
   if (rows.some((r) => !fillable(pair, r))) $("execnote").innerHTML += " Where every venue would lose more than 10% of the trade's value against the market price, no venue is named best: the figures are what each would return, not a place to trade that size.";
@@ -1287,19 +1302,19 @@ function renderLP() {
   const rows = [...(D.lp?.pools || [])].filter((r) => r.tvl_usd >= 1000), k = S.lpSort;
   rows.sort((a, b) => (b[k] ?? -1) - (a[k] ?? -1));
   const th = (key, label, cls = "") => `<th class="${cls}"><button class="sort" data-lp="${key}" data-on="${k === key ? 1 : 0}" data-dir="desc">${label}</button></th>`;
-  $("lp").innerHTML = `<thead><tr><th class="l">Pool</th><th class="l hide-sm">Venue</th>${th("tvl_usd", "Liquidity")}${th("volume_24h_usd", "Volume (24h)", "hide-sm")}<th class="hide-sm">Fee</th>${th("fee_apr", "Fee APR")}</tr></thead><tbody>` +
+  $("lp").innerHTML = `<thead><tr><th class="l">Pool</th><th class="l hide-sm">Venue</th>${th("tvl_usd", "Reserves")}${th("volume_24h_usd", "Volume (24h)", "hide-sm")}<th class="hide-sm">Fee</th>${th("fee_apr", "Fee APR")}</tr></thead><tbody>` +
     rows.slice(0, S.lpAll ? rows.length : 10).map((r) => `<tr><td class="l"><b>${esc(r.pair)}</b>${r.not_trading_since ? ` <span class="muted" title="Its reserves have not moved since ${utcHM(r.not_trading_since)} while its price left the market: left out of every comparison">not trading since ${utcHM(r.not_trading_since)}</span>` : ""}</td><td class="l hide-sm"><span class="vchip">${V[r.venue]}</span></td>
-      <td class="num">${money(r.tvl_usd)}</td><td class="num hide-sm">${money(r.volume_24h_usd)}</td><td class="num hide-sm">${(r.fee * 100).toFixed(2)}%</td>
+      <td class="num">${money(r.tvl_usd)}</td><td class="num hide-sm">${r.volume_24h_usd == null ? `<span class="muted" title="${esc(V[r.venue])} publishes no volume">not published</span>` : money(r.volume_24h_usd)}</td><td class="num hide-sm">${(r.fee * 100).toFixed(2)}%</td>
       <td class="num" style="font-weight:600">${r.fee_apr == null ? "–" : (r.fee_apr * 100).toFixed(1) + "%"}</td></tr>`).join("") + "</tbody>";
-  $("lpmore").innerHTML = rows.length > 10 ? `<div class="seg"><button data-lpall="1" aria-pressed="false">${S.lpAll ? "Show top 10" : "Show all " + rows.length + " pools"}</button></div>` : "";
+  $("lpmore").innerHTML = rows.length > 10 ? `<div class="seg"><button data-lpall="1" aria-pressed="false">${S.lpAll ? "Show top 10" : "Show all " + rows.length + " pools with $1K or more"}</button></div>` : "";
 }
 
 /* ---------- api ---------- */
 function renderAPI() {
-  const eps = [["summary", "Canton Coin price and 24h volume on each DEX, ecosystem figures"], ["tokens", "Every token: price, liquidity, volume, change, 7d sparkline"],
+  const eps = [["summary", "Canton Coin price and 24h volume on each DEX, ecosystem figures"], ["tokens", "Every token: price, depth within 1%, pool reserves, volume, change, 7d sparkline"],
     ["premium", "Canton price against outside markets and pegs"], ["execution", "Every venue at seven sizes, $100 to $500K, both directions; order-book tokens also in dollars"],
     ["scan", "Every cross-venue round trip at its best size, after costs"], ["desk", "The paper desk's full record"],
-    ["lp", "Pool liquidity, volume and fee APR"], ["venues", "Every Canton venue: type, 24h volume, what we read"],
+    ["lp", "Every pool: reserves, volume and fee APR"], ["venues", "Every Canton venue: type, 24h volume, what we read"],
     ["perps", "Perp markets on Rocky, Ekiden and Canborsa: price, basis, funding, spread"], ["spreads", "Daily spread study: how long cross-venue spreads live"], ["alerts", "Every alert fired, newest last"], ["history", "Eight days of prices and premiums, five-minute steps"], ["venue_history", "Per venue: daily volume and our hourly readings"], ["quotecheck", "Our pool math against the venues' own quotes, hourly, every trade"], ["exit", "What selling each token for dollars nets, $1K to $1M, and the largest sale within 1%, 2%, 5%"], ["volume", "Daily volume per venue, 30 days, each day's records side by side"]];
   const base = location.origin + location.pathname.replace(/[^/]*$/, "") + API;
   $("apilist").innerHTML = eps.map(([n, d]) => `<div><a href="${API}${n}.json">/api/v1/${n}.json</a><span>${d}</span></div>`).join("");

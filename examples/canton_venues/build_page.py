@@ -38,13 +38,12 @@ STARTS = [
         "url": f"{API}/quote?sell=CC&buy=USDCx&amount_usd=1000",
         "js": 'const url = API + "/quote?sell=CC&buy=USDCx&amount_usd=1000";\n'
               'const q = await fetch(url).then((r) => r.json());\n'
-              'q.best_venue;  // the venue to route to\n'
-              'q.by_venue[q.best_venue].after_network_fee;  // USDCx out',
+              'console.log(q.best_venue, q.by_venue[q.best_venue].after_network_fee);  // venue, USDCx out',
         "py": 'import requests\n'
               'q = requests.get(f"{API}/quote", params={\n'
               '    "sell": "CC", "buy": "USDCx", "amount_usd": 1000}).json()\n'
               'best = q["by_venue"][q["best_venue"]]\n'
-              'q["best_venue"], best["after_network_fee"]',
+              'print(q["best_venue"], best["after_network_fee"])',
         "note": "Any size: <code>amount</code> in the token you sell, or <code>amount_usd</code>. Computed on request, "
                 "30 a minute per IP.",
     },
@@ -60,12 +59,12 @@ STARTS = [
               'const url = API + "/check?sell=CC&buy=USDCx&amount_in=10000"\n'
               '  + "&amount_out=985&venue=cantex&time=" + iso;\n'
               'const c = await fetch(url).then((r) => r.json());\n'
-              'c.best_venue, c.shortfall_bps;  // your gap in bp',
+              'console.log(c.best_venue, c.shortfall_bps);  // your gap in bp',
         "py": 'c = requests.get(f"{API}/check", params={\n'
               '    "sell": "CC", "buy": "USDCx", "amount_in": 10000,\n'
               '    "amount_out": 985, "venue": "cantex",\n'
               '    "time": "2026-10-28T07:05:00Z"}).json()\n'
-              'c["best_venue"], c["shortfall_bps"]',
+              'print(c["best_venue"], c["shortfall_bps"])',
         "note": "<code>time</code> as ISO (2026-10-28T07:05:00Z) or unix seconds; the record starts 27 Oct 2026.",
     },
     {
@@ -78,10 +77,10 @@ STARTS = [
         "url": f"{API}/exit.json",
         "js": 'const x = await fetch(API + "/exit.json").then((r) => r.json());\n'
               'const cbtc = x.tokens.find((t) => t.symbol === "CBTC");\n'
-              'cbtc.capacity_usd["2pct"].all_venues;  // $ within 2%',
+              'console.log(cbtc.capacity_usd["2pct"].all_venues);  // $ within 2%',
         "py": 'x = requests.get(f"{API}/exit.json").json()\n'
               'cbtc = next(t for t in x["tokens"] if t["symbol"] == "CBTC")\n'
-              'cbtc["capacity_usd"]["2pct"]["all_venues"]',
+              'print(cbtc["capacity_usd"]["2pct"]["all_venues"])',
         "note": "Refreshed every five minutes; <code>worst</code> keeps the lowest share at $10K and $50K since "
                 "<code>worst_since</code>.",
     },

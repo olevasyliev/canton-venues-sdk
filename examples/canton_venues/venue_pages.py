@@ -128,8 +128,8 @@ CAVEATS = {
                  "hourly rate.",
                  "Its 30-day volume is its own figure over every perp market (about 87 assets against four "
                  "dollar tokens), each counted at $1. It publishes no 24h volume or open interest.",
-                 "Not shown as book depth: one order is capped at $20K to $50K of position size (its docs, "
-                 "\"Order size limits\"), far under the depth its orders fill against."],
+                 "Depth not measured: only the best bid and ask are read. One order is capped at $20K to $50K of "
+                 "position size (its docs, \"Order size limits\")."],
     "cantex": ["Priced from live reserves with Cantex's own pool formula.",
                "Network fee per trade: Cantex's own quote for each pair, read every hour. Our own trades on "
                "2 Nov 2026 were charged exactly that (2.00 CC each way on CC/USDCx)."],
@@ -145,6 +145,7 @@ CAVEATS = {
 # book neither wins nor is counted in a best-price tally, a count of tokens or pools, or a
 # per-token ranking, and a quote left with fewer than two such venues counts for nobody.
 MIN_LIQUIDITY_USD = 1_000
+DUST_USD = 100  # a pool under this shows no price in a venue's token table
 # A perp market counts as listed for "most perp markets" once it trades this much in 24h.
 MIN_PERP_TURNOVER_USD = 1_000
 # A ranking is a venue's lead only when it beats the runner-up by this much (10%: $3.27M against
@@ -615,10 +616,13 @@ def facts(data: dict) -> dict[str, dict]:
                 f["listed"] = list(dict.fromkeys(listed))
                 f["listed_pairs"] = list(dict.fromkeys(main.get("markets_24h") or []))
                 ours = [x["symbol"] for x in f["tokens"] if x["symbol"] in f["listed"]]
+                idle_here = [x["symbol"] for x in f["tokens"] if x["symbol"] not in f["listed"]]
                 if len(ours) < len(f["listed"]):
                     f["method"].append(f"{v['name']} had {len(f['listed'])} markets trading in the last 24h "
                                        f"({', '.join(f['listed'])}); we price {len(ours)} of them as tokens "
-                                       f"({', '.join(ours)}).")
+                                       f"({', '.join(ours)})"
+                                       + (f", and {', '.join(idle_here)} too, whose book here did not trade in "
+                                          "the 24h." if idle_here else "."))
             if f["tokens"]:
                 f["token_rank"], f["token_n"] = _rank({k: len(x) for k, x in tok_rows.items()}, i)
                 top = max(f["tokens"], key=lambda x: x.get("depth_1pct_usd") or 0)
@@ -831,7 +835,7 @@ def _leads(f, i, perp_id, name_of, rows, llama, spot_vol, kind_vol, perp_vol, tv
             (r := _lead({v: p["tvl_usd"] for v, p in biggest.items()}, i)):
         p = biggest[i]
         where_in = f"its {p['pair']} pool" if p.get("priced", True) else "a CC pool"
-        add("largest_pool", "The largest liquidity pool", f"{short_money(p['tvl_usd'])} in {where_in}", r,
+        add("largest_pool", "The largest pool by reserves", f"{short_money(p['tvl_usd'])} in {where_in}", r,
             p["tvl_usd"], cap=f"In {where_in}")
     # one token: the deepest market within 1% of mid, among markets that are not thin. A book read
     # with our own key is not something anyone else can check, so it never leads.
@@ -1216,7 +1220,7 @@ METHOD = {
     "tokens": "Tokens with $1K or more of liquidity, matched by Canton instrument, across {tracked}.",
     "pool_count": "Pools with $1K or more of liquidity, from live reserves, across {tracked}.",
     "perp_markets": "Perp markets with $1K or more traded in 24h, from each venue's public API, across {tracked}.",
-    "largest_pool": "Each venue's largest pool by liquidity, from live reserves, across {tracked}.",
+    "largest_pool": "Each venue's largest pool by reserves (both sides at our prices), across {tracked}.",
     "token_depth": "Dollars within 1% of mid across {tracked}; markets under $1K set aside.",
     "pool_tvl": "Pool liquidity from live reserves across {tracked}; pools under $1K set aside.",
     "unique_token": "No other venue we track has this token at $1K or more of liquidity.",
@@ -1243,6 +1247,10 @@ def metric_note(m: str, f: dict) -> str:
     if m == "tokens":
         return token_facts(f)["note"]
     if m == "perp_volume":
+        # the venue's own method line says it already ("Perps volume: 24h turnover in each market's quote token
+        # (USDT), counted at $1."): said once (Rocky's page had both, 1 Dec 2026)
+        if any(x.startswith("Perps volume:") for x in f.get("method") or []):
+            return ""
         quotes = ", ".join(sorted({x["quote"] for x in f.get("perp_markets") or []})) or "the quote token"
         return f"Perps volume: 24h turnover in {quotes}, counted at $1."
     if m == "perp_volume_30d":
@@ -1857,7 +1865,7 @@ def charts_html(f: dict) -> tuple[str, str]:
 {chart}
 const SERIES = {data};
 const FMT = {{ money: money, pct: (v) => (v * 100).toFixed(1) + "%" }};
-window.charts = function () {{ SERIES.forEach((s, n) => lineChart("ch" + n, s.pts, FMT[s.fmt], {{ h: 200, color: "var(--accent)" }})); }};
+window.charts = function () {{ SERIES.forEach((s, n) => lineChart("ch" + n, s.pts, FMT[s.fmt], {{ h: 200, color: "var(--accent)", base0: s.fmt === "money" }})); }};
 window.charts();
 let rz; addEventListener("resize", () => {{ clearTimeout(rz); rz = setTimeout(window.charts, 150); }});"""
     return section, script
@@ -1988,7 +1996,7 @@ def share_html(f: dict, head: dict, cv: int) -> str:
               if v.get("x") else "")
     return f"""  <section class="block">
     <h2>Share {e(f['name'])}</h2>
-    <p class="sub">The card updates with the data. Shared on X, it shows as the preview.</p>
+    <p class="sub">The card is redrawn every 15 minutes, so its figures can be a few minutes older than the page's; its time is on it. Shared on X, it shows as the preview.</p>
     <div class="vtop">
     <img class="vcard" src="card.png?v={cv}" width="1200" height="630" alt="{e(f['name'])}: {e(head['title'])}. {e(head['sub'])}.">
     <div class="acts">
@@ -2073,12 +2081,17 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
                                  price(x.get("price_usd")), money(x.get("depth_1pct_usd")),
                                  NA if x.get("spread_bps") is None else f"{x['spread_bps']:.2f} bp"])
                 else:
-                    rows.append([link, price(x.get("price_usd")), money(x.get("liquidity_usd")),
-                                 money(x.get("depth_1pct_usd"))])
+                    # a pool of a few dollars sets no price anyone can trade at (USX at $0.6053 from $1.43)
+                    dust = (x.get("liquidity_usd") or 0) < DUST_USD
+                    rows.append([link, '<span class="muted">too thin to price</span>' if dust else price(x.get("price_usd")),
+                                 money(x.get("liquidity_usd")), money(x.get("depth_1pct_usd"))])
             return rows
 
         floor = e(money(MIN_LIQUIDITY_USD))
         what = tf["what"]
+        # a pool venue's tokens are its CC pairs: its pools of two other tokens are in the Overview, not here
+        pairs_only = ("; CC pairs only, its pools of two other tokens are in the Overview"
+                      if not ob and f.get("pools") else "")
         keyed_note = (f" Prices, depth and spread here are from {e(f['name'])}'s order book via our account key, "
                       "so they cannot be checked without one." if f.get("keyed") else "")
         tables = (f'<div class="panel">{_table(hdr, token_rows(tf["rows"]))}</div>' if tf["rows"]
@@ -2094,7 +2107,7 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
                        f'    <div class="panel">{_table(hdr, token_rows(tf["thin"]))}</div>')
         parts.append(f"""  <section class="block">
     <h2>Tokens</h2>
-    <p class="sub">The {tf['n']} token{'' if tf['n'] == 1 else 's'} with {floor} or more {what} on {e(f['name'])} itself, largest first. Click one for every venue's price.{keyed_note}</p>
+    <p class="sub">The {tf['n']} token{'' if tf['n'] == 1 else 's'} with {floor} or more {what} on {e(f['name'])} itself, largest first, priced in dollars through {e(f['name'])}'s own markets (USDCx at our USDCx price){pairs_only}. Click one for every venue's price.{keyed_note}</p>
     {tables}
   </section>""")
 
@@ -2189,7 +2202,8 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
             v24 = (f'<span class="muted">{"not counted yet" if f["id"] in VOLUME_NOT_COUNTED else "not published"}</span>')
         # blank where the venue has no such thing (no perps, no open interest); n/a only where it has
         # it and we cannot show it
-        perps = money(f["perp_volume"]) if f.get("perp_volume") is not None else ""
+        perps = (money(f["perp_volume"]) if f.get("perp_volume") is not None else
+                 '<span class="muted">30 days only</span>' if f.get("perp_volume_30d") else "")
         # one measure for every spot venue, the figure its own page shows: dollars within 1% of mid, bids and
         # asks added, over every market it has that we read (until 1 Dec 2026 a pool venue showed its whole
         # reserves and a book venue its deepest book, and Temple, read with a key, showed n/a)
@@ -2236,7 +2250,7 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
   <p class="sub" style="margin-top:14px">Strongest fact: a ranking the venue tops by 10% or more, or the trades it prices best after network fees (most of those compared at one size); where it leads nothing, its pools. Markets under {e(money(MIN_LIQUIDITY_USD))} set aside. {e(scope_line(n))}{e(checked)} Volume is spot where the venue has a spot market, as each venue reports it. Depth within 1%: the dollars that trade within 1% of mid on every market of the venue we read, bids and asks added, the figure on its own page (for a perps venue, its deepest perp book among markets trading {e(money(MIN_PERP_TURNOVER_USD))}+ a day). A blank cell: the venue has no such market; n/a: it has one we cannot show.</p>{credit}
   <section class="block">
     <h2>Coming to Canton Venues</h2>
-    <p class="sub">Trading on Canton, no public market data yet: {e(coming)}. Run one of these? <a href="/#contact">Get in touch</a>.</p>
+    <p class="sub">Trading on Canton, no public market data yet: {e(coming)}. On testnet only: Ibex, Titan. Run one of these? <a href="/#contact">Get in touch</a>.</p>
   </section>"""
     first = order[0]
     script = """document.querySelectorAll("tr[data-href]").forEach((r) => r.addEventListener("click", (ev) => { if (!ev.target.closest("a")) location.href = r.dataset.href; }));"""

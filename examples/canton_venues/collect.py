@@ -210,6 +210,13 @@ VENUES = [
              "No 24h volume is published."},
     {"id": "silvana", "name": "Silvana", "kind": "Private order book", "status": "closed",
      "note": "Prices need a KYC-onboarded account."},
+    # trading on Canton with no public market data yet (venue_pages.COMING): in the same list as the rest, so
+    # the home page, the venues page and llms.txt count one set of venues (they said 12, 13 and 9 on 1 Dec 2026)
+    {"id": "tradefast", "name": "Trade.Fast", "kind": "Spot AMM and RFQ", "status": "closed",
+     "note": "Beta; no public market data yet, and not open to users in the US or the EEA."},
+    {"id": "swapmonster", "name": "Swap.Monster", "kind": "RFQ", "status": "closed",
+     "note": "Quotes only to a signed-in trader; no public market data yet."},
+    {"id": "kairo", "name": "Kairo", "kind": "RFQ", "status": "closed", "note": "Closed beta, by invite."},
     {"id": "ibex", "name": "Ibex", "kind": "Perpetuals", "status": "testnet", "note": "Testnet only."},
     {"id": "titan", "name": "Titan", "kind": "Perpetuals", "status": "testnet",
      "note": "Testnet and a MainNet waitlist."},
@@ -1130,10 +1137,14 @@ class Collector:
                     usable = usable and not self._stale_book("ekiden", t.symbol, book)
                     depth = m.book_depth_usd(book.bids, book.asks, book.mid_price, Decimal(1)) if usable else None
                     ref = self._metal(base, t.index_price, now) if base in METALS else spot(base)
+                    # gold and silver are measured against Ekiden's own index, which its mark follows: a
+                    # basis of 0.00% there is the same number twice, not a market (1 Dec 2026). The index
+                    # still prices eXAU and eXAG elsewhere; this row shows no basis
+                    ref_row = None if base in METALS else ref
                     read.append(self._perp_row("ekiden", t.symbol, base, quote, t.last_price, t.mark_price,
                                                t.index_price, t.funding_rate, t.open_interest * t.mark_price,
                                                t.turnover_24h, t.best_bid, t.best_ask,
-                                               float(ref) if ref is not None else None, depth,
+                                               float(ref_row) if ref_row is not None else None, depth,
                                                funding_interval_s=interval.get(t.symbol)))
                 return read
             try:

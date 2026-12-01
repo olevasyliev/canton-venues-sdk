@@ -222,7 +222,9 @@ def test_silver_is_measured_against_spot_not_kag(tick):
     row = next(a for a in tick["premium"]["assets"] if a["key"] == "EXAG")
     assert row["reference_usd"] == pytest.approx(56.10) and row["reference"] == "silver spot"
     perp = next(p for p in tick["perps"]["markets"] if p["symbol"] == "XAG-USDCx")
-    assert perp["spot_usd"] == pytest.approx(56.10)
+    # Ekiden's own silver perp shows no basis: its only spot price is its own index, which its mark follows
+    # (a 0.00% there was the same number twice, 1 Dec 2026); the index still prices eXAG above
+    assert perp["spot_usd"] is None and perp["basis"] is None
 
 
 def test_spot_metals_trade_sunday_evening_to_friday_close_new_york_time():

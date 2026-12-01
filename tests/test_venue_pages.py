@@ -521,6 +521,9 @@ def test_card_footer_is_one_short_line_and_the_method_moves_to_the_page(tmp_path
         page = (tmp_path / "venues" / slug / "index.html").read_text()
         for p in vp.stats(f):
             note = vp.metric_note(p["m"], f)
+            if not note:  # said once already by the venue's own method line (Rocky's perps volume)
+                assert any(x.startswith("Perps volume:") for x in f["method"]), (slug, p["m"])
+                continue
             assert note in vp.card_method(f, head) and html.escape(note) in page, (slug, p["m"])
 
 
@@ -907,7 +910,7 @@ def test_the_overview_carries_every_figure_right_now_and_perpetuals_showed(tmp_p
         assert f"{mk} {oi}" in ek, mk  # the open-interest split
     assert "open contracts at mark price" in ek
     card = ek.split("BTC/USDCx perpetual", 1)[1].split("perpetual", 1)[0]
-    for part in ("Basis vs spot \u22120.10%", "Funding not in our API", "Spread 1.00 bp", "Open interest $40K",
+    for part in ("Basis vs spot \u22120.10%", "Funding not published", "Spread 1.00 bp", "Open interest $40K",
                  "24h volume $200K"):
         assert part in card, part
     assert vp.book_label("CBTC-USDCX") == "CBTC/USDCx" and vp.book_label("eXAU/USDCx") == "eXAU/USDCx"
@@ -1049,7 +1052,7 @@ def test_the_broadest_fact_leads():
     tc = [x["rule"] for x in f["tradecraft"]["leads"]]
     assert tc.index("largest_pool") < tc.index("pool_tvl")
     lp = next(x for x in f["tradecraft"]["leads"] if x["rule"] == "largest_pool")
-    assert lp["title"] == "The largest liquidity pool" and lp["sub"] == "$1.2M in its CC/USDCx pool"
+    assert lp["title"] == "The largest pool by reserves" and lp["sub"] == "$1.2M in its CC/USDCx pool"
     assert all((rule, scope) in vp.SCORE for rule in vp.CATEGORIES for scope in ("read",))
 
 
@@ -1635,7 +1638,7 @@ def test_the_seven_days_and_the_recent_bars_are_the_published_ledgers_at_any_hou
     sp = _ovdata(page)["spot"]
     assert sp["volume_7d"] == want and sp["ledger_t"] == ledger["t"]
     assert sp["days_7d"] == [x["t"] for x in ledger["by_day"][-7:]]
-    assert "6 Oct; ledger of 7 Oct 13:43 UTC" in _section(page)
+    assert "6 Oct; daily totals published 7 Oct 13:43 UTC" in _section(page)
     chart = json.loads(re.search(r"const OV = (\{.*?\});\n", page, re.S).group(1))
     assert sum(x["usd"] for x in chart["vs"]["ranges"]["vs7D"]) == pytest.approx(want)
     cx = _ovdata(pages["cantex"])["spot"]  # its own records gone from this build: still the ledger's figure

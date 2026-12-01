@@ -2,7 +2,7 @@
 
 > Live, read-only market data for the trading venues on the Canton Network: the same trade compared across venues at seven sizes, $100 to $500K, after each venue's network fee, Canton prices against outside markets, cross-venue spreads, pools and perps. Open JSON API and an MCP server, no key, no sign-up, cross-origin enabled.
 
-Venues read: Temple, Cantex, Tradecraft, OneSwap, Pool Party, Rocky (spot and perps), Kora, Ekiden (perps), Canborsa (perps). Snapshots refresh every five minutes. Nothing is signed or executed. Source: https://github.com/olevasyliev/canton-venues-sdk (open source).
+Venues read: Temple, Cantex, Tradecraft, OneSwap, Rocky (spot and perps), Kora, Ekiden (perps), Canborsa (perps), and Pool Party while its public feed moves (it has stood still since 2 Nov 2026). Known, with no public market data yet: Trade.Fast, Swap.Monster, Kairo, Silvana; on testnet: Ibex, Titan. venues.json lists them all. Snapshots refresh every five minutes. Nothing is signed or executed. Source: https://github.com/olevasyliev/canton-venues-sdk (open source).
 
 ## JSON API
 
@@ -17,7 +17,7 @@ Base URL: https://cantonvenues.com/api/v1/ (opening it returns this endpoint lis
 - [alerts.json](https://cantonvenues.com/api/v1/alerts.json): active alerts and the feed of every alert fired (spreads, pegs, premiums)
 - [venues.json](https://cantonvenues.com/api/v1/venues.json): every Canton venue: type, 24h volume, what is read
 - [venue_history.json](https://cantonvenues.com/api/v1/venue_history.json): per venue: daily volume and hourly readings, and each day's volume by market where it is kept (`market_days`, from 30 Nov 2026)
-- [lp.json](https://cantonvenues.com/api/v1/lp.json): pools: liquidity, 24h volume, fee, fee APR
+- [lp.json](https://cantonvenues.com/api/v1/lp.json): pools: `tvl_usd` is the pool's reserves, both sides at our prices (the name is kept for existing readers: it is not a TVL the venue reports, and not depth), 24h volume (null where the venue publishes none), fee, fee APR (the providers' part of 24h fees over reserves, annualised), `not_trading_since` for a pool whose reserves stood still while its price left the market
 - [pools.json](https://cantonvenues.com/api/v1/pools.json): raw reserves of every CC pool, the pools of two other tokens a route can take, and order-book levels per venue, the inputs every quote is computed from; `not_trading` lists pools whose reserves stood still while their price left the market (in no price or comparison); a book with `over_supply` shows more of a token on that side than its own registry says exists (`supply`): that side is no depth, its price still counts
 - [perps.json](https://cantonvenues.com/api/v1/perps.json): perp markets on Rocky, Ekiden and Canborsa: price, basis, funding, spread
 - [history.json](https://cantonvenues.com/api/v1/history.json): eight days of prices and premiums in five-minute steps (large, ~1.2 MB)

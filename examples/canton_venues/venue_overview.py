@@ -335,7 +335,9 @@ def pool_entry(kind: str, row: dict, found: tuple | None, price: dict, cc_usd: f
                 p["gap_bps"], p["gap_ref"] = (mid * price[key] / cc_usd - 1) * 1e4, "our CC price"
         else:
             implied = cc_usd * ccr / tr
-            p["line"] = f"1 {tok} = {amount(ccr / tr)} CC, ${px(implied)} here"
+            # at our CC price, said so: the Tokens table below prices through the venue's own CC/USDCx pool, and
+            # two "here" prices 22 bp apart on one page read as a mistake (Tradecraft's CBTC, 1 Dec 2026)
+            p["line"] = f"1 {tok} = {amount(ccr / tr)} CC, ${px(implied)} at our CC price"
             if price.get(key):
                 p["gap_bps"], p["gap_ref"] = (implied / price[key] - 1) * 1e4, f"our {tok} price"
         tok_usd = tr * price[key] if price.get(key) else None
@@ -593,8 +595,11 @@ def seven_days(slug: str, ctx: dict) -> dict:
     if led:
         lrows = led["rows"].get(slug) or {}
         held = [lrows[d]["usd"] for d in days if (lrows.get(d) or {}).get("usd")]
+        srcs = {(lrows.get(d) or {}).get("source") for d in days if (lrows.get(d) or {}).get("usd")}
         return {"days": days, "usd": sum(held) if len(held) == 7 else None, "held": len(held),
-                "ledger_t": led["t"], "listed": slug in led["rows"]}
+                "ledger_t": led["t"], "listed": slug in led["rows"],
+                # every day from our midnight reading of its rolling 24-hour counter (Kora), not a day record
+                "counter": bool(srcs) and srcs <= {"venue_24h"}}
     rows = volume_ledger.venue_days(ctx["hist"], ctx["days"], slug, days)
     held = [r["usd"] for r in rows if r.get("usd")]
     return {"days": days, "usd": sum(held) if len(held) == 7 else None, "held": len(held), "ledger_t": None,
@@ -816,7 +821,7 @@ def _reserves_bar(p: dict, ctx: dict, tok: dict) -> str:
     A pool not trading is drawn in grey: it is out of every price and comparison."""
     if not p["res"] or not p["sides_usd"]:
         return ('<div class="rbar rnone" aria-hidden="true"><i></i></div>'
-                '<p class="rlab"><span class="none">reserves not in our API</span></p>')
+                '<p class="rlab"><span class="none">reserves not published</span></p>')
     (ra, sa), (rb, sb) = p["res"]
     ua, ub, priced = p["sides_usd"]
     tot = (ua + ub) or 1
@@ -843,7 +848,7 @@ def pool_card(p: dict, ctx: dict, tok: dict, vol_none: str) -> str:
             else '<span class="kind">pool</span>')
     # two lines on every pool card, so the rows below line up across a row of cards: its price, then
     # that price against ours
-    line1 = e(p["line"]) if p["line"] else '<span class="gq">price not in our API</span>'
+    line1 = e(p["line"]) if p["line"] else '<span class="gq">no price read</span>'
     if nt:
         line2 = '<span class="gq">left out of every price while not trading</span>'
     elif p["gap_bps"] is not None:
@@ -851,9 +856,9 @@ def pool_card(p: dict, ctx: dict, tok: dict, vol_none: str) -> str:
     elif p["line"]:
         line2 = f'<span class="gq">no market price for {e(p["b"] if p["kind"] == "cc" else p["a"])}</span>'
     else:
-        line2 = '<span class="gq">reserves not in our API</span>'
+        line2 = '<span class="gq">reserves not published</span>'
     sub = f'<span class="l1">{line1}</span><span class="l2">{line2}</span>'
-    none = '<dd class="none">not in our API</dd>'
+    none = '<dd class="none">not published</dd>'
     fee = f"<dd>{p['fee'] * 100:.2f}%</dd>" if p["fee"] is not None else none
     imp = f"<dd>{e(bp(p['impact_bps']))}</dd>" if p["impact_bps"] is not None else none
     cost = (f"<dd>{cost_html(p['cost_buy_bps'], p['cost_sell_bps'])}</dd>"
@@ -879,11 +884,12 @@ def _funding_text(x: dict) -> str:
     not an hour ("+0.0002% per 10 min (+0.0013% an hour)")."""
     fr, every, fh = x.get("funding_rate"), x.get("funding_interval_s"), x.get("funding_rate_1h")
     if fr is None:
-        return '<span class="none">not in our API</span>'
+        return '<span class="none">not published</span>'
     per = ("an hour" if every == 3600 else f"per {every // 60} min" if every and every % 60 == 0 and every < 3600
            else f"per {every / 3600:g} h" if every else "per period")
     hour = f' <span class="muted">({e(signed(fh * 100, 4))}% an hour)</span>' if fh is not None and every != 3600 else ""
-    return f"{e(signed(fr * 100, 4))}% {per}{hour}"
+    # the period's rate one decimal finer than the hour's, so the two agree as printed (0.0002% x 6 is not 0.0013%)
+    return f"{e(signed(fr * 100, 5 if hour else 4))}% {per}{hour}"
 
 
 def perp_card(x: dict, ctx: dict, tok: dict) -> str:
@@ -894,7 +900,7 @@ def perp_card(x: dict, ctx: dict, tok: dict) -> str:
     basis = x.get("basis")
     basis_dd = (f'<dd><span class="{"gq" if abs(basis) < 0.001 else "gup" if basis > 0 else "gdn"}">'
                 f'{e(signed(basis * 100, 2))}%</span></dd>' if basis is not None else none("no outside price"))
-    fund = none("not in our API") if x.get("funding_rate") is None else f"<dd>{_funding_text(x)}</dd>"
+    fund = none("not published") if x.get("funding_rate") is None else f"<dd>{_funding_text(x)}</dd>"
     spread = (f"<dd>{e(bp(x['spread_bps'], 2))}</dd>" if x.get("spread_bps") is not None else none("one-sided"))
     depth = (f"<dd>{e(money(x['depth_1pct_usd']))}</dd>" if x.get("depth_1pct_usd") is not None
              else none("top of book only"))
@@ -1108,8 +1114,10 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                    else "not read in the last hour")
             tiles.append(_tile("Spot volume, 24h", "none", e(why), True))
         d1, d7 = day_short(s7["days"][0]), day_short(s7["days"][-1])
-        led_note = (f"ledger of {ledger_stamp(s7['ledger_t'])}" if s7["ledger_t"]
+        led_note = (f"daily totals published {ledger_stamp(s7['ledger_t'])}" if s7["ledger_t"]
                     else "from the day records, no volume ledger read")
+        if s7.get("counter"):
+            led_note = "each day our reading of its rolling 24-hour counter just after midnight UTC; " + led_note
         if s7["usd"] is not None:
             tiles.append(_tile("Spot volume, 7 days", e(money(s7["usd"])),
                                f"{e(d1)} to {e(d7)}; {e(led_note)}"))
@@ -1349,9 +1357,13 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         else:
             tiles.append(_tile("Open interest", "not published", e(f"{name} publishes none we can read"), True))
         if depth_p:
-            tiles.append(_tile("Depth within 1% of mid", e(money(depth_p)), e(f"{len(perps)} perp books, both sides")))
+            n_read = sum(1 for x in perps if x.get("depth_1pct_usd"))
+            unread_p = len(perps) - n_read
+            tiles.append(_tile("Depth within 1% of mid", e(money(depth_p)),
+                               e(f"{n_read} of {len(perps)} perp books, both sides"
+                                 + (f"; {unread_p} with no book read" if unread_p else ""))))
         else:
-            tiles.append(_tile("Depth within 1% of mid", "not read", "top of book only", True))
+            tiles.append(_tile("Depth within 1% of mid", "not measured", "only the best bid and ask are read", True))
         if all(x.get("turnover_24h_usd") is None for x in perps):
             tiles.append(_tile("Perp markets we read", str(len(perps)), "no 24h figure: trading is unknown"))
             live = None
@@ -1473,7 +1485,7 @@ def _unread_row(k: str, ctx: dict, tok: dict, vol: float, why: str = "book not r
 
 
 def _pool_row(p: dict, ctx: dict, tok: dict) -> str:
-    none = '<span class="none">not in our API</span>'
+    none = '<span class="none">not published</span>'
     keys = [k for k in colour_tokens(p["pair"]) if k != "CC"] or ["CC"]
     if p["res"]:
         (ra, sa), (rb, sb) = p["res"]
@@ -1509,6 +1521,9 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
             else "the book&#x27;s turnover in its quote token, converted to dollars (USDC.B at $1, other quote "
                  "tokens at our price)."))
     if pools:
+        out.append("Our price of a token (on the cards, \"vs our price\"): every venue that trades it, weighted by what "
+                   "each can trade within 1% of its own price; CC&#x27;s across every CC/USDCx pool and book. Its "
+                   "token page shows each venue.")
         out.append("Pool reserves: a CC pool is twice its CC reserve at our CC price (its token side is worth the same "
                    "at the pool&#x27;s own price); a pool of two other tokens is both sides at our prices. The site&#x27;s "
                    f"own rule. Not a TVL {name} reports, and not depth: a pool fills only a small part of its reserves "

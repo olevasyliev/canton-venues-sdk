@@ -539,7 +539,9 @@ def venue_note(v: dict, days: list[int]) -> str:
 
 def notes(w: dict) -> list[str]:
     """How the week is counted, venue by venue. Names no outside aggregator: that is ``small_print``."""
-    out = [venue_note(v, w["days"]) for v in w["venues"]]
+    # a venue counted wholly from our readings gets the fuller line below, not a second short one (Kora was
+    # described twice, 1 Dec 2026)
+    out = [venue_note(v, w["days"]) for v in w["venues"] if not all(s == "reading" for s in v["src"])]
     read = [v["name"] for v in w["venues"] if "reading" in v["src"]]
     if read:
         who = read[0] if len(read) == 1 else ", ".join(read[:-1]) + " and " + read[-1]
@@ -620,7 +622,7 @@ def page(w: dict, t: int, permalink: bool, card_v: int, earlier: list[str]) -> s
     <p class="fine">{e(small_print(w))}</p>
     <p class="sub" style="margin-top:12px">Every figure is in <a href="/api/v1/weekly.json">weekly.json</a>. Something wrong? <a href="/#contact">Write to us</a>.</p>
   </section>
-  {f'<section class="block"><h2>Earlier weeks</h2><ol class="earlier">{prior}</ol></section>' if prior else ""}
+  {f'<section class="block"><h2>Earlier seven-day windows, one a day</h2><ol class="earlier">{prior}</ol></section>' if prior else ""}
   </div>"""
     html = _shell(title, desc, url, card, body, t)
     assert SHELL_METHOD in html, "the shared footer's method text changed: update SHELL_METHOD"
