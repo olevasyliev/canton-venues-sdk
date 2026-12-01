@@ -188,7 +188,9 @@ def test_its_page_leads_with_its_own_30_days_and_never_says_none_trading():
     cb = f["canborsa"]
     assert cb["perp_volume"] is None and cb["perp_volume_30d"] == 25_639_717.8
     head = vp.headline(cb)
-    assert head["sub"] == "$25.6M of perpetuals traded in the last 30 days" and head["big"] == "$25.6M"
+    # a daily average beside the other venues' 24h figures, the 30 days named (1 Dec 2026)
+    assert head["sub"] == "$855K of perpetuals a day on average over 30 days ($25.6M in all, its own figure)"
+    assert head["big"] == "$855K"
     tiles = {t["k"]: t for t in vp.stats(cb)}
     assert tiles["Perps volume, 30 days"]["v"] == "$25.6M" and tiles["Perps volume, 30 days"]["n"] == "its own figure"
     assert tiles["Perp markets"]["n"] == "3 we read" and "none trading" not in str(tiles)
@@ -204,7 +206,7 @@ def test_its_page_and_card_build(tmp_path):
     pytest.importorskip("PIL")
     vp.build(tmp_path, _with_canborsa(), 1791380618)
     page = (tmp_path / "venues" / "canborsa" / "index.html").read_text()
-    assert "$25.6M" in page and "of perpetuals traded in the last 30 days" in page
+    assert "$25.6M" in page and "of perpetuals a day on average over 30 days" in page
     assert (tmp_path / "venues" / "canborsa" / "card.png").exists()
     assert "—" not in page
     # no 24h figure: the markets we read, never "0 of 3 trading"

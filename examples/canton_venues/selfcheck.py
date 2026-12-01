@@ -887,19 +887,23 @@ def _book_depth_1pct(b: dict) -> float | None:
     return d * float(b.get("quote_usd") or 1)
 
 
-def _venue_depths(pools: dict, lp: dict) -> tuple[dict, dict, dict, dict]:
-    """Per venue row id: dollars within 1% of mid (books and pools), markets, markets with $1K or more,
-    and the liquidity its bar splits (book depth plus pool liquidity)."""
+def _venue_depths(pools: dict, lp: dict, venues: dict | None = None) -> tuple[dict, dict, dict, dict]:
+    """Per venue row id: dollars within 1% of mid (books and pools), markets, markets with $1K or more
+    within 1% of mid, and the figure its by-token bar splits (book depth plus pool reserves). The rule of
+    1 Dec 2026, as the Overview has it: a pool not trading has no depth and is not deep, and a venue's
+    book markets we do not read (in its 24h report, ``venues``) count among its markets."""
     depth: dict[str, float] = {}
     n: dict[str, int] = {}
     k1: dict[str, int] = {}
     whole: dict[str, float] = {}
+    read: dict[str, set] = {}
     for mk in (pools.get("books") or {}).values():
         for b in (mk or {}).values():
             d = _book_depth_1pct(b)
             if d is None:
                 continue
             v = b.get("venue")
+            read.setdefault(v, set()).add(b.get("symbol"))
             depth[v], n[v], k1[v] = depth.get(v, 0.0) + d, n.get(v, 0) + 1, k1.get(v, 0) + (d >= 1000)
             whole[v] = whole.get(v, 0.0) + d
     for kind in ("pools", "unpriced_pools", "other_pools"):
@@ -907,8 +911,13 @@ def _venue_depths(pools: dict, lp: dict) -> tuple[dict, dict, dict, dict]:
             if p.get("tvl_usd") is None:
                 continue
             v, tvl = p.get("venue"), float(p["tvl_usd"])
-            depth[v], n[v], k1[v] = depth.get(v, 0.0) + tvl * AMM_1PCT, n.get(v, 0) + 1, k1.get(v, 0) + (tvl >= 1000)
+            d = 0.0 if p.get("not_trading_since") else tvl * AMM_1PCT
+            depth[v], n[v], k1[v] = depth.get(v, 0.0) + d, n.get(v, 0) + 1, k1.get(v, 0) + (d >= 1000)
             whole[v] = whole.get(v, 0.0) + tvl
+    for row in (venues or {}).get("venues") or []:
+        v = row.get("id")
+        if v in read:
+            n[v] += sum(1 for k, x in (row.get("markets_24h_usd") or {}).items() if k not in read[v] and (x or 0) > 0)
     return depth, n, k1, whole
 
 
@@ -981,7 +990,7 @@ def check_overview(s: dict) -> Result:
         return d if isinstance(d, dict) and "_unreadable" not in d and _t(d) == t else None
 
     pools, lp, perps = this_tick("pools"), this_tick("lp"), this_tick("perps")
-    depths = _venue_depths(pools, lp) if pools is not None and lp is not None else None
+    depths = _venue_depths(pools, lp, v) if pools is not None and lp is not None else None
     if depths is None:
         r.skip("pools.json or lp.json is not of the venue table's tick: the Overview's depth not checked")
     failed = set(((s.get("summary") or {}) if isinstance(s.get("summary"), dict) else {}).get("sections_failed") or [])

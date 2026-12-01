@@ -30,19 +30,22 @@ TIERS = [
      "cta": ("quiet", "/build/", "Start with one call", ""),
      "plus": "Included",
      "items": ["JSON API, every five minutes", "No key, no sign-up", "MCP server and open‑source SDK",
-               "Quotes and trade checks at any size", "Eight days of history"]},
+               "Quotes and trade checks at any size", "Eight days of history",
+               "The method behind every figure, on the site", "Free for any use, credit given"]},
     {"id": "pro", "name": "Pro", "from": False, "price": "$199", "per": "a month",
      "desc": "For research and backtests on Canton market history.",
      "cta": ("primary", "#request", "Request Pro", "pro"),
      "plus": "Everything in Open, plus",
-     "items": ["Archive since 27 October 2026", "Updates every minute", "Push alerts by webhook or Telegram",
-               "Higher rate limits"]},
+     "items": ["Archive since 27 October 2026: every five‑minute snapshot, as daily files",
+               "Daily trade counts and average trade size per venue",
+               "Alerts on your own conditions, by webhook or Telegram", "Higher rate limits and email support"]},
     {"id": "partner", "name": "Data partner", "from": True, "price": "$3,999", "per": "a month",
-     "desc": "For data companies, oracles and desks.",
+     "desc": "For data companies, oracles, desks and apps that resell or build on the data.",
      "cta": ("primary", "#request", "Talk to us", "partner"),
      "plus": "Everything in Pro, plus",
-     "items": ["Delivery in your format", "Written methodology", "Incident notices",
-               "Monthly data‑quality report", "Custom pairs and venues", "First month as a pilot"]},
+     "items": ["Use in your product without credit, redistribution included", "Delivery in your format and schedule",
+               "An uptime target and incident notices", "30 days' notice of any change in method",
+               "Monthly data‑quality report", "Custom figures, pairs and venues", "First month as a pilot, stop any time"]},
 ]
 
 PAGE_CSS = """
@@ -149,11 +152,11 @@ def tier(t: dict) -> str:
 def page(t: int) -> str:
     tiers = "\n".join(tier(x) for x in TIERS)
     body = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Pricing</p>
-  <div class="ptitle"><h1>Pricing</h1><p>The open API is free and stays free. Pay when you need the data faster, further back, or with a contract behind&nbsp;it.</p></div>
+  <div class="ptitle"><h1>Pricing</h1><p>The open API is free and stays free. Pay when you need the data further back, delivered your way, or with a contract behind&nbsp;it.</p></div>
   <div class="tiers">
 {tiers}
   </div>
-  <p class="tnote">Pay monthly in USD, CC or USDCx, stop any month. Venues cannot buy a place: the rankings, this site and the open API are the same for everyone, paying or&nbsp;not.</p>
+  <p class="tnote">The open data stays free for anyone. A plan pays for what is around it: the archive and the records we keep, delivery, guarantees, support, and use without credit. Pay monthly in USD, CC or USDCx, stop any month. Venues cannot buy a place: the rankings, this site and the open API are the same for everyone, paying or&nbsp;not.</p>
 
   <section class="reqbox" id="request">
     <div class="reqtext">
@@ -177,9 +180,9 @@ def page(t: int) -> str:
     </form>
   </section>"""
     html = _shell("Pricing: Canton market data, free and paid | Canton Venues",
-                  "The open Canton Venues API stays free. Pro: the archive, updates every minute and push alerts, "
-                  "$199 a month. Data partner: delivery in your format with a methodology and incident notices, "
-                  "from $3,999 a month.",
+                  "The open Canton Venues API stays free. Pro: every five-minute snapshot since 27 Oct 2026 and "
+                  "daily trade counts, $199 a month. Data partner: use without credit, delivery in your "
+                  "format, an uptime target and notice of method changes, from $3,999 a month.",
                   f"{SITE}/pricing/", None, body, t, FORM_JS)
     # the shared footer says every number "on this page" is in the API; prices are not
     html = html.replace("Every number on this page is in the open JSON API", "Every market number on this site is in the open JSON API", 1)

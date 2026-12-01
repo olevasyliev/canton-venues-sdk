@@ -471,8 +471,8 @@ def context(data: dict, all_facts: dict, t: int) -> dict:
     depth: dict[str, float] = {}
     for v, bs in books.items():
         depth[v] = depth.get(v, 0.0) + sum(x["depth1"] for x in bs)
-    for v, ps in pools.items():
-        depth[v] = depth.get(v, 0.0) + sum(p["depth1"] for p in ps)
+    for v, ps in pools.items():  # a pool marked not trading sits at a price the market left: no depth
+        depth[v] = depth.get(v, 0.0) + sum(p["depth1"] for p in ps if not p.get("since"))
     spot = [i for i, r in rows.items() if r.get("kind") != "Perpetuals" and r.get("status") in LIVE
             and depth.get(i)]
     perps = (data.get("perps") or {}).get("markets") or []
@@ -861,7 +861,7 @@ def pool_card(p: dict, ctx: dict, tok: dict, vol_none: str) -> str:
     vol = f'<dd>{e(money(p["vol24"]))}</dd>' if p["vol24"] is not None else f'<dd class="none">{e(vol_none)}</dd>'
     return f"""<article class="mcard{' nt' if nt else ''}">
   <header>{marks}<b>{e(p["pair"])}</b>{flag}</header>
-  <div class="mpx num">{e(money(p["liq"]))}<small>liquidity</small></div>
+  <div class="mpx num">{e(money(p["liq"]))}<small>in reserves</small></div>
   <p class="mpx2 two">{sub}</p>
   {_reserves_bar(p, ctx, tok)}
   <dl>
@@ -1036,7 +1036,8 @@ def _network_fee_line(v: str, name: str, kind: str) -> str:
     """What the cost of a $1K trade leaves out: the venue's network fee per trade (model.NETWORK_FEE)."""
     unit, point, lo, hi, basis = m.NETWORK_FEE.get(v, ("cc", 0, 0, 0, "assumed"))
     if hi == 0:
-        return f"No network fee per {kind} on {name} ({basis})."
+        why = m.FEE_SOURCE.get(v, basis).removeprefix("none per trade: ")
+        return f"No network fee per {kind} on {name}: {why}."
     rng = (f"{lo} CC" if lo == hi else f"{lo} to {hi} CC") if unit == "cc" else (f"${lo}" if lo == hi else f"${lo} to ${hi}")
     word = "our assumption" if basis == "assumed" else basis
     return f"{name}'s network fee per {kind} ({rng}, {word}) is not in it."
@@ -1126,15 +1127,23 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         else:
             tiles.append(_tile("Depth within 1% of mid", "unknown",
                                e("no book read this tick" if not pools else "no pool read this tick"), True))
-        if books and not pools:
-            k1 = sum(1 for b in books if b["depth1"] >= FLOOR_USD)
-            tiles.append(_tile("Markets $1K+ deep", f"{k1}<small>of {len(books)}</small>", "$1K or more within 1% of mid"))
-            n_mk, k_mk = len(books), k1
-        elif pools:
-            k1 = sum(1 for p in pools if p["liq"] >= FLOOR_USD) + sum(1 for b in books if b["depth1"] >= FLOOR_USD)
-            n_all = len(pools) + len(books)
-            tiles.append(_tile("Pools $1K+ liquidity", f"{k1}<small>of {n_all}</small>",
-                               "the rest hold under $1K each" if k1 < n_all else "every one of them"))
+        if books or pools:
+            # one rule for every venue (1 Dec 2026; a pool venue counted pools holding $1K, a book venue
+            # markets with $1K within 1%): markets with $1K or more within 1% of mid, of every market it
+            # has, its books we do not read and its pools not trading included in the count
+            read_books = {b["symbol"] for b in books}
+            unread = [k for k, v in (row.get("markets_24h_usd") or {}).items()
+                      if books and k not in read_books and (_f(v) or 0) > 0]
+            dead = [p for p in pools if p.get("since")]
+            k1 = (sum(1 for p in pools if not p.get("since") and p["depth1"] >= FLOOR_USD)
+                  + sum(1 for b in books if b["depth1"] >= FLOOR_USD))
+            n_all = len(pools) + len(books) + len(unread)
+            why = ["$1K or more within 1% of mid"]
+            if unread:
+                why.append(f"{len(unread)} book{'' if len(unread) == 1 else 's'} not read")
+            if dead:
+                why.append(f"{len(dead)} pool{'' if len(dead) == 1 else 's'} not trading")
+            tiles.append(_tile("Markets $1K+ deep", f"{k1}<small>of {n_all}</small>", e("; ".join(why))))
             n_mk, k_mk = n_all, k1
         else:
             tiles.append(_tile("Markets $1K+ deep", "unknown", "no book read this tick", True))
@@ -1147,7 +1156,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             tiles.append(_tile("Share of spot volume, 24h", "none", "no 24h figure", True))
         out.append(f'<div class="stats ovstats">{"".join(tiles)}</div>')
         if f.get("swaps_24h") is not None:
-            out.append(f'<p class="vsays">{e(name)}\'s own count: <b class="num">{f["swaps_24h"]:,}</b> swaps in the '
+            out.append(f'<p class="vsays">{e(name)}\'s own count, not compared (no other venue publishes one): '
+                       f'<b class="num">{f["swaps_24h"]:,}</b> swaps in the '
                        "last 24 hours.</p>")
 
         # liquidity by token
@@ -1163,16 +1173,24 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                 top = max(split, key=split.get)
                 cc_line = (" CC is the largest part because every CC pool holds as much CC as the other token, by "
                            "value." if top == "CC" else "")
+                dead_usd = sum(p["liq"] for p in pools if p.get("since"))
+                dead_n = sum(1 for p in pools if p.get("since"))
+                dead_line = (f" {e(money(dead_usd))} of it is in {dead_n} pool{'' if dead_n == 1 else 's'} not trading."
+                             if dead_n else "")
                 lead = (f'<div class="pfig num">{e(money(total))}<small>in {len(pools)} pool'
-                        f'{"" if len(pools) == 1 else "s"}, from their reserves</small></div>'
-                        f'<p class="sub">What sits in {e(name)}&#x27;s pools, from their reserves, by token.{cc_line} '
-                        f"Not a TVL {e(name)} reports.</p>")
-            html_split, printed = split_html(split, tok, ctx, "Liquidity by token")
-            out.append(f'<div class="panel"><div class="phead"><h3>Liquidity by token</h3></div>{lead}{html_split}</div>')
+                        f'{"" if len(pools) == 1 else "s"}, their whole reserves</small></div>'
+                        f'<p class="sub">What sits in {e(name)}&#x27;s pools, both sides at our prices, by token: not what '
+                        f"trades near the price, which is the depth figure above.{cc_line}{dead_line} Not a TVL "
+                        f"{e(name)} reports.</p>")
+            # named by what it measures: a book venue's is depth within 1%, a pool venue's whole reserves
+            # (until 1 Dec 2026 both were "Liquidity by token" under "measured the same way")
+            ptitle = "Depth by token, within 1% of mid" if books and not pools else "Pool reserves by token"
+            html_split, printed = split_html(split, tok, ctx, ptitle)
+            out.append(f'<div class="panel"><div class="phead"><h3>{e(ptitle)}</h3></div>{lead}{html_split}</div>')
             data["split"] = {"total": total, "parts": {name_of(ctx, k): v for k, v in split.items()},
                              "shown": printed}
         else:
-            out.append(f'<div class="panel pempty"><div class="phead"><h3>Liquidity by token</h3></div>'
+            out.append(f'<div class="panel pempty"><div class="phead"><h3>By token</h3></div>'
                        f'<p class="sub">No {"book" if rid in ("temple", "rocky", "kora") else "pool"} of {e(name)} was '
                        "read this tick, so what rests on it is unknown right now.</p></div>")
 
@@ -1265,16 +1283,16 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             for p in big[CARDS:]:
                 rest_rows.append(_pool_row(p, ctx, tok))
             nt_last = ", those not trading last" if any(p["since"] for p in big) else ""
-            heading = (f'<h3 class="mh">Pools <span>{len(big)} with $1K or more of liquidity, largest first{nt_last}'
+            heading = (f'<h3 class="mh">Pools <span>{len(big)} holding $1K or more, largest first{nt_last}'
                        "</span></h3>")
-            table_head = ("<th class=\"l\">Pool</th><th>Liquidity</th><th class=\"hide-sm\">Reserves</th>"
+            table_head = ("<th class=\"l\">Pool</th><th>Reserves, $</th><th class=\"hide-sm\">Reserves</th>"
                           "<th class=\"hide-sm\">Within 1%</th><th>Cost of $1K</th><th class=\"hide-sm\">24h volume</th>"
                           "<th class=\"l hide-sm\">Status</th>")
-            rest_title = f"{len(rest_rows)} more pool{'' if len(rest_rows) == 1 else 's'} with $1K or more"
+            rest_title = f"{len(rest_rows)} more pool{'' if len(rest_rows) == 1 else 's'} holding $1K or more"
             rest_sub = "Same measures, one row each."
             small = (f' <span title="{e(", ".join(p["pair"] for p in small_ps))}">{len(small_ps)} '
                      f"pool{'' if len(small_ps) == 1 else 's'} under $1K "
-                     f"({e(money(sum(p['liq'] for p in small_ps)))} in all)</span> are counted in liquidity, not listed."
+                     f"({e(money(sum(p['liq'] for p in small_ps)))} in all)</span> are counted in the pool reserves, not listed."
                      if small_ps else "")
         else:
             # no book read this tick: the venue's own 24h figure per market still stands, each marked so
@@ -1341,8 +1359,15 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             live = sum(1 for x in perps if (x.get("turnover_24h_usd") or 0) >= PERP_FLOOR_USD)
             tiles.append(_tile("Markets trading $1K+", f"{live}<small>of {len(perps)}</small>", "$1K or more in 24h"))
         if pv and total_p:
+            # a venue that publishes only a 30-day figure is not in the share: said, with its daily average
+            # (Canborsa's ~$875K a day was more than Rocky's and Ekiden's together on 1 Dec 2026)
+            only30 = [r for i, r in ctx["rows"].items() if r.get("kind") == "Perpetuals" and r.get("status") in LIVE
+                      and i not in ctx["perp_vol"] and r.get("volume_30d_usd")]
+            # named by count, not by name: an Overview names no other venue
+            out30 = (f"; {len(only30)} venue{'' if len(only30) == 1 else 's'} publishing 30 days only "
+                     f"(about {money(sum(r['volume_30d_usd'] for r in only30) / 30)} a day) not in it" if only30 else "")
             tiles.append(_tile("Share of perps volume, 24h", e(pct(pv / total_p)),
-                               e(f"#{p_rank} of {len(ranked_p)} with a 24h figure")))
+                               e(f"#{p_rank} of {len(ranked_p)} with a 24h figure{out30}")))
         else:
             tiles.append(_tile("Share of perps volume, 24h", "none", "no 24h figure", True))
         if spot:
@@ -1416,8 +1441,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         out.append(_notes_html(notes))
 
     blob = json.dumps(data, separators=(",", ":"), default=float).replace("</", "<\\/")
-    head = (f'<div class="ovtop"><h2>Overview</h2><span class="asof">As of {e(vp.stamp(t))}. Measured the same way '
-            "on every venue page.</span></div>")
+    head = (f'<div class="ovtop"><h2>Overview</h2><span class="asof">As of {e(vp.stamp(t))}. The five figures '
+            "below are measured the same way on every venue page.</span></div>")
     html_out = (f'  <section class="block ov" id="overview">\n    {head}\n    ' + "\n    ".join(x for x in out if x)
                 + f'\n    <script type="application/json" id="ovdata">{blob}</script>\n  </section>')
     script = ""
@@ -1470,9 +1495,9 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
     name = e(f["name"])
     out = []
     if books:
-        out.append("Depth: dollars resting within 1% (and 0.5%) of each book&#x27;s own mid, both sides. Pools get "
-                   "the same measure from their reserves, so books and pools compare.")
-        out.append(f"Liquidity by token: that depth split by what rests: bids in the token they are quoted in, asks "
+        out.append("Depth: dollars resting within 1% (and 0.5%) of each book&#x27;s own mid, bids and asks added together. "
+                   "Pools get the same measure from their reserves, so books and pools compare.")
+        out.append(f"Depth by token: that depth split by what rests: bids in the token they are quoted in, asks "
                    f"in the token offered. Not TVL: {name}&#x27;s deposits are not public, and nothing stands in for them.")
         fees = sorted({round(b["fee"] * 1e4, 2) for b in books})
         fee = (f"{fees[0]:g} bp" if len(fees) == 1 else f"{fees[0]:g} to {fees[-1]:g} bp") if fees else "its"
@@ -1484,11 +1509,13 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
             else "the book&#x27;s turnover in its quote token, converted to dollars (USDC.B at $1, other quote "
                  "tokens at our price)."))
     if pools:
-        out.append("Liquidity: a CC pool is twice its CC reserve at our CC price (its token side is worth the same at "
-                   "the pool&#x27;s own price); a pool of two other tokens is both sides at our prices. The site&#x27;s "
-                   f"own rule. Not a TVL {name} reports.")
-        out.append("Depth within 1%: what moves each pool&#x27;s price 1% either way, from its reserves: the same "
-                   "measure as an order book&#x27;s, so pools and books compare.")
+        out.append("Pool reserves: a CC pool is twice its CC reserve at our CC price (its token side is worth the same "
+                   "at the pool&#x27;s own price); a pool of two other tokens is both sides at our prices. The site&#x27;s "
+                   f"own rule. Not a TVL {name} reports, and not depth: a pool fills only a small part of its reserves "
+                   "near its price.")
+        out.append("Depth within 1%: what moves each pool&#x27;s price 1% up plus what moves it 1% down, from its "
+                   "reserves: the same measure as an order book&#x27;s bids and asks within 1%, so pools and books "
+                   "compare. A pool not trading has none.")
         out.append(f"Price impact and cost of a $1K trade: priced on the pool&#x27;s reserves with {name}&#x27;s own "
                    f"formula, against the pool&#x27;s own mid. {e(_network_fee_line(rid, f['name'], 'swap'))}")
         out.append("The bar on a pool card: its two sides at our prices, even when the pool&#x27;s price is ours. "
@@ -1496,14 +1523,14 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
                    f"past {GAP_LOUD_BPS // 100}%. The cost of $1K is green at {COST_CHEAP_BPS} bp or less and grey "
                    f"past {COST_DEAR_BPS} bp.")
         if any(p["since"] for p in pools):
-            out.append("Not trading: the pool&#x27;s reserves stood still while its price left the market. It stays in "
-                       "liquidity and out of every price and comparison.")
+            out.append("Not trading: the pool&#x27;s reserves stood still while its price left the market. Its reserves stay "
+                       "in the pool reserves figure; it is out of every price, depth figure and comparison.")
     mk24 = row.get("markets_24h_usd") or {}
     read = {b["symbol"] for b in books}
     cross = [k for k in mk24 if books and k not in read and (_f(mk24[k]) or 0) > 0]
     if cross:
         out.append(f"Its {e(_names(cross, ctx))} book{'' if len(cross) == 1 else 's'} {'is' if len(cross) == 1 else 'are'} "
-                   "not read: the depth, the markets count and the liquidity here leave "
+                   "not read: the depth and the depth by token here leave "
                    f"{'it' if len(cross) == 1 else 'them'} out, so they read low. "
                    f"{'Its' if len(cross) == 1 else 'Their'} 24h volume is in {name}&#x27;s figure.")
     basis = _vp().VOLUME_BASIS.get(rid)
@@ -1514,8 +1541,8 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
         out.append(f"Volume is {how}; we do not count trades ourselves. Seven days and the last 30 daily bars: the "
                    "published volume ledger (api/v1/volume.json, rewritten after each UTC day closes), so every page "
                    "of the site shows one figure for the same days.")
-    out.append("Left out until measured for every venue: last price and 24h high and low, trade count and users, "
-               "deposits and withdrawals.")
+    out.append("Left out until measured for every venue: last price and 24h high and low, trade count and users "
+               "(a venue&#x27;s own count is shown as its own, not compared), deposits and withdrawals.")
     if f.get("keyed"):
         out.append(f"Books are read with our {name} account key, so they cannot be checked without one.")
     return out

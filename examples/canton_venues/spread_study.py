@@ -41,6 +41,12 @@ MAX_GAP_SAMPLES = 2  # samples in a row a route's venue may go unread before its
 # hour: $2.4-3.0K captured an hour against a $202 median over the 34 runs to 6 Nov. Those runs are
 # dropped when the first v4 run is written.
 V3_WRONG_FROM = 1794294143
+# Pool Party's feed stood still from 2 Nov 2026 06:26 UTC (its own asOf) while it kept answering, and
+# until the collector judged a feed by its own as-of time (30 Nov 2026, FEED_MAX_AGE_S) the study read
+# those frozen pools as live: the runs of 16 and 26 Nov booked a 41-64% EDELx "spread" into Pool Party
+# that stood the whole hour, $3.9K and $7.1K of their $4.0K and $7.3K. A run from that time that booked
+# any trip into Pool Party is dropped the next time the file is written.
+POOLPARTY_STILL_FROM = 1793600765
 BUCKETS = (("under 40 s", 0, 40), ("40-80 s", 40, 80), ("80-160 s", 80, 160),
            ("160 s-10 min", 160, 600), ("over 10 min", 600, 10**9))
 
@@ -237,12 +243,21 @@ def run_record(samples: list[dict], step: int, errors: int) -> dict:
     return summarize(samples, step) | {"errors": errors, "left_out": left_out, "v": VERSION, "fees_used": fees}
 
 
-def append_run(path: Path, run: dict) -> dict:
-    """``run`` added to the study file at ``path``, the last ``KEEP_RUNS`` kept, the wrong v3 runs out."""
+def prune(runs: list[dict]) -> list[dict]:
+    """The runs the study keeps: without the wrong v3 runs and without the runs priced on Pool Party's
+    frozen feed (``POOLPARTY_STILL_FROM``)."""
+    return [x for x in runs if not (x.get("v") == 3 and x["start"] >= V3_WRONG_FROM)
+            and not (x["start"] >= POOLPARTY_STILL_FROM
+                     and any("poolparty" in (e.get("buy"), e.get("sell")) for e in x.get("top") or []))]
+
+
+def append_run(path: Path, run: dict | None) -> dict:
+    """``run`` added to the study file at ``path``, the last ``KEEP_RUNS`` kept, the wrong v3 runs and the
+    runs priced on Pool Party's frozen feed out."""
     data = load_json(path, {"runs": []})
-    runs = [x for x in data["runs"] if not (x.get("v") == 3 and x["start"] >= V3_WRONG_FROM)]
-    data["runs"] = (runs + [run])[-KEEP_RUNS:]
-    data["t"] = run["end"]
+    runs = prune(data["runs"])
+    data["runs"] = (runs + ([run] if run else []))[-KEEP_RUNS:]
+    data["t"] = run["end"] if run else data.get("t")
     write_json(path, data)
     return data
 
@@ -252,7 +267,11 @@ async def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--duration", type=int, default=3600)
     ap.add_argument("--interval", type=int, default=20)
+    ap.add_argument("--prune", action="store_true", help="only drop the runs the study no longer keeps, then stop")
     args = ap.parse_args()
+    if args.prune:
+        append_run(args.out / "api" / "v1" / "spreads.json", None)
+        return
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 

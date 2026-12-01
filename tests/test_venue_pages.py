@@ -406,7 +406,7 @@ def test_an_unpriced_cc_pool_still_counts_from_its_cc_side():
                                   "reason": "token not named by any venue we price"}]
     f = vp.facts(d)["pool-party"]
     assert f["tvl"] == 66_000 and f["pool_n"] == 2 and f["pool_priced"] == 1
-    assert vp.headline({**f, "leads": []})["sub"] == "$66K in liquidity across 2 CC pools"
+    assert vp.headline({**f, "leads": [], "spot_volume": None})["sub"] == "$66K in pool reserves across 2 CC pools"
     assert vp.pools_text(f) == "2 CC pools"  # no "1 priced": every pool counts from its CC side
     tiles = {p["k"]: p for p in vp.stats(f)}
     assert tiles["In pools"]["v"] == "$66K" and tiles["In pools"]["n"] == "2 CC pools"
@@ -805,8 +805,15 @@ def test_venue_history_series():
     titles = [(s["title"], s["sub"]) for s in f["temple"]["series"]]
     # the chart's own line never names the outside source; the page credits it once in its method notes
     assert titles[0][0] == "Volume by day" and "DefiLlama" not in titles[0][1] and "since 5 Oct 2026" in titles[0][1]
-    assert f["temple"]["series"][0]["source"] == "defillama"
-    assert f["temple"]["series"][1]["pts"][-1][1] == pytest.approx(0.4)
+    assert f["temple"]["series"][0]["source"] == "defillama" and len(f["temple"]["series"]) == 1
+    # our own day records win from their first day; the outside record fills only the days before (1 Dec 2026:
+    # it drew Rocky at about $0 a day beside its own $190K)
+    own = [{"t": T - 86400, "usd": 31.0}, {"t": T, "usd": 21.0}]
+    s = vp.venue_series("temple", f["temple"], {"daily": {"temple": {"source": "defillama", "points": three}}}, own)
+    assert s[0]["pts"] == [[(T - 2 * 86400) * 1000, 25.0], [(T - 86400) * 1000, 31.0], [T * 1000, 21.0]]
+    assert "own figures as we record them from" in s[0]["sub"] and "an outside daily record" in s[0]["sub"]
+    only = vp.venue_series("kora", f["temple"], {}, own + [{"t": T + 86400, "usd": 5.0}])
+    assert only[0]["source"] == "own" and len(only[0]["pts"]) == 3
 
 
 def _hist(n_hourly: int, n_daily: int) -> dict:
@@ -841,7 +848,7 @@ def test_a_history_panel_draws_only_once_it_is_a_line(tmp_path):
     assert kinds["rocky"] == ["spot_volume", "perp_volume"]  # no open interest published: no panel for it
     assert kinds["ekiden"] == ["perp_volume", "open_interest"]
     assert kinds["oneswap"] == ["tvl"] and kinds["pool-party"] == ["tvl", "spot_volume"]
-    assert kinds["temple"] == ["daily", "share"]
+    assert kinds["temple"] == ["daily"]  # the share of Canton's volume is gone (1 Dec 2026): Kora was not in it
     assert all(len(x["pts"]) >= vp.MIN_HOURLY_POINTS for x in later["ekiden"]["series"])
     out = tmp_path / "later"
     vp.build(out, {**data(), "history": _hist(vp.MIN_HOURLY_POINTS, vp.MIN_DAILY_POINTS)}, T)
@@ -883,7 +890,7 @@ def test_the_overview_carries_every_figure_right_now_and_perpetuals_showed(tmp_p
     assert 'title="CC/DUST, CC/ZERO">2 pools under $1K ($22 in all)</span>' in page("tradecraft")
     assert "a CC pool is twice its CC reserve at our CC price" in tc
     one = _ov_text(page("oneswap"))
-    assert "CC/HECTO pool $60K liquidity" in one and "CC/USDCx pool $36K liquidity" in one
+    assert "CC/HECTO pool $60K in reserves" in one and "CC/USDCx pool $36K in reserves" in one
     # each book market's 24h volume, as the venue counts it, even with no book read this tick
     tm = _ov_text(page("temple"))
     for mk, vol in (("CBTC/USDCx", "$30M"), ("CC/USDCx", "$3.5M"), ("eXAU/USDCx", "$400")):
@@ -929,7 +936,7 @@ def test_no_venue_page_has_right_now_or_perpetuals_and_every_other_section_stays
     pytest.importorskip("PIL")
     d = ov_data()
     pages = _ov_build(tmp_path, d)
-    facts = vp.facts(d)
+    facts = vp.page_facts(d, T)
     for slug, page in pages.items():
         f = facts[slug]
         want = (["Overview", f"Share {f['name']}"] + (["History"] if f["series"] else [])
@@ -959,7 +966,9 @@ def test_no_venue_page_has_right_now_or_perpetuals_and_every_other_section_stays
     now = (tmp_path / "venues" / "pool-party" / "index.html").read_text()
     assert "<h2>Right now</h2>" not in now and "<h2>Perpetuals</h2>" not in now and vp.NOT_READ_MARK in now
     tail = lambda p: p.split("<h2>Share Pool Party</h2>", 1)[1].split("</section>", 1)[1]  # noqa: E731  after Share
-    assert tail(now) == tail(old)
+    # the last read's prices and verdicts go while it is not read (1 Dec 2026: a stablecoin at $0.73); the rest stays
+    stale = r'\n  <section class="block">\n    <h2>(?:Tokens|Where [^<]* is the best price)</h2>\n.*?\n  </section>'
+    assert tail(now) == re.sub(stale, "", tail(old), flags=re.S) and "<h2>Tokens</h2>" not in now
     assert vp.drop_removed_sections(old) == old
 
 
@@ -1125,8 +1134,8 @@ def test_venues_index_top_line_coming_block_and_one_lead_per_row(tmp_path):
     narrow = [b.split("@media", 1)[0] for b in idx.split("@media (max-width: 720px) {")[1:]]
     assert any(".hide-sm { display: none; }" in b for b in narrow)
     assert any("table.vt .tagline { display: block; }" in b for b in narrow)
-    # an order book's depth is labelled, never shown bare in the liquidity column
-    assert "book depth within 1%" in row
+    # one measure for every venue (1 Dec 2026): depth within 1%, named in the column's head
+    assert "<th class=\"hide-sm\">Depth within 1%</th>" in idx and "book depth within 1%" not in row
     # a fact that is not a ranking carries no #1
     assert "#1</b> Best price" not in idx
 
@@ -1161,9 +1170,10 @@ def test_index_shows_perps_book_depth_and_leaves_what_a_venue_lacks_blank():
     ms.append(dict(ms[-1], base="XAU", symbol="XAU", turnover_24h_usd=1.0, depth_1pct_usd=900_000))
     f = vp.facts(d)
     assert f["ekiden"]["perp_depth"] == {"symbol": "BTC", "usd": 300_000}
-    idx = vp.index_page(f, {s: vp.headline(x) for s, x in f.items()}, T)
+    idx = vp.index_page(f, {s: vp.headline(x) for s, x in f.items()}, T, depth={"cantex": 9_000.0, "rocky": 5_000.0})
     row = lambda name: re.search(rf'<b>{name}</b>.*?</tr>', idx, re.DOTALL).group(0)
-    assert vp.money(300_000) in row("Ekiden") and "perps book depth within 1%" in row("Ekiden")
+    assert vp.money(9_000) in row("Cantex")  # its depth within 1%, the figure its page shows
+    assert vp.money(300_000) in row("Ekiden") and "deepest perp book" in row("Ekiden")
     # Cantex has no perps: blank, not n/a; Rocky has perps but no open interest we can show: n/a
     assert "n/a" not in row("Cantex") and "n/a" in row("Rocky")
 
@@ -1334,7 +1344,7 @@ def test_every_venue_page_has_the_overview_in_place_of_the_stats_row_and_keeps_e
     pytest.importorskip("PIL")
     d = ov_data()
     pages = _ov_build(tmp_path, d)
-    facts = vp.facts(d)
+    facts = vp.page_facts(d, T)
     assert set(pages) == {"temple", "cantex", "tradecraft", "rocky", "ekiden", "oneswap", "pool-party", "canborsa"}
     for slug, page in pages.items():
         f = facts[slug]
@@ -1389,7 +1399,7 @@ def test_a_book_venues_overview(tmp_path):
     for part in ("USDCx mid", "Bid ", "ask ", '<svg class="sil"', "Spread", "Within 1% of mid", "Within 0.5% of mid",
                  "Cost of a $1K trade", "24h volume"):
         assert part in card, part
-    assert "taker fee (2.5 bp) in" in ov and "No network fee per trade on Temple (documented)" in ov
+    assert "taker fee (2.5 bp) in" in ov and "No network fee per trade on Temple: Temple settles" in ov
     assert "Books are read with our Temple account key" in ov
 
 
@@ -1398,7 +1408,7 @@ def test_a_cross_book_not_read_is_listed_as_not_read_and_its_depth_called_low(tm
     ov = _section(_ov_build(tmp_path)["rocky"])
     row = ov.split("<b>EXAU/CBTC</b>", 1)[1].split("</tr>", 1)[0]  # no eXAU in this fixture's tokens.json
     assert row.count("book not read") == 4 and "$65K" in row
-    assert "not read: the depth, the markets count and the liquidity here leave it out, so they read low" in ov
+    assert "not read: the depth and the depth by token here leave it out, so they read low" in ov
 
 
 def test_a_pool_venues_overview_in_colour(tmp_path):
@@ -1411,10 +1421,14 @@ def test_a_pool_venues_overview_in_colour(tmp_path):
     page = _ov_build(tmp_path, d)["tradecraft"]
     ov = _section(page)
     sp = _ovdata(page)["spot"]
-    assert re.findall(r'<div class="k">(.*?)</div>', ov)[3] == "Pools $1K+ liquidity"
-    assert (sp["markets_1k"], sp["markets"]) == (9, 10)  # ten pools, the DUST one under $1K
-    assert sp["depth_1pct"] == pytest.approx(sum(p["tvl_usd"] for p in d["lp"]["pools"] + d["lp"]["other_pools"]
-                                                 if p["venue"] == "tradecraft") * vo.AMM)
+    # one rule on every venue page (1 Dec 2026): markets with $1K or more within 1% of mid; a pool not trading
+    # has no depth and is counted among the markets, not among the deep ones
+    assert re.findall(r'<div class="k">(.*?)</div>', ov)[3] == "Markets $1K+ deep"
+    live = [p for p in d["lp"]["pools"] + d["lp"]["other_pools"]
+            if p["venue"] == "tradecraft" and not p.get("not_trading_since")]
+    assert sp["markets"] == 10
+    assert sp["markets_1k"] == sum(1 for p in live if p["tvl_usd"] * vo.AMM >= 1000)
+    assert sp["depth_1pct"] == pytest.approx(sum(p["tvl_usd"] for p in live) * vo.AMM)
     # six cards: the largest that trade, the one not trading after them, in the table
     cards = re.findall(r'<article class="mcard[^"]*">\s*<header>(.*?)</header>', ov, re.S)
     names = [re.search(r"<b>(.*?)</b>", c).group(1) for c in cards]
@@ -1447,7 +1461,7 @@ def test_a_pool_venues_overview_in_colour(tmp_path):
                         ("cc", d["pools"]["pools"]["MOD"]["tradecraft"]), {"MOD": 1.0}, CC)
     html_ = vo.pool_card(mod, {"img": {}, "sym": {}}, {"MOD": 2}, "n/a")
     assert "not trading since" in html_ and 'class="tn"' in html_ and "left out of every price" in html_
-    assert "Not a TVL Tradecraft reports" in ov and "No network fee per swap on Tradecraft (measured)" in ov
+    assert "Not a TVL Tradecraft reports" in ov and "No network fee per swap on Tradecraft: our own trades" in ov
 
 
 def test_six_cards_at_most_the_rest_in_one_table(tmp_path):
@@ -1693,7 +1707,7 @@ def test_a_venue_whose_feed_stood_still_keeps_its_page_marked_not_read(tmp_path)
     # listed on the venues index, marked, with no figure
     idx = (tmp_path / "venues" / "index.html").read_text()
     row = idx.split('data-href="pool-party/"', 1)[1].split("</tr>", 1)[0]
-    assert '<span class="vst down">Not read</span>' in row and "feed still since 9 Sep 2026" in row
+    assert '<span class="vst down">Not read</span>' in row and "its public feed has not changed since 9 Sep 2026" in row
     assert "$" not in re.sub(r"<[^>]+>", "", row)
     # the next tick marks it the same way, the card is not redrawn
     vp.build(tmp_path, _pp_down(d, stale), T + 3900, cards=False)

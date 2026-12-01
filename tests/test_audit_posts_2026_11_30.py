@@ -364,14 +364,17 @@ def test_x_says_what_the_share_is_of_and_no_best_price_rests_on_an_assumed_fee(m
     s = [_sample(h, "temple", venues=("temple", "tradecraft"), n=30) for h in range(30)]
     text = xpost.execution(s, CHECKED).text
     assert "Share of hourly buy and sell checks:" in text and "Share of hours" not in text
-    # Kora's network fee is assumed (model.NETWORK_FEE): its best-price headline is not posted
+    # Pool Party's network fee is assumed (model.NETWORK_FEE): its best-price headline is not posted. Kora's
+    # was until 1 Dec 2026; it is observed now (none per trade, its validator pays), so its claim stands
     head = {"rule": "best_count", "title": "Best price on 19 of 32 CC trades at $1K",
             "sub": "Pool fees, price impact and network fees included"}
-    pub = {"venues": {"kora": {"t": NOW - 60, "head": head}, "tradecraft": {"t": NOW - 60, "head": head}}}
-    cards = {"kora": NOW - 60, "tradecraft": NOW - 60}
+    pub = {"venues": {"pool-party": {"t": NOW - 60, "head": head}, "tradecraft": {"t": NOW - 60, "head": head}}}
+    cards = {"pool-party": NOW - 60, "tradecraft": NOW - 60}
     v, _ = channel.pick_venue(pub, 0, cards, CHECKED, NOW)
     assert v["slug"] == "tradecraft"  # measured fee: its claim stands
-    assert channel.pick_venue({"venues": {"kora": pub["venues"]["kora"]}}, 0, cards, CHECKED, NOW) == (None, 0)
+    assert channel.pick_venue({"venues": {"pool-party": pub["venues"]["pool-party"]}}, 0, cards, CHECKED, NOW) == (None, 0)
+    kora = {"venues": {"kora": {"t": NOW - 60, "head": head}}}
+    assert channel.pick_venue(kora, 0, {"kora": NOW - 60}, CHECKED, NOW)[0]["slug"] == "kora"
 
 
 # === 12. Tradecraft's day record ===========================================

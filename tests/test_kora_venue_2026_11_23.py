@@ -93,7 +93,9 @@ def test_kora_cc_book_joins_cc_usdcx_and_the_cc_price(tmp_path, monkeypatch):
     assert {"temple", "kora"} <= set(cc["venues"]) and cc["books"]["kora"]["market"] == "CC-USDCx"
     assert set(out["pools"]["books"]["CC"]) == {"CC/USDCx", "CC-USDCx"}
     assert "kora" in next(a for a in out["premium"]["assets"] if a["key"] == "CC")["premium_by_venue"]
-    assert out["execution"]["network_fee"]["kora"]["basis"] == "assumed"
+    # none per trade, observed (its validator pays the traffic), with where that comes from (1 Dec 2026)
+    fee = out["execution"]["network_fee"]["kora"]
+    assert fee["basis"] == "observed" and fee["point"] == 0 and "validator" in fee["source"]
 
 
 def test_kora_volume_is_counted_nowhere_while_the_switch_is_off(tmp_path, monkeypatch):

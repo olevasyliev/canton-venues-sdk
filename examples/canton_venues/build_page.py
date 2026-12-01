@@ -96,7 +96,7 @@ STARTS = [
         "url": f"{API}/volume.json",
         "js": 'const v = await fetch(API + "/volume.json").then((r) => r.json());',
         "py": 'v = requests.get(f"{API}/volume.json").json()',
-        "note": 'Every file and field: <a href="/api/v1/">the endpoint list</a> and <a href="/llms.txt">llms.txt</a>.',
+        "note": 'Every file, and what its fields mean: <a href="/api/v1/">the endpoint list</a> and <a href="/llms.txt">llms.txt</a>.',
     },
 ]
 
@@ -183,7 +183,7 @@ def apps_html() -> str:
 def page(t: int) -> str:
     starts = "\n".join(start_panel(s) for s in STARTS)
     body = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Build</p>
-  <div class="title" style="padding-top:4px"><h1>Build on Canton Venues</h1><p>Live market data for every Canton trading venue, for your wallet, router, dashboard or agent: a JSON API, an MCP server and an <a href="https://github.com/olevasyliev/canton-venues-sdk">open-source SDK</a>. No key, no sign-up, cross-origin enabled, refreshed every five minutes. The API, the MCP server, the history and the code stay open and key-free.</p></div>
+  <div class="title" style="padding-top:4px"><h1>Build on Canton Venues</h1><p>Live market data for every Canton trading venue, for your wallet, router, dashboard or agent: a JSON API, an MCP server and an <a href="https://github.com/olevasyliev/canton-venues-sdk">open-source SDK</a>. No key, no sign-up, cross-origin enabled, refreshed every five minutes. The API, the MCP server, the last eight days of history and the code stay open and key-free.</p></div>
 {apps_html()}
   <section class="block" id="start">
     <h2>Start with one call</h2>
@@ -201,7 +201,7 @@ def page(t: int) -> str:
       <div class="panel" id="venue">
         <p class="who">A Canton venue</p>
         <h3>Be read from your own feed</h3>
-        <p class="sub">We read public APIs only. A public quote endpoint lets us check our math against your own engine every hour, as we do for Tradecraft, Cantex and OneSwap (<a href="/api/v1/quotecheck.json">quotecheck.json</a>). A venue is an adapter in the open-source SDK; a pull request that adds yours is welcome, or <a href="#register">register</a> and point us to your docs.</p>
+        <p class="sub">We read public APIs (Temple's through an account key it issues). A public quote endpoint lets us check our math against your own engine every hour, as we do for Tradecraft, Cantex and OneSwap (<a href="/api/v1/quotecheck.json">quotecheck.json</a>). A venue is an adapter in the open-source SDK; a pull request that adds yours is welcome, or <a href="#register">register</a> and point us to your docs.</p>
       </div>
     </div>
   </section>

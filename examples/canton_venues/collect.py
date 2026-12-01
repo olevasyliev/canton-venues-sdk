@@ -2278,12 +2278,23 @@ class Collector:
         # under $1K traded in 24h its price is CC's times a frozen pool ratio: a 24h "move" would be
         # CC's (USDM1 -6.6%, six $20 pools -7.1% on 2026-10-15, CC -12.5%), so none is published
         quiet = traded is False or (traded and vol < m.MIN_TRADED_USD)
+        # a pool marked not trading is out of every token figure, as it is out of the price: its reserves
+        # sit at a price the market left, so they are neither depth anyone gets nor a venue that trades it
+        # (OneSwap's CBTC pool counted in CBTC's liquidity and its "6 venues" on 1 Dec 2026)
+        live = {v: x for v, x in venues.items() if "not_trading_since" not in x}
         return {
             "symbol": _label(sym, books, ob),
             "key": sym,
             "image": self.slow.get("images", {}).get(sym),
             "price_usd": r(price, 8),
-            "liquidity_usd": r(sum(x["liquidity_usd"] for x in venues.values()), 2),
+            # two measures, never added on the site: what rests within 1% of the market price, bids and
+            # asks together, on every venue that trades it (a pool's from its reserves, a book's from its
+            # levels); and the whole reserves of its pools. ``liquidity_usd`` is the old sum of the two
+            # (books within 1% plus whole pools), kept for the API's readers and documented as such
+            "depth_1pct_usd": r(sum(x["depth_1pct_usd"] or 0 for x in live.values()), 2),
+            "reserves_usd": r(sum(x["liquidity_usd"] for v, x in live.items() if "market" not in x), 2),
+            "venues_trading": sorted(live),
+            "liquidity_usd": r(sum(x["liquidity_usd"] for x in live.values()), 2),
             "volume_24h_usd": r(vol, 2),
             # False when it traded nowhere in 24h (OneSwap publishes no volume, so a token there is
             # unknown): its price is then CC's times a frozen ratio, and alerts and the pegs post

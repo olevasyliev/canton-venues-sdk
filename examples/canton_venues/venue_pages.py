@@ -103,11 +103,13 @@ CAVEATS = {
                "Temple's CC/USDCx book is in every CC/USDCx comparison and in the CC price (weighted by "
                "its depth), not in the token list."],
     "rocky": ["Taker fee 0.025% is the rate in Rocky's own example on its homepage; it publishes no fee "
-              "schedule. Its network fee per trade is our assumption (1.5 CC).",
+              "schedule. No network fee per trade: Rocky settles from your deposited balance in 5-second "
+              "batches, by its docs; Rocky has not confirmed it to us.",
               "Books quoted in USDC.B are valued at par ($1), not at USDC.B's pool price.",
               "Its USDC.B books count as dollars at par in dollar routes while USDC.B holds within 1% of $1."],
     "kora": ["Taker fee: the rate Kora's public API states for each market, read every tick (2.5 bps on all of "
-             "them on 23 Nov 2026). Its network fee per trade is our assumption (1.5 CC).",
+             "them on 23 Nov 2026). No network fee per trade: Kora's own validator pays the network's traffic "
+             "for its trades, seen on chain on 22-23 Nov 2026; Kora has not confirmed it to us.",
              "Its books quoted in USDCx are read: CBTC, cETH, eXAU, eXAG and CC. Its CBTC/eXAU and cETH/eXAU books "
              "are not compared yet.",
              "Its CC/USDCx book is in every CC/USDCx comparison and in the CC price (weighted by its depth), "
@@ -215,7 +217,7 @@ MIN_COUNT_TRADES = 4
 # venues index, with a way to get in touch. The one place this list lives.
 COMING = ["Trade.Fast", "Swap.Monster", "Kairo", "Silvana"]
 # The only public credit to DefiLlama, always small print: under the method notes of a page that draws its daily charts, and under the /venues/ table.
-HISTORY_CREDIT = "Daily volume history from DefiLlama's Canton DEX data."
+HISTORY_CREDIT = "Daily volume before our own record begins: DefiLlama's Canton DEX data, an outside source."
 STABLES = model.STABLES
 
 SIZE_LABEL = {100: "$100", 1000: "$1K", 10000: "$10K", 50000: "$50K", 100000: "$100K", 250000: "$250K",
@@ -502,6 +504,12 @@ def facts(data: dict) -> dict[str, dict]:
                                    swaps.get(rb[0], 1), swaps.get(rb[1], 1), cc_usd)
                 if ranks[rb[0]] > ranks[rb[1]] and real[rb[0]] > real[rb[1]] and net is not None and net > 0:
                     t[rb[0]]["won"] += 1
+            # a venue whose markets fill only part of the size: its share, for the grid ("fills 81%")
+            for v, part in (r.get("partial") or {}).items():
+                if v not in outs and part.get("filled_share") is not None:
+                    quote_rows.setdefault(v, []).append(
+                        {"symbol": p["symbol"], "key": key, "kind": p["kind"], "side": r["side"],
+                         "size": r["size_usd"], "best": False, "partial": part["filled_share"]})
             if len(outs) < 2:
                 continue
             for v in outs:
@@ -516,7 +524,8 @@ def facts(data: dict) -> dict[str, dict]:
             for v in outs:
                 quote_rows.setdefault(v, []).append(
                     {"symbol": p["symbol"], "key": key, "kind": p["kind"], "side": r["side"],
-                     "size": r["size_usd"], "best": v == best and nets[best] != nets[second]})
+                     "size": r["size_usd"], "best": v == best and nets[best] != nets[second],
+                     "cost": (r.get("cost_bps") or {}).get(v)})
             if nets[best] == nets[second] or nets[second] <= 0 and nets[best] <= 0:
                 continue
             wins.setdefault(k, {}).setdefault(best, 0)
@@ -936,8 +945,9 @@ def token_liquidity(x: dict) -> float | None:
 def token_split(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     """A venue's token rows split by the $1K rule on THAT venue: (counted, thin). Liquidity the
     token has elsewhere never counts here; an unmeasured market is not claimed as $1K+."""
-    ok = [x for x in rows if (token_liquidity(x) or 0) >= MIN_LIQUIDITY_USD]
-    return ok, [x for x in rows if (token_liquidity(x) or 0) < MIN_LIQUIDITY_USD]
+    live = [x for x in rows if not x.get("not_trading_since")]  # a pool marked not trading counts nowhere
+    ok = [x for x in live if (token_liquidity(x) or 0) >= MIN_LIQUIDITY_USD]
+    return ok, [x for x in live if (token_liquidity(x) or 0) < MIN_LIQUIDITY_USD]
 
 
 def token_facts(f: dict) -> dict:
@@ -965,12 +975,20 @@ def pools_text(f: dict) -> str:
 def headline(f: dict) -> dict:
     """The card's title and subtitle: the venue's best fact (``leads`` comes sorted by ``SCORE``), or
     a plain card when it has none or its ``VENUES`` row sets ``"lead": False``."""
+    vol = _volume_head(f)
     if f.get("leads") and f["venue"].get("lead", True):
+        # a lead about one book, pool, token or quote (score under ``WEAK_LEAD``) gives way to the venue's own
+        # 24h volume and its place when that place is in the top three: Kora's card led with its smallest book, "#1 Deepest cETH book", over $4.8M
+        # traded, #2 on Canton (1 Dec 2026)
+        if vol and f["leads"][0].get("score", 0) < WEAK_LEAD and (f.get("spot_rank") or 99) <= 3:
+            return vol
         return f["leads"][0]
     if f.get("pools"):
         return {"rule": "pools", "title": f"{f['name']} on Canton",
-                "sub": f"{short_money(f['tvl'])} in liquidity across {pools_text(f)}", "value": f["tvl"],
-                "big": short_money(f["tvl"]), "cap": f"In liquidity across {pools_text(f)}"}
+                "sub": f"{short_money(f['tvl'])} in pool reserves across {pools_text(f)}", "value": f["tvl"],
+                "big": short_money(f["tvl"]), "cap": f"In pool reserves across {pools_text(f)}"}
+    if vol:  # a book venue that leads nothing: what it traded, not a count of tokens (Rocky, 1 Dec 2026)
+        return vol
     if f.get("tokens"):
         n = token_facts(f)["n"]
         return {"rule": "read", "title": f"{f['name']} on Canton",
@@ -980,12 +998,29 @@ def headline(f: dict) -> dict:
         return {"rule": "read", "title": f"{f['name']} on Canton",
                 "sub": f"{short_money(f['perp_volume'])} of perpetuals traded in the last 24 hours",
                 "value": None, "big": short_money(f["perp_volume"]), "cap": "Perpetuals traded in the last 24 hours"}
-    if f.get("perp_volume_30d"):
+    if f.get("perp_volume_30d"):  # a 30-day figure, put beside the others' 24h ones as a daily average
         return {"rule": "read", "title": f"{f['name']} on Canton",
-                "sub": f"{short_money(f['perp_volume_30d'])} of perpetuals traded in the last 30 days",
-                "value": None, "big": short_money(f["perp_volume_30d"]),
-                "cap": "Perpetuals traded in the last 30 days, its own figure"}
+                "sub": (f"{short_money(f['perp_volume_30d'] / 30)} of perpetuals a day on average over 30 days "
+                        f"({short_money(f['perp_volume_30d'])} in all, its own figure)"),
+                "value": None, "big": short_money(f["perp_volume_30d"] / 30),
+                "cap": "Perpetuals a day, 30-day average, its own figure"}
     return {"rule": "read", "title": f"{f['name']} on Canton", "sub": f["kind"], "value": None}
+
+
+WEAK_LEAD = 50  # SCORE under this: a fact about one book, pool, token or quote, not the venue
+
+
+def _volume_head(f: dict) -> dict | None:
+    """A plain headline from the venue's own 24h spot volume and its place among the venues that publish
+    one; None without a volume."""
+    v = f.get("spot_volume")
+    if not v:
+        return None
+    place = (f", #{f['spot_rank']} of {f['spot_n']} Canton venues with a 24h figure"
+             if f.get("spot_rank") and f.get("spot_n", 0) > 1 else "")
+    return {"rule": "read", "title": f"{f['name']} on Canton",
+            "sub": f"{short_money(v)} of spot trades in the last 24 hours{place}", "value": None,
+            "big": short_money(v), "cap": "Spot traded in the last 24 hours"}
 
 
 def head_scope(f: dict, head: dict) -> str:
@@ -1488,6 +1523,14 @@ def _site_parts() -> tuple[str, str, str, str]:
     return style, logo, icons, chart.replace(" · ", ", ")
 
 
+def _touch_js() -> str:
+    """The dashboard's tap-to-read notes and table scroll cues (``touchTips``, ``scrollCues`` in site/index.html),
+    so a venue page on a phone shows what its hovers say and which tables scroll."""
+    src = (HERE / "site" / "index.html").read_text()
+    return "\n".join(re.search(rf"^function {name}\(.*?^}}$", src, re.DOTALL | re.MULTILINE).group(0)
+                     for name in ("touchTips", "scrollCues"))
+
+
 def _tracker() -> str:
     """The dashboard's conversion tracker (Telegram, shares, card downloads, API and MCP), so every
     generated page reports the same Umami events."""
@@ -1662,7 +1705,9 @@ def _shell(title: str, desc: str, canonical: str, image: str | None, body: str, 
 {icons}
 {NAV_JS}
 {_tracker()}
+{_touch_js()}
 {script}
+touchTips(); scrollCues(); addEventListener("resize", scrollCues);
 </script>
 </body>
 </html>
@@ -1714,7 +1759,7 @@ MIN_HOURLY_POINTS = 24
 MIN_DAILY_POINTS = 3
 
 
-def venue_series(slug: str, f: dict, hist: dict) -> list[dict]:
+def venue_series(slug: str, f: dict, hist: dict, own_days: list[dict] | None = None) -> list[dict]:
     """The page's charts, from venue_history.json: each venue's daily volume and its share of Canton's
     where an outside record goes back, then our own hourly readings, each labelled with the date it
     starts (an outside source is credited in the method notes). A series shorter than
@@ -1722,20 +1767,34 @@ def venue_series(slug: str, f: dict, hist: dict) -> list[dict]:
     out = []
     daily = (hist.get("daily") or {}).get(slug) or {}
     pts = daily.get("points") or []
+    # our own day records (the venue's own record of the day, else our midnight reading of its 24-hour
+    # counter: venue_overview.spot_days, the volume ledger's) win from their first day; an outside daily
+    # record fills only the days before it, and the chart says where one ends and the other begins. Until
+    # 1 Dec 2026 the outside record drew Rocky at about $0 a day since October beside its own $190K a day
+    own = {r["t"]: r["usd"] for r in own_days or [] if r.get("usd")}
+    first_own = min(own) if own else None
+    outside = daily.get("source") == "defillama"
+    if outside and first_own is not None:
+        before = [[t, v] for t, v in pts if t < first_own]
+        merged = before + sorted([t, v] for t, v in own.items())
+        if before:
+            sub = (f"Each day's volume: {f['name']}'s own figures as we record them from {_day(first_own)}; before "
+                   f"that, from {_day(before[0][0])}, an outside daily record (credited below).")
+        else:
+            sub, outside = f"Each day's volume, {f['name']}'s own figures as we record them, since {_day(first_own)}.", False
+        pts = merged
+    elif not pts and len(own) >= MIN_DAILY_POINTS:
+        pts = sorted([t, v] for t, v in own.items())
+        sub = f"Each day's volume, {f['name']}'s own figures as we record them, since {_day(pts[0][0])}."
+    elif daily.get("source") == "tradecraft":
+        sub = f"Each day's volume, from {f['name']}'s own record, since {_day(pts[0][0])}." if pts else ""
+    else:
+        sub = f"Each day's volume since {_day(pts[0][0])}, from an outside daily record (credited below)." if pts else ""
     if len(pts) >= MIN_DAILY_POINTS:
-        # the source is credited once, in the page's method notes (``HISTORY_CREDIT``), not here
-        own = daily.get("source") == "tradecraft"
-        out.append({"kind": "daily", "title": "Volume by day", "source": daily.get("source"),
-                    "sub": (f"Each day's volume, from {f['name']}'s own record, since {_day(pts[0][0])}." if own
-                            else f"Each day's volume since {_day(pts[0][0])}."),
-                    "pts": [[t * 1000, v] for t, v in pts], "fmt": "money"})
-        if daily.get("source") == "defillama":
-            tot = {t: v for t, v in hist.get("daily_total") or []}
-            share = [[t * 1000, round(v / tot[t], 5)] for t, v in pts if tot.get(t)]
-            if len(share) >= MIN_DAILY_POINTS:
-                out.append({"kind": "share", "title": "Share of Canton DEX volume", "source": "defillama",
-                            "sub": f"Its share of each day's Canton DEX volume, since {_day(pts[0][0])}.",
-                            "pts": share, "fmt": "pct"})
+        # the source is credited once, in the page's method notes (``HISTORY_CREDIT``), not here; the share of
+        # Canton's volume is gone (1 Dec 2026): its outside total left Kora out, so it read 93% beside a 71% headline
+        out.append({"kind": "daily", "title": "Volume by day", "source": "defillama" if outside else "own",
+                    "sub": sub, "pts": [[t * 1000, v] for t, v in pts], "fmt": "money"})
     h = hist.get("hourly") or {}
     ts = h.get("t") or []
     cols = (h.get("venues") or {}).get(slug) or {}
@@ -1815,6 +1874,30 @@ def _trade(symbol: str, kind: str, side: str) -> str:
 BEST_ROWS_SHOWN = 10  # trades in the best-price table before the rest fold away
 
 
+NO_FILL_BPS = 1000  # past a 10% loss against the market no venue is named best (the dashboard's NO_FILL_BP)
+
+
+def _share(x: float) -> str:
+    v = x * 100
+    return ">99%" if v >= 99.5 else f"{v:.0f}%" if v >= 9.95 else f"{v:.1f}%" if v >= 0.1 else "<0.1%"
+
+
+def _grid_cell(x: dict | None, name: str) -> str:
+    """One size of one trade in a venue's best-price grid."""
+    if x is None:
+        return '<span class="muted">too thin</span>'
+    if x.get("partial") is not None:
+        return (f'<span class="muted" title="{name} fills {_share(x["partial"])} of this size; the rest is not filled, '
+                f'and the part is not compared with venues that fill the whole size">fills {_share(x["partial"])}</span>')
+    if x["best"]:
+        c = x.get("cost")
+        if c is not None and c > NO_FILL_BPS:
+            return (f'<span class="muted" title="{name} gives the most back, but loses {c / 100:.0f}% against the market '
+                    f'price: no venue fills this size within 10%">−{c / 100:.0f}%</span>')
+        return '<span class="best">Best</span>'
+    return '<span class="muted">No</span>'
+
+
 def best_price_html(f: dict) -> str:
     """Per token and direction, at each trade size: is this venue the best price? One table, the
     tokens it wins first; tokens it never wins are named in one line under it."""
@@ -1824,8 +1907,12 @@ def best_price_html(f: dict) -> str:
     sizes = sorted({x["size"] for x in q})
     groups: dict[tuple, dict] = {}
     for x in q:
-        groups.setdefault((x["symbol"], x["kind"], x["key"]), {})[(x["side"], x["size"])] = x["best"]
-    wins = {k: sum(g.values()) for k, g in groups.items()}
+        groups.setdefault((x["symbol"], x["kind"], x["key"]), {})[(x["side"], x["size"])] = x
+    # a win is "Best" only within 10% of the market price, as on the dashboard (NO_FILL_BPS): the most back
+    # from a $500K trade into a $142K pool, losing 88%, is no place to trade it (Cantex's NEOPRIME, 1 Dec 2026)
+    def good(x):
+        return x["best"] and (x.get("cost") is None or x["cost"] <= NO_FILL_BPS)
+    wins = {k: sum(good(x) for x in g.values()) for k, g in groups.items()}
     won = sorted((k for k in groups if wins[k]), key=lambda k: (-wins[k], k[0]))
     rest = sorted({k[0] for k in groups if not wins[k]} - {k[0] for k in won})
     name = e(f["name"])
@@ -1836,13 +1923,15 @@ def best_price_html(f: dict) -> str:
         for side in (("buy", "sell") if kind == "usd" else ("sell", "buy")):
             if not any((side, s) in g for s in sizes):
                 continue
-            cells = [('<span class="best">Best</span>' if g[(side, s)] else '<span class="muted">No</span>')
-                     if (side, s) in g else '<span class="muted">n/a</span>' for s in sizes]
+            cells = [_grid_cell(g.get((side, s)), name) for s in sizes]
             rows.append([f'<a class="plain" href="/#t/{quote(key)}"><b>{e(_trade(sym, kind, side))}</b></a>'] + cells)
-    lead = (f'<p class="sub">The same trade on every venue we track, at each size. <span class="best">Best</span> '
-            f"means {name} gives you the most back. Pool fees, price impact and each venue's network fee are included. "
-            f"A market with under {e(money(MIN_LIQUIDITY_USD))} of liquidity is left out. "
-            f'<a href="/#execution">Compare every venue</a></p>')
+    lead = (f'<p class="sub">The same trade on every venue we track, at each size from {e(SIZE_LABEL.get(sizes[0], money(sizes[0])))} '
+            f'to {e(SIZE_LABEL.get(sizes[-1], money(sizes[-1])))}. <span class="best">Best</span> means {name} gives you the '
+            "most back of every venue that fills the whole size, within 10% of the market price. A loss such as −88%: "
+            f"{name} gives the most back, but every venue loses more than 10% at that size, so none is a place to trade "
+            f"it. Fills 81%: {name} can fill only that part of the size. Too thin: not compared at that size ({name}'s "
+            f"market there holds under the size or under {e(money(MIN_LIQUIDITY_USD))}). Pool fees, price impact and each "
+            f'venue\'s network fee are included. <a href="/#execution">Compare every venue</a></p>')
     hdr = [("Trade", "l")] + [(SIZE_LABEL.get(s, money(s)), "") for s in sizes]
     shown = BEST_ROWS_SHOWN
     more = (f'<details class="bpmore"><summary>Show {len(rows) - shown} more trades</summary>'
@@ -1970,7 +2059,7 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
     tf = token_facts(f)
     if f.get("tokens"):
         ob = any(x.get("market") for x in f["tokens"])
-        hdr = [("Token", "l"), ("Price here", ""), ("Liquidity", ""), ("Within 1% of mid", "")]
+        hdr = [("Token", "l"), ("Price here", ""), ("Pool reserves", ""), ("Within 1% of mid", "")]
         if ob:
             hdr = [("Token", "l"), ("Market", "l"), ("Price here", ""), ("Within 1% of mid", ""), ("Spread", "")]
 
@@ -1993,6 +2082,11 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
                       "so they cannot be checked without one." if f.get("keyed") else "")
         tables = (f'<div class="panel">{_table(hdr, token_rows(tf["rows"]))}</div>' if tf["rows"]
                   else f'<p class="sub">No token has {floor} or more {what} on {e(f["name"])} right now.</p>')
+        dead = sorted({x["symbol"] for x in f["tokens"] if x.get("not_trading_since")})
+        if dead:
+            tables += (f'\n    <p class="sub" style="margin:14px 0 0">Not trading on {e(f["name"])}: {e(", ".join(dead))}. '
+                       "Each pool has stood still for two hours or more while its price sat 1% or more off the market, "
+                       "so it is left out of every price, count and comparison.</p>")
         if tf["thin"]:
             tables += (f'\n    <p class="sub" style="margin:14px 0 6px">Thin, under {floor} {what} on {e(f["name"])}: '
                        "priced, but not counted in the token figures above or on the card.</p>\n"
@@ -2004,16 +2098,17 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
   </section>""")
 
     if f.get("pools"):
-        rows = [[f"<b>{e(p['pair'])}</b>" if p.get("priced", True)
-                 else f'<b>{e(p["pair"])}</b><span class="muted"> (not priced)</span>',
+        rows = [[(f"<b>{e(p['pair'])}</b>" if p.get("priced", True)
+                  else f'<b>{e(p["pair"])}</b><span class="muted"> (not priced)</span>')
+                 + ('<span class="muted"> (not trading)</span>' if p.get("not_trading_since") else ""),
                  money(p["tvl_usd"]), money(p.get("volume_24h_usd")),
                  NA if p.get("fee") is None else f"{p['fee'] * 100:.2f}%",
                  NA if p.get("fee_apr") is None else f"{p['fee_apr'] * 100:.1f}%"]
                 for p in f["pools"] if p["tvl_usd"] >= 100][:20]
         parts.append(f"""  <section class="block">
     <h2>Pools</h2>
-    <p class="sub">Pools by liquidity: a CC pool is twice its CC reserve at our CC price, so it counts even when we cannot price its other token; a pool of two other tokens is both sides at our prices (twice the side we price). Fee APR is the last 24h of LP fees over liquidity, annualised.</p>
-    <div class="panel">{_table([("Pool", "l"), ("Liquidity", ""), ("Volume (24h)", ""), ("Fee", ""), ("Fee APR", "")], rows)}</div>
+    <p class="sub">Pools by reserves: a CC pool is twice its CC reserve at our CC price, so it counts even when we cannot price its other token; a pool of two other tokens is both sides at our prices (twice the side we price). Reserves are not depth: what a pool trades near its price is in the Overview. Fee APR is the last 24h of the providers' part of the fees over reserves, annualised.</p>
+    <div class="panel">{_table([("Pool", "l"), ("Reserves", ""), ("Volume (24h)", ""), ("Fee", ""), ("Fee APR", "")], rows)}</div>
   </section>""")
 
 
@@ -2041,8 +2136,27 @@ TYPE_SHORT = {"Spot order book": "Order book", "Spot AMM": "AMM", "Perpetuals": 
               "Spot order book + Perpetuals": "Order book + perps"}
 
 
+def own_history(all_facts: dict, data: dict, ctx: dict) -> None:
+    """Each page's daily history from our own day records first (``venue_series``), which needs the
+    Overview's days (``venue_overview.spot_days``); a venue whose records will not read keeps the
+    outside record alone."""
+    for s, f in all_facts.items():
+        try:
+            f["series"] = venue_series(s, f, data.get("history") or {}, venue_overview.spot_days(s, ctx))
+        except Exception:  # noqa: BLE001
+            log.exception("venue %s: history kept from the outside record alone", s)
+
+
+def page_facts(data: dict, t: int) -> dict:
+    """``facts`` as the pages are built from them: the live venues' history with our own day records."""
+    every = facts(data)
+    live = {s: f for s, f in every.items() if f["status"] in LIVE}
+    own_history(live, data, venue_overview.context(data, live, t))
+    return every
+
+
 def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
-               not_read: dict | None = None) -> str:
+               not_read: dict | None = None, depth: dict | None = None) -> str:
     """Every venue we track in one table, the dashboard's way: name, type, its best fact, volume,
     liquidity, open interest and a 30-day volume line where a daily record exists; then the venues
     that trade on Canton but publish nothing we can read yet (``COMING``). A venue with a page that is
@@ -2075,17 +2189,13 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
         # blank where the venue has no such thing (no perps, no open interest); n/a only where it has
         # it and we cannot show it
         perps = money(f["perp_volume"]) if f.get("perp_volume") is not None else ""
-        if f.get("tvl") is not None:
-            liq = money(f["tvl"])
-        elif f.get("deepest") and f["deepest"].get("usd") and not f.get("keyed"):
-            # an order book's resting dollars are not pool liquidity: labelled, never bare
-            # its own name: ``n`` is the row's rank (until 30 Nov 2026 this overwrote it, and the index ranked
-            # every venue with a book-depth cell #1)
-            nbooks = f["deepest"].get("books") or 1
-            liq = (f'{money(f["deepest"]["usd"])}<div class="muted depthnote">book depth within 1%'
-                   f'{f", {nbooks} books" if nbooks > 1 else ""}</div>')
+        # one measure for every spot venue, the figure its own page shows: dollars within 1% of mid, bids and
+        # asks added, over every market it has that we read (until 1 Dec 2026 a pool venue showed its whole
+        # reserves and a book venue its deepest book, and Temple, read with a key, showed n/a)
+        if depth and depth.get(f["id"]):
+            liq = money(depth[f["id"]])
         elif f.get("perp_depth"):
-            liq = f'{money(f["perp_depth"]["usd"])}<div class="muted depthnote">perps book depth within 1%</div>'
+            liq = f'{money(f["perp_depth"]["usd"])}<div class="muted depthnote">deepest perp book</div>'
         else:
             liq = '<span class="muted">n/a</span>'
         oi = (money(f["open_interest"]) if f.get("open_interest") else
@@ -2100,7 +2210,8 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
     for s, x in sorted((not_read or {}).items(), key=lambda kv: kv[1]["f"]["name"]):
         f = x["f"]
         mark = f'<span class="vst down">Not read</span>'
-        when = (f' <span class="muted">feed still since {e(_day(x["stale"]))}</span>' if x.get("stale") else
+        when = (f' <span class="muted">its public feed has not changed since {e(_day(x["stale"]))}</span>'
+                if x.get("stale") else
                 f' <span class="muted">since {e(_day(x["since"]))}</span>' if x.get("since") else "")
         name = (f'<a class="plain" href="{e(s)}/"><b>{e(f["name"])}</b></a>'
                 f'<div class="tagline">{mark}{when}</div>')
@@ -2113,14 +2224,15 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
     checked = (" A lead that says on Canton covers every Canton DEX with public market data."
                if any(heads[s].get("scope") == "canton" for s in order) else "")
     # the source credit is small print under the table, never in the paragraph's body copy
-    credit = (f'\n  <p class="fine">{e(HISTORY_CREDIT[:-1])}, or from the venue\'s own record.</p>'
+    credit = ('\n  <p class="fine">Daily volume, 30 days: each venue\'s own figures as we record them; where our record '
+              "begins later, DefiLlama's Canton DEX data before it (an outside source).</p>"
               if any(x.get("source") == "defillama" for f in all_facts.values() for x in f.get("series") or [])
               else "")
     coming = ", ".join(COMING)
     body = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Venues</p>
   <div class="title" style="padding-top:4px"><h1>Canton venues</h1><p>Every Canton DEX with public market data, live. Sorted by 24h volume; click one for its page, its history and a card to share.</p></div>
-  <div class="tablewrap"><table class="vt"><thead><tr><th class="l rank">#</th><th class="l">Venue</th><th class="l hide-sm">Type</th><th class="l hide-sm">Strongest fact</th><th>Volume (24h)</th><th class="hide-sm">Perps (24h)</th><th class="hide-sm">Liquidity</th><th class="hide-sm">Open interest</th><th class="hide-sm">Daily volume, 30 days</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>
-  <p class="sub" style="margin-top:14px">Strongest fact: a ranking the venue tops by 10% or more, or the trades it prices best after network fees (most of those compared at one size); where it leads nothing, its pools. Markets under {e(money(MIN_LIQUIDITY_USD))} set aside. {e(scope_line(n))}{e(checked)} Volume is spot where the venue has a spot market. Liquidity is pool liquidity; where it says book depth, it is the dollars resting within 1% of mid on the venue's deepest public order book, or on all of one token's books where it says how many (for perps, among markets trading {e(money(MIN_PERP_TURNOVER_USD))}+ a day). A blank cell: the venue has no such market; n/a: it has one we cannot show.</p>{credit}
+  <div class="tablewrap"><table class="vt"><thead><tr><th class="l rank">#</th><th class="l">Venue</th><th class="l hide-sm">Type</th><th class="l hide-sm">Strongest fact</th><th>Volume (24h)</th><th class="hide-sm">Perps (24h)</th><th class="hide-sm">Depth within 1%</th><th class="hide-sm">Open interest</th><th class="hide-sm">Daily volume, 30 days</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>
+  <p class="sub" style="margin-top:14px">Strongest fact: a ranking the venue tops by 10% or more, or the trades it prices best after network fees (most of those compared at one size); where it leads nothing, its pools. Markets under {e(money(MIN_LIQUIDITY_USD))} set aside. {e(scope_line(n))}{e(checked)} Volume is spot where the venue has a spot market, as each venue reports it. Depth within 1%: the dollars that trade within 1% of mid on every market of the venue we read, bids and asks added, the figure on its own page (for a perps venue, its deepest perp book among markets trading {e(money(MIN_PERP_TURNOVER_USD))}+ a day). A blank cell: the venue has no such market; n/a: it has one we cannot show.</p>{credit}
   <section class="block">
     <h2>Coming to Canton Venues</h2>
     <p class="sub">Trading on Canton, no public market data yet: {e(coming)}. Run one of these? <a href="/#contact">Get in touch</a>.</p>
@@ -2246,6 +2358,10 @@ def mark_not_read(page: str, f: dict, info: dict, cv: int) -> str:
     page = _ZERO_DD.sub(r'\1<dd class="none">unknown</dd>', page)
     page = re.sub(rf'\n  <section class="block">\n    <h2>Share {re.escape(e(name))}</h2>\n.*?\n  </section>',
                   lambda _: "\n" + share_html(f, info["head"], cv), page, count=1, flags=re.S)
+    # the prices and verdicts of the last read are no live price: a stablecoin at $0.73 on Pool Party's page
+    # four weeks after its feed stopped (1 Dec 2026). Its Tokens and best-price sections go while it is not read
+    page = re.sub(r'\n  <section class="block">\n    <h2>(?:Tokens|Where [^<]* is the best price)</h2>\n.*?\n  </section>',
+                  "", page, flags=re.S)
     return drop_removed_sections(page)
 
 
@@ -2279,6 +2395,7 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
     began = time.perf_counter()
     try:
         ov_ctx = venue_overview.context(data, all_facts, t)
+        own_history(all_facts, data, ov_ctx)
     except Exception:  # noqa: BLE001
         log.exception("overview: left out of every page this build")
         ov_ctx = None
@@ -2359,7 +2476,8 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
         except Exception:  # noqa: BLE001
             log.exception("venue %s: kept page left as it was", slug)
     if all_facts:
-        _write(out / "venues" / "index.html", index_page(all_facts, shown, t, card_v, not_read))
+        _write(out / "venues" / "index.html", index_page(all_facts, shown, t, card_v, not_read,
+                                                               (ov_ctx or {}).get("depth")))
         _write(out / "sitemap.xml", sitemap(all_facts, t))
     if guard is not None:
         guard.save()

@@ -39,7 +39,7 @@ PRIVACY = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Privacy</p>
     <h2>What is recorded</h2>
     <ul>
       <li><b>Every request to the site, the API and the MCP server</b> is written to the web server's log: the IP address, the time, the address requested, the browser or client name and the referring page. It is used to run and protect the service (rate limits, errors, abuse) and to count distinct users in aggregate.</li>
-      <li><b>Each MCP tool call</b> is also recorded on its own: the tool's name, the name and version of the client software, the IP address, the time and whether the call succeeded. The arguments of the call and the question you asked your assistant are not recorded. It is used to see which tools are used and to report usage in aggregate, for example to the Canton Foundation's Development Fund, which funds this project in part per verified adoption.</li>
+      <li><b>Each MCP tool call</b> is also recorded on its own: the tool's name, the name and version of the client software, the IP address, the time and whether the call succeeded. The arguments of the call and the question you asked your assistant are not recorded. It is used to see which tools are used and to report usage in aggregate, for example to the Canton Foundation's Development Fund, to which this project has applied for funding paid per verified adoption.</li>
       <li><b>Forms</b> (contact, app registration, pricing request) keep what you type in them, plus the IP address and the time, to answer you and to keep out spam.</li>
       <li><b>Page visits</b> are counted with Umami, a cookie-free analytics service: the page, the referring site, the country and device type, and clicks on outbound links, reported in aggregate.</li>
       <li><b>Your browser</b> keeps your light or dark theme choice in its local storage. It never leaves your device.</li>
@@ -62,7 +62,7 @@ TERMS = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Terms</p>
     <p>Canton Venues is run by Oleksii Vasyliev. Using the site, the API or the MCP server means you accept these terms.</p>
 
     <h2>What this is</h2>
-    <p>Information about trading venues on the Canton Network, computed from their public data. It is not investment advice, not an offer to buy or sell anything, and not a broker. Nothing here signs or executes a trade.</p>
+    <p>Information about trading venues on the Canton Network, computed from the data they publish (Temple's through an account key it issues). It is not investment advice, not an offer to buy or sell anything, and not a broker. Nothing here signs or executes a trade.</p>
 
     <h2>Accuracy</h2>
     <p>Figures are computed automatically and can be wrong, late or incomplete; each page states its method and sources. Check a price on the venue itself before you trade. The service is provided as is, without warranty, and to the extent the law allows, its operator is not liable for losses that come from using it.</p>

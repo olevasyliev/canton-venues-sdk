@@ -233,8 +233,11 @@ def test_usd_scan_only_adds_trips_that_touch_the_book():
     rows = m.usd_scan("X", _dollar(hops, "X"), Decimal("0.122"))
     assert {(r["buy_on"], r["sell_on"]) for r in rows} == {
         ("cantex", "rocky"), ("rocky", "cantex"), ("tradecraft", "rocky"), ("rocky", "tradecraft")}
-    # a pool route is two swaps on its own venue, each paying that venue's fee; the book one: three a trip
-    cost = {frozenset(("cantex", "rocky")): CX_FEE * 2 + 1.5, frozenset(("tradecraft", "rocky")): 2 * TC_FEE / 0.122 + 1.5}
+    # a pool route is two swaps on its own venue, each paying that venue's fee; the book: none per trade (Rocky's
+    # network fee is observed as none since 1 Dec 2026: the venue settles from a deposited balance)
+    book_fee = float(m.NETWORK_FEE["rocky"][1])
+    cost = {frozenset(("cantex", "rocky")): CX_FEE * 2 + book_fee,
+            frozenset(("tradecraft", "rocky")): 2 * TC_FEE / 0.122 + book_fee}
     assert all(r["cost_cc"] == pytest.approx(cost[frozenset((r["buy_on"], r["sell_on"]))]) for r in rows)
 
 
@@ -242,7 +245,9 @@ def test_swap_cost_uses_a_venues_own_stated_fee():
     assert m.swap_cost_cc("cantex", Decimal("0.125")) == m.NETWORK_FEE["cantex"][1]  # measured
     assert m.swap_cost_cc("tradecraft", Decimal("0.125")) == Decimal("0")  # measured: none at the venue
     assert m.swap_cost_cc("temple", Decimal("0.125")) == Decimal("0")  # documented: none per trade
-    assert m.swap_cost_cc("rocky", Decimal("0.125")) == Decimal("1.5")  # assumed
+    assert m.swap_cost_cc("rocky", Decimal("0.125")) == Decimal("0")  # observed: the venue settles
+    assert m.swap_cost_cc("kora", Decimal("0.125")) == Decimal("0")  # observed: its validator pays the traffic
+    assert m.swap_cost_cc("poolparty", Decimal("0.125")) == Decimal("1.5")  # assumed
     assert m.swap_cost_cc("oneswap", Decimal("0.125")) == Decimal("10.4")  # its measured $1.30 at $0.125
 
 

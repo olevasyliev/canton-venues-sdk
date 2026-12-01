@@ -200,8 +200,8 @@ def pick_venue(published: dict, turn: int, card_v: dict[str, int],
         if not head or slug not in card_v or (head.get("rule") not in CHECKABLE_LEADS
                                               and slug.replace("-", "") not in (checked or set())):
             continue
-        # 30 Nov 2026: model.NETWORK_FEE allows a best-price claim only on a measured or documented
-        # fee; Kora's and Rocky's are assumed, and nothing in the venue post says so
+        # 30 Nov 2026: model.NETWORK_FEE allows a best-price claim only on a fee that is not assumed (measured,
+        # documented, or since 1 Dec 2026 observed: Kora's and Rocky's none per trade); Pool Party's is assumed
         if head.get("rule") in PRICE_HEADS and not fee_known(slug.replace("-", "")):
             log.info("venue post: %s passed over, its best-price headline rests on an assumed network fee", slug)
             continue

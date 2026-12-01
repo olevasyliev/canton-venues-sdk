@@ -154,6 +154,10 @@ a.plain:hover { color: var(--accent); text-decoration: none; }
 .block > h2 { font-size: 20px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
 .block > .sub { color: var(--text-2); margin: 4px 0 14px; max-width: 80ch; }
 .tablewrap { overflow-x: auto; }
+/* a table wider than its box fades at the edge it scrolls to, so a phone shows there is more (scrollCues) */
+.tablewrap.more { -webkit-mask-image: linear-gradient(to right, #000 82%, transparent); mask-image: linear-gradient(to right, #000 82%, transparent); }
+/* what a hover says, on a touch screen: tap the figure (touchTips) */
+.tappop { position: absolute; z-index: 60; background: var(--card); color: var(--text); border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.45; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th { text-align: right; font-size: 12px; font-weight: 700; color: var(--text); padding: 12px 10px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); white-space: nowrap; background: var(--bg); }
 th.l, td.l { text-align: left; }
@@ -174,6 +178,11 @@ tbody tr:hover td { background: var(--bg-2); }
 .chg.down::before { border-top: 5px solid var(--down); }
 .venuechips { display: inline-flex; gap: 4px; }
 .vchip { font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 6px; background: var(--bg-2); color: var(--text-2); }
+.vchip.dead { opacity: .5; text-decoration: line-through; }
+.tvhead, .tvhead .venuechips { flex-wrap: wrap; }
+/* iOS sends a tap to the page only on an element that looks clickable: the notes behind a hover do */
+@media (hover: none), (pointer: coarse) { main [title] { cursor: pointer; } }
+tr.dead td { color: var(--text-3); }
 .spark { display: block; margin-left: auto; }
 
 /* heatmap */
@@ -428,9 +437,9 @@ body:not(.tv) #tokenview { display: none; }
 
   <section class="block" id="heatmap">
     <h2>Heatmap</h2>
-    <p class="sub">Tile size is liquidity or volume, colour is the price change. Click a tile to compare venues for it.</p>
+    <p class="sub">Tile size is depth within 1% of the market price or 24h volume, colour is the price change. Click a tile to compare venues for it.</p>
     <div class="maptools">
-      <div class="seg" role="group" aria-label="Tile size"><button data-size="liq">Liquidity</button><button data-size="vol">Volume 24h</button></div>
+      <div class="seg" role="group" aria-label="Tile size"><button data-size="liq">Depth ±1%</button><button data-size="vol">Volume 24h</button></div>
       <div class="seg" role="group" aria-label="Period"><button data-color="change_24h">24h</button><button data-color="change_7d">7d</button></div>
     </div>
     <div class="map" id="map" role="img" aria-label="Heatmap of Canton tokens"></div>
@@ -457,7 +466,7 @@ body:not(.tv) #tokenview { display: none; }
 
   <section class="block" id="execution">
     <h2>Best execution</h2>
-    <p class="sub">What each venue returns at seven trade sizes, $100 to $500K, by its best route on its own markets, one swap or two. Tokens that also trade on an order book get a second view in dollars, with every venue on one chart.</p>
+    <p class="sub">What each venue returns at seven trade sizes, $100 to $500K, by its best route on its own markets, one swap or two. Tokens that also trade on an order book get a second view in dollars, with every venue on one chart. The chart's height is what a trade returns against the market price (0% = the price itself), after fees.</p>
     <div class="panel">
       <div class="pills" id="pairs"></div>
       <div class="pills" id="sides"></div>
@@ -470,7 +479,7 @@ body:not(.tv) #tokenview { display: none; }
 
   <section class="block" id="perps">
     <h2>Perpetuals</h2>
-    <p class="sub">Every perp market on Rocky and Ekiden, and Canborsa's six USDCx markets with an outside spot price. Basis is the perp price over the outside spot price (CoinGecko for BTC, ETH and HYPE; gold and silver against Ekiden's spot index; CC against its Canton price). Ekiden basis uses its mark price. Funding is each venue's rate scaled to one hour (Ekiden's is set every 10 minutes, Canborsa's every hour). Canborsa publishes no 24h volume.</p>
+    <p class="sub">Every perp market on Rocky and Ekiden, and Canborsa's six USDCx markets with an outside spot price. Basis is the perp price over the outside spot price (CoinGecko for BTC, ETH and HYPE; gold and silver against Ekiden's spot index; CC against its Canton price). Ekiden basis uses its mark price. Funding is each venue's rate scaled to one hour (Ekiden's is set every 10 minutes, Canborsa's every hour). Spread is the best ask minus the best bid, as a share of mid. A dash: the venue does not publish that figure (Rocky's funding and open interest, Canborsa's open interest). Canborsa publishes no 24h volume, only 30 days.</p>
     <div class="panel"><div class="tablewrap"><table id="perptable"></table></div></div>
   </section>
 
@@ -495,7 +504,7 @@ body:not(.tv) #tokenview { display: none; }
 
   <section class="block" id="yields">
     <h2>Liquidity pools</h2>
-    <p class="sub">Fee income to liquidity providers, annualised from the last 24 hours of volume. Rewards and price moves are not included.</p>
+    <p class="sub">Fee income to liquidity providers, annualised from the last 24 hours of volume: volume × fee × the providers' part of the fee, as each venue reports it (Tradecraft from each pool's own state, Cantex from its own fee figures), over the pool's reserves. Rewards and price moves are not included. OneSwap publishes no volume, so its pools show no APR.</p>
     <div class="tablewrap"><table id="lp"></table></div>
     <div id="lpmore" style="margin-top:12px"></div>
   </section>
@@ -536,7 +545,7 @@ body:not(.tv) #tokenview { display: none; }
 
   <footer class="foot">
     <div><h4>Canton Venues</h4><p>Built by <a href="https://github.com/olevasyliev">Oleksii</a> on <a href="https://github.com/olevasyliev/canton-venues-sdk">Canton Venues SDK</a>, open source. Read-only: nothing here is signed or executed.</p><p><a href="https://t.me/cantonvenues">Telegram channel</a> · <a href="https://x.com/cantonvenues">X</a> · <a href="#contact">Contact</a> · <a href="/privacy/">Privacy</a> · <a href="/terms/">Terms</a></p><p id="updated"></p></div>
-    <div><h4>Method</h4><p>Tokens are matched by Canton instrument (issuer party and id); Pool Party publishes no issuer, so its tokens match by instrument id. Cantex and Tradecraft are priced from live reserves with each venue's own formula, OneSwap and Pool Party from reserves as constant-product pools (their fee and curve as documented or, for Pool Party, as CCTools reports), Temple, Rocky and Kora from their order books. A token's Canton price weighs each venue by the dollars it can trade within 1% of its own mid, and so does Canton Coin's, across every CC/USDCx pool and the CC/USDCx order books of Temple (since 14 Oct 2026; before, the pools alone) and Kora (since 23 Nov 2026). For an order book, liquidity is the dollars resting within 1% of mid. A 24h or 7d change needs a price from the last two hours; a market that stopped trading shows none.</p></div>
+    <div><h4>Method</h4><p>Tokens are matched by Canton instrument (issuer party and id); Pool Party publishes no issuer, so its tokens match by instrument id. Cantex and Tradecraft are priced from live reserves with each venue's own formula, OneSwap and Pool Party from reserves as constant-product pools (their fee and curve as documented or, for Pool Party, as CCTools reports), Temple, Rocky and Kora from their order books. A token's Canton price weighs each venue by the dollars it can trade within 1% of its own mid, and so does Canton Coin's, across every CC/USDCx pool and the CC/USDCx order books of Temple (since 14 Oct 2026; before, the pools alone) and Kora (since 23 Nov 2026). Depth within 1% is the dollars that trade within 1% of the market price, bids and asks added together: for an order book what rests on it, for a pool what its reserves take before its price moves 1% either way. Pool reserves are a pool's whole holdings at our prices; we never add the two. A pool marked not trading (its reserves still for two hours while its price sat 1% or more off the market) is left out of every price, depth figure, venue count and comparison. A 24h or 7d change needs a price from the last two hours; a market that stopped trading shows none.</p></div>
     <div><h4>Data</h4><p>Temple's API (account key), the Cantex, Tradecraft, OneSwap, Pool Party, Rocky, Kora and Ekiden public APIs, Canborsa's web app's public routes, DefiLlama for Canton's TVL, CoinGecko for outside prices and logos, Ekiden's index for gold and silver spot. Temple's volume comes from its own public settled-volume route.</p></div>
   </footer>
 </main>
@@ -548,8 +557,9 @@ const V = { cantex: "Cantex", tradecraft: "Tradecraft", rocky: "Rocky", rocky_pe
 // in best execution goes there, the same plain link for every venue, nothing routed, no fee, no referral code
 const VURL = { temple: "https://templedigitalgroup.com", cantex: "https://www.cantex.io", rocky: "https://rocky.exchange", tradecraft: "https://tradecraft.fi", ekiden: "https://ekiden.fi", oneswap: "https://www.oneswap.cc", poolparty: "https://poolparty.fun", canborsa: "https://canborsa.com", kora: "https://kora.trade" };
 const VC = { cantex: "var(--cantex)", tradecraft: "var(--trade)", rocky: "var(--rocky)", rocky_perp: "var(--rocky)", ekiden: "var(--ekiden)", oneswap: "var(--oneswap)", poolparty: "var(--poolparty)", temple: "var(--temple)", canborsa: "var(--canborsa)", kora: "var(--kora)" };
-const S = { size: "liq", color: "change_24h", pair: "USDCX", side: "sell", sort: "liquidity_usd", dir: "desc", lpSort: "tvl_usd", lpAll: false };
+const S = { size: "liq", color: "change_24h", pair: "USDCX", side: "sell", sort: "depth_1pct_usd", dir: "desc", lpSort: "tvl_usd", lpAll: false };
 try { Object.assign(S, JSON.parse(localStorage.getItem("venues-view2") || "{}")); } catch (e) {}
+if (S.sort === "liquidity_usd") S.sort = "depth_1pct_usd";  // the old column added pools whole to books within 1%
 const D = {};
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -621,9 +631,10 @@ function renderTop() {
   // our own reading of every venue we read; the only outside figure, DefiLlama's TVL, carries its day
   const vol = vn.spot_volume_24h_usd, vch = vn.spot_volume_change_24h;
   const tvlDay = e.tvl_day ? new Date(e.tvl_day + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) : null;
+  const allToks = D.tokens?.tokens || [], shownToks = allToks.filter((t) => (t.liquidity_usd || 0) >= 1000);
   $("gstrip").innerHTML = `
-    <span>Tokens: <b>${s.tokens}</b></span>
-    <span>On two venues: <b>${s.on_two_venues}</b></span>
+    <span title="Tokens with $1K or more on Canton DEXes, as listed below; ${Math.max(0, allToks.length - shownToks.length)} smaller ones are in the API (tokens.json)">Tokens: <b>${shownToks.length}</b></span>
+    <span title="Listed tokens that trade on two or more venues now; a pool marked not trading does not count">On 2+ venues: <b>${shownToks.filter((t) => (t.venues_trading || Object.keys(t.venues)).length > 1).length}</b></span>
     ${vol == null ? "" : `<span>DEX spot volume 24h: <b>${money(vol)}</b> ${vch == null ? "" : chg(vch)}</span>`}
     ${e.tvl == null || !tvlDay ? "" : `<span title="DefiLlama's figure for ${tvlDay}">Canton DeFi TVL, ${tvlDay}: <b>${money(e.tvl)}</b></span>`}
     <span>CC: <b>${price(s.cc_usd)}</b></span>
@@ -649,15 +660,26 @@ function renderTop() {
     <div class="card"><h3><span class="name" style="font-size:14px">${icon(ccTok, 20)}Canton Coin</span>${chg(s.cc_change_24h)}</h3>
       <div class="big num">${price(s.cc_usd)}</div>
       <div class="muted" style="margin-bottom:8px">On Canton DEXes. Global markets: ${price(s.cc_global_usd)}</div>
-      <div class="row two"><span class="muted">DEX volume 24h</span><b class="num" title="${esc(ccSplit)}">${money(ccv.volume_usd)}</b></div>
+      <div class="row two"><span class="muted" title="Every market with CC on one side, on every DEX we read">CC volume 24h, all CC pairs</span><b class="num" title="${esc(ccSplit)}">${money(ccv.volume_usd)}</b></div>
       <div class="row two"><span class="muted">Trades on</span><b class="num" title="${esc(ccVen.map(([v]) => V[v] || v).join(", "))}">${ccVen.length ? `${ccVen.length} ${ccVen.length === 1 ? "DEX" : "DEXes"}` : "–"}</b></div></div>
-    <div class="card"><h3>DEX volume by venue <span class="muted">24h</span></h3>
+    <div class="card"><h3>Spot volume by venue <span class="muted">24h, all pairs</span></h3>
       ${venues.slice(0, 4).map((v) => `<div class="row two"><span class="l"><span>${esc(v.name.replace(" Spot", ""))}</span></span><b class="num">${money(v.volume_24h)}</b></div><div class="vbar"><i style="width:${v.volume_24h / vmax * 100}%"></i></div>`).join("")}</div>
-    <div class="card"><h3>Top gainers <a href="#tokens" data-sortlink="change_24h">More</a></h3>
+    <div class="card"><h3>Top gainers <span class="muted">24h</span> <a href="#tokens" data-sortlink="change_24h">More</a></h3>
       ${movers.map((t) => `<div class="row"><span class="l">${icon(t, 20)}<span>${esc(t.symbol)}</span></span><span class="num muted">${price(t.price_usd)}</span>${chg(t.change_24h)}</div>`).join("") || '<div class="empty">Waiting for 24h history</div>'}</div>
     <div class="card"><h3>Canton premium <a href="#premium">More</a></h3>
       ${prem.map((a) => { const t = toks.find((x) => x.key === a.key) || (a.key === "CC" ? ccTok : { symbol: a.symbol }); return `<div class="row two"><span class="l">${icon(t, 20)}<span>${esc(a.symbol)} <span class="muted">vs ${esc(a.reference)}</span></span></span><span class="num ${tone(a.premium)}" style="font-weight:600">${pct(a.premium)}</span></div>`; }).join("")}</div>`;
 }
+
+// a token key as the site writes its symbol (the desk and the study carry keys: EXAU is eXAU)
+const symFor = (k) => k === "CC" ? "CC" : ((D.tokens?.tokens || []).find((t) => t.key === String(k).toUpperCase())?.symbol || k);
+/* a token's venues: those that trade it, then, greyed, any whose pool is marked not trading */
+function chips(t) {
+  const live = new Set(t.venues_trading || Object.keys(t.venues));
+  return Object.keys(t.venues).sort((a, b) => live.has(b) - live.has(a)).map((v) => live.has(v) ? `<span class="vchip">${V[v]}</span>`
+    : `<span class="vchip dead" title="${esc(`${V[v]}'s pool has not traded since ${utcHM(t.venues[v].not_trading_since)} while its price sat off the market: left out of the price, depth and venue count`)}">${V[v]}</span>`).join("");
+}
+// why a token shows no 24h change: it did not trade, or there is no price from a day ago to compare
+const noChange = (t) => t.traded_24h === false ? "no trade in 24h" : "no price 24h ago";
 
 /* ---------- token table ---------- */
 function renderTable() {
@@ -668,8 +690,8 @@ function renderTable() {
     if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;
     return (x - y) * sgn;
   });
-  const th = (key, label, cls = "") => `<th class="${cls}"><button class="sort" data-sort="${key}" data-on="${S.sort === key ? 1 : 0}" data-dir="${S.dir}">${label}</button></th>`;
-  $("tokentable").innerHTML = `<thead><tr><th class="l rank">#</th><th class="l">Name</th>${th("price_usd", "Price")}${th("change_24h", "24h %")}${th("change_7d", "7d %", "hide-sm")}${th("liquidity_usd", "Liquidity", "hide-sm")}${th("volume_24h_usd", "Volume (24h)", "hide-sm")}<th class="l hide-sm">Venues</th>${th("premium", "Premium", "hide-sm")}<th class="hide-sm">Last 7 days</th></tr></thead><tbody>` +
+  const th = (key, label, cls = "", tip = "") => `<th class="${cls}"${tip ? ` title="${esc(tip)}"` : ""}><button class="sort" data-sort="${key}" data-on="${S.sort === key ? 1 : 0}" data-dir="${S.dir}">${label}</button></th>`;
+  $("tokentable").innerHTML = `<thead><tr><th class="l rank">#</th><th class="l">Name</th>${th("price_usd", "Price")}${th("change_24h", "24h %")}${th("change_7d", "7d %", "hide-sm")}${th("depth_1pct_usd", "Depth ±1%", "hide-sm", "Dollars that trade within 1% of the market price on every venue that trades it, bids and asks together. Pools marked not trading are left out.")}${th("volume_24h_usd", "Volume (24h)", "hide-sm")}<th class="l hide-sm">Venues</th>${th("premium", "Premium", "hide-sm")}<th class="hide-sm">Last 7 days</th></tr></thead><tbody>` +
     rows.map((t, i) => {
       const p = t.premium;
       return `<tr class="click" data-key="${esc(t.key)}"><td class="l rank num">${i + 1}</td>
@@ -677,9 +699,9 @@ function renderTable() {
         <td class="num">${price(t.price_usd)}</td>
         <td class="num">${chg(t.change_24h)}</td>
         <td class="num hide-sm">${chg(t.change_7d)}</td>
-        <td class="num hide-sm">${money(t.liquidity_usd)}</td>
+        <td class="num hide-sm">${money(t.depth_1pct_usd ?? t.liquidity_usd)}</td>
         <td class="num hide-sm">${money(t.volume_24h_usd)}</td>
-        <td class="l hide-sm"><span class="venuechips">${Object.keys(t.venues).map((v) => `<span class="vchip">${V[v]}</span>`).join("")}</span></td>
+        <td class="l hide-sm"><span class="venuechips">${chips(t)}</span></td>
         <td class="num hide-sm ${p == null ? "flat" : tone(p)}" style="font-weight:600">${p == null ? "–" : pct(p)}</td>
         <td class="hide-sm" style="width:150px">${spark(t.spark_7d)}</td></tr>`;
     }).join("") + "</tbody>";
@@ -701,7 +723,7 @@ function renderMap() {
   document.querySelectorAll("[data-size]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.size === S.size));
   document.querySelectorAll("[data-color]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.color === S.color));
   const items = (D.tokens?.tokens || []).filter((t) => (t.liquidity_usd || 0) >= 1000 && t.key !== "USDCX")
-    .map((t) => ({ ...t, value: S.size === "liq" ? t.liquidity_usd : (t.volume_24h_usd || 0) })).filter((t) => t.value > 0)
+    .map((t) => ({ ...t, value: S.size === "liq" ? (t.depth_1pct_usd ?? t.liquidity_usd) : (t.volume_24h_usd || 0) })).filter((t) => t.value > 0)
     .sort((a, b) => b.value - a.value).slice(0, W < 600 ? 12 : Infinity);
   if (!items.length || !window.d3) { box.innerHTML = ""; return; }
   const root = d3.hierarchy({ children: items }).sum((d) => d.value).sort((a, b) => b.value - a.value);
@@ -711,9 +733,9 @@ function renderMap() {
     const fs = Math.max(10, Math.min(30, Math.sqrt(w * h) / 7, (w - 12) / (String(t.symbol).length * 0.64)));
     const sm = Math.max(11, Math.min(15, fs * 0.55));
     const big = w > 70 && h > 64, mid = w > 40 && h > 26;
-    return `<div class="tile${col.light ? " light" : ""}" data-key="${esc(t.key)}" style="left:${l.x0}px;top:${l.y0}px;width:${w}px;height:${h}px;background:${col.bg}" title="${esc(t.symbol)} ${pct(c)}">
+    return `<div class="tile${col.light ? " light" : ""}" data-key="${esc(t.key)}" style="left:${l.x0}px;top:${l.y0}px;width:${w}px;height:${h}px;background:${col.bg}" title="${esc(t.symbol)} ${c == null ? noChange(t) : pct(c)}">
       ${mid ? `<div class="s" style="font-size:${fs}px">${esc(t.symbol)}</div>` : ""}
-      ${big ? `<div class="p" style="font-size:${sm}px">${price(t.price_usd)}</div><div class="c" style="font-size:${sm}px">${c == null ? "new" : pct(c)}</div>` : ""}</div>`;
+      ${big ? `<div class="p" style="font-size:${sm}px">${price(t.price_usd)}</div><div class="c" style="font-size:${sm}px">${c == null ? "–" : pct(c)}</div>` : ""}</div>`;
   }).join("");
 }
 
@@ -804,21 +826,28 @@ function bindPremTip() {
 // venues with their own page (venue_pages.py); Rocky's perp row opens Rocky's page
 const VP = { temple: "temple", cantex: "cantex", tradecraft: "tradecraft", rocky: "rocky", rocky_perp: "rocky", ekiden: "ekiden", oneswap: "oneswap", poolparty: "pool-party", canborsa: "canborsa", kora: "kora" };
 const VST = { priced: "Priced", volume: "Volume only", next: "Next", waiting: "Waiting on API", closed: "Closed data", testnet: "Testnet", down: "Unreachable" };
+// why a venue is not read, from the collector's own record: a feed that stands still (its own as-of time)
+// or a venue that stopped answering, each with since when
+function downNote(v) {
+  const sm = D.summary || {}, still = (sm.stale_feeds || {})[v], gone = (sm.optional_down || {})[v] ?? (sm.down_since || {})[v];
+  if (still) return `Not read: its public feed has not changed since ${utcDay(still)} ${new Date(still * 1000).getUTCFullYear()}, so it is left out until it moves again.`;
+  return gone ? `Not read since ${utcHM(gone)}: left out until it answers.` : "Not read right now: left out until it answers.";
+}
 function renderVenues() {
   const d = D.venues, rows = d.venues || [];
   const spot = rows.filter((x) => x.kind !== "Perpetuals" && x.volume_24h_usd).sort((a, b) => b.volume_24h_usd - a.volume_24h_usd);
   // Rocky's spot and perp books are two rows but one venue
   const venue = (x) => x.id.replace(/_perp$/, ""), uniq = (xs) => new Set(xs.map(venue)).size;
   const total = d.spot_volume_24h_usd || 1, priced = uniq(rows.filter((x) => x.status === "priced"));
-  $("venlead").innerHTML = `We read <b>${priced} of the ${uniq(rows)}</b> Canton venues we know of, live. They carry <b>${d.spot_priced_share == null ? "–" : Math.round(d.spot_priced_share * 100) + "%"}</b> of the spot volume we can see (${money(d.spot_volume_24h_usd)} in 24h; OneSwap and Silvana publish none${rows.some((x) => x.id === "kora" && x.status === "priced" && x.volume_24h_usd == null) ? "; Kora's is not counted yet" : ""}) plus ${money(d.perp_volume_24h_usd)} of perps.`;
-  $("venbar").innerHTML = `<p class="sub" style="margin:0 0 8px">Spot volume, last 24 hours. Hatched: volume we see but cannot price.</p>
+  $("venlead").innerHTML = `We read <b>${priced} of the ${uniq(rows)}</b> Canton venues we know of, live. Their spot volume over 24 hours, as each venue reports it: <b>${money(d.spot_volume_24h_usd)}</b> (OneSwap and Silvana publish none${rows.some((x) => x.id === "kora" && x.status === "priced" && x.volume_24h_usd == null) ? "; Kora's is not counted yet" : ""}) plus ${money(d.perp_volume_24h_usd)} of perps.`;
+  $("venbar").innerHTML = `<p class="sub" style="margin:0 0 8px">Spot volume, last 24 hours, as each venue reports it.${spot.some((x) => x.status !== "priced") ? " Grey: volume we see but cannot price." : ""}</p>
     <div class="vbar">${spot.map((x) => `<i class="${x.status === "priced" ? "" : "off"}" style="width:${x.volume_24h_usd / total * 100}%;${x.status === "priced" ? "background:" + (VC[x.id] || "var(--text-3)") : ""}" title="${esc(x.name)} ${money(x.volume_24h_usd)}"></i>`).join("")}</div>
-    <div class="vbarkey">${spot.map((x) => `<span>${x.status === "priced" ? `<i style="background:${VC[x.id]}"></i>` : `<i class="off" style="background:var(--line-2)"></i>`}${esc(x.name)} ${Math.round(x.volume_24h_usd / total * 100)}%</span>`).join("")}</div>`;
+    <div class="vbarkey">${spot.map((x) => `<span>${x.status === "priced" ? `<i style="background:${VC[x.id]}"></i>` : `<i class="off" style="background:var(--line-2)"></i>`}${esc(x.name)} ${x.volume_24h_usd / total < 0.005 ? "<1" : Math.round(x.volume_24h_usd / total * 100)}%</span>`).join("")}</div>`;
   const order = { priced: 0, down: 1, volume: 2, next: 3, waiting: 4, closed: 5, testnet: 6 };
   const sorted = [...rows].sort((a, b) => (order[a.status] - order[b.status]) || ((b.volume_24h_usd || 0) - (a.volume_24h_usd || 0)));
   $("ventable").innerHTML = `<thead><tr><th class="l">Venue</th><th class="l hide-sm">Type</th><th>Volume (24h)</th><th class="l">Data</th><th class="l hide-sm">What we read</th></tr></thead><tbody>` +
     sorted.map((x) => `<tr><td class="l">${VP[x.id] && x.status !== "down" ? `<a class="plain" href="venues/${VP[x.id]}/">` : ""}<b>${esc(x.name)}</b>${VP[x.id] && x.status !== "down" ? "</a>" : ""}</td><td class="l hide-sm muted">${esc(x.kind)}</td>
-      <td class="num">${x.volume_24h_usd == null ? "–" : money(x.volume_24h_usd)}</td><td class="l"><span class="vst ${x.status}">${VST[x.status] || esc(x.status)}</span></td><td class="l note hide-sm">${esc(x.note)}</td></tr>`).join("") + "</tbody>";
+      <td class="num">${x.volume_24h_usd == null ? "–" : money(x.volume_24h_usd)}</td><td class="l"><span class="vst ${x.status}">${VST[x.status] || esc(x.status)}</span></td><td class="l note hide-sm">${x.status === "down" ? downNote(x.id) + " " : ""}${esc(x.status === "down" ? "" : x.note)}</td></tr>`).join("") + "</tbody>";
 }
 
 /* ---------- perps ---------- */
@@ -837,7 +866,7 @@ function renderPerps() {
 const KIND = { peg: "Peg", premium: "Premium", route: "Spread", move: "Move" };
 function renderAlerts() {
   const feed = (D.alerts?.feed || []).slice(-12).reverse();
-  $("alertfeed").innerHTML = feed.length ? "<tbody>" + feed.map((a) => `<tr><td class="l num muted" style="width:9em">${new Date(a.t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</td><td class="l" style="width:6em"><span class="vchip">${KIND[a.kind] || esc(a.kind)}</span></td><td class="l" style="white-space:normal">${esc(a.text)}</td></tr>`).join("") + "</tbody>"
+  $("alertfeed").innerHTML = feed.length ? "<tbody>" + feed.map((a) => `<tr><td class="l num muted" style="width:9em">${utcDay(a.t)} ${new Date(a.t * 1000).toISOString().slice(11, 16)} UTC</td><td class="l" style="width:6em"><span class="vchip">${KIND[a.kind] || esc(a.kind)}</span></td><td class="l" style="white-space:normal">${esc(a.text)}</td></tr>`).join("") + "</tbody>"
     : '<tbody><tr><td class="l empty">No alert has fired since the feed started. Conditions already true when it started are not announced.</td></tr></tbody>';
 }
 
@@ -866,46 +895,67 @@ function lineChart(id, pts, fmt, opts = {}) {
   for (let i = 0; i <= 3; i++) { const v = lo + (hi - lo) * (i + 0.5) / 4; g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${W - R + 8}" y="${y(v)}" dominant-baseline="central">${fmt(v)}</text>`; }
   if (opts.zero) g += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--text-3)" stroke-dasharray="3 4"/>`;
   const span = xs[xs.length - 1] - xs[0], days = span > 2 * 86400000;
-  for (let i = 0; i <= 4; i++) { const t = xs[0] + span * i / 4; g += `<text x="${x(t)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${new Date(t).toLocaleString([], days ? { day: "numeric", month: "short" } : { hour: "2-digit", minute: "2-digit" })}</text>`; }
+  for (let i = 0; i <= 4; i++) { const t = xs[0] + span * i / 4; g += `<text x="${x(t)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${new Date(t).toLocaleString("en-GB", days ? { day: "numeric", month: "short", timeZone: "UTC" } : { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })}</text>`; }
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img">${g}<path d="${path}L${x(xs[xs.length - 1])},${H - B}L${x(xs[0])},${H - B}Z" fill="${col}" opacity=".08"/><path d="${path}" fill="none" stroke="${col}" stroke-width="2"/><line class="cur" stroke="var(--text-3)" y1="${T}" y2="${H - B}" style="display:none"/><circle class="curd" r="4" fill="${col}" style="display:none"/></svg><div class="tip" style="display:none"></div>`;
   const svg = el.querySelector("svg"), tip = el.querySelector(".tip"), cur = el.querySelector(".cur"), dot = el.querySelector(".curd");
   svg.addEventListener("mousemove", (e) => {
     const r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width;
     let best = 0; pts.forEach((p, i) => { if (Math.abs(x(p[0]) - mx) < Math.abs(x(pts[best][0]) - mx)) best = i; });
     const p = pts[best]; cur.setAttribute("x1", x(p[0])); cur.setAttribute("x2", x(p[0])); cur.style.display = ""; dot.setAttribute("cx", x(p[0])); dot.setAttribute("cy", y(p[1])); dot.style.display = "";
-    tip.style.display = ""; tip.textContent = `${new Date(p[0]).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · ${fmt(p[1])}`;
+    tip.style.display = ""; tip.textContent = `${utcDay(p[0] / 1000)} ${new Date(p[0]).toISOString().slice(11, 16)} UTC · ${fmt(p[1])}`;
   });
   svg.addEventListener("mouseleave", () => { tip.style.display = "none"; cur.style.display = "none"; dot.style.display = "none"; });
 }
+/* Canton Coin has no row in tokens.json (every pool is against it): its own short view */
+function renderCC(view) {
+  const s = D.summary, ccv = s.cc_24h || {}, ven = Object.entries(ccv.venues || {});
+  document.title = "CC price on Canton DEXes · Canton Venues";
+  view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a>
+    <div class="tvhead">${icon({ symbol: "CC", image: s.cc_image }, 36)}<h1>CC</h1><span class="vchip">Canton Coin</span></div>
+    <div class="tvprice"><span class="big num">${price(s.cc_usd)}</span>${chg(s.cc_change_24h)}<span class="muted">24h</span></div>
+    <p class="sub" style="margin:4px 0 0">On Canton DEXes: every CC/USDCx pool and the CC/USDCx order books of Temple and Kora, weighted by what each can trade within 1% of its own price. Global markets: ${price(s.cc_global_usd)}.</p>
+    <div class="panel" style="margin-top:16px"><h3>CC volume, 24h, every CC pair</h3><table class="mini"><tbody>
+      ${ven.map(([v, x]) => `<tr><td class="l" style="color:${VC[v]};font-weight:700">${V[v] || v}</td><td class="num">${x != null ? money(x) : v === "oneswap" ? "publishes no volume" : "not read"}</td></tr>`).join("")}
+      <tr><td class="l"><b>All</b></td><td class="num"><b>${money(ccv.volume_usd)}</b></td></tr></tbody></table>
+      <p style="margin:14px 0 0"><a href="#execution" data-compare="USDCX">Compare every venue for CC/USDCx →</a></p></div>`;
+}
 function renderToken() {
-  const key = decodeURIComponent(location.hash.slice(3));
-  const t = (D.tokens?.tokens || []).find((x) => x.key === key);
+  const want = decodeURIComponent(location.hash.slice(3)).toUpperCase();
+  const t = (D.tokens?.tokens || []).find((x) => x.key.toUpperCase() === want || String(x.symbol).toUpperCase() === want);
   const view = $("tokenview");
-  if (!t) { view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a><p class="empty">Unknown token.</p>`; return; }
+  if (want === "CC" && D.summary) { renderCC(view); return; }
+  if (!t) { view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a><p class="empty">No token page for “${esc(want)}”. <a href="#tokens">Every token we price is listed here →</a></p>`; return; }
+  const key = t.key;
   const prem = premOf(key), pools = (D.lp?.pools || []).filter((r) => r.pair.toUpperCase() === ("CC/" + t.symbol).toUpperCase());
   const pairs = D.execution?.pairs || [];
   const cmp = pairs.find((p) => p.key === key + ":USD") || pairs.find((p) => p.key === key);
-  const venues = Object.entries(t.venues);
+  const live = new Set(t.venues_trading || Object.keys(t.venues));
+  const venues = Object.entries(t.venues).sort((a, b) => live.has(b[0]) - live.has(a[0]));
+  const nLive = venues.filter(([v]) => live.has(v)).length, hasPools = venues.some(([, x]) => !x.market);
+  const since = (t.spark_7d || []).length ? utcDay(D.tokens.t - ((t.spark_7d.length - 1) * 3600)) : null;
   document.title = `${t.symbol} price on Canton DEXes · Canton Venues`;
   view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a>
-    <div class="tvhead">${icon(t, 36)}<h1>${esc(t.symbol)}</h1><span class="vchip">${venues.map(([v]) => V[v] || v).join(" · ")}</span></div>
-    <div class="tvprice"><span class="big num">${price(t.price_usd)}</span>${chg(t.change_24h)}<span class="muted">24h</span></div>
+    <div class="tvhead">${icon(t, 36)}<h1>${esc(t.symbol)}</h1><span class="venuechips">${chips(t)}</span></div>
+    <div class="tvprice"><span class="big num">${price(t.price_usd)}</span>${t.change_24h == null ? `<span class="muted" title="${esc(noChange(t))}">–</span>` : chg(t.change_24h)}<span class="muted">24h${t.change_24h == null ? `, ${esc(noChange(t))}` : ""}</span></div>
+    <p class="sub" style="margin:4px 0 0">Canton price: every venue that trades it, weighted by what each can trade within 1% of its own price.${key === "USDCX" ? " USDCx is the dollar side of every CC/USDCx market: the CC/USDCx order books of Temple and Kora are compared in Execution, not listed here." : ""}</p>
     <div class="stats">
-      <div class="stat"><div class="k">7d change</div><div class="v">${chg(t.change_7d)}</div></div>
-      <div class="stat"><div class="k">Liquidity</div><div class="v num">${money(t.liquidity_usd)}</div></div>
-      <div class="stat"><div class="k">Volume (24h)</div><div class="v num">${money(t.volume_24h_usd)}</div></div>
+      <div class="stat"><div class="k">7d change</div><div class="v">${t.change_7d == null ? `<span class="muted" title="no price 7 days ago">–</span>` : chg(t.change_7d)}</div></div>
+      <div class="stat" title="Dollars that trade within 1% of the market price, bids and asks together, on every venue that trades it"><div class="k">Depth ±1%</div><div class="v num">${money(t.depth_1pct_usd ?? t.liquidity_usd)}</div></div>
+      ${hasPools ? `<div class="stat" title="The whole holdings of its pools at our prices: not what trades near the price"><div class="k">Pool reserves</div><div class="v num">${money(t.reserves_usd ?? 0)}</div></div>` : ""}
+      <div class="stat" title="Each venue's own 24h figure (Temple, Kora and Rocky report theirs; pools from their own records; OneSwap publishes none)"><div class="k">Volume (24h)</div><div class="v num">${money(t.volume_24h_usd)}</div></div>
       <div class="stat"><div class="k">${prem ? (prem.kind === "peg" ? "vs $1.00" : "vs " + esc(prem.reference)) : "Outside reference"}</div><div class="v ${prem ? tone(prem.premium) : "flat"}">${prem ? pct(prem.premium) : "none"}</div></div>
-      <div class="stat"><div class="k">Venues</div><div class="v">${venues.length}</div></div>
+      <div class="stat" title="Venues that trade it now; a pool marked not trading does not count"><div class="k">Venues</div><div class="v">${nLive}</div></div>
     </div>
     <div class="grid2" style="${prem ? "" : "grid-template-columns:1fr"}">
-      <div class="panel"><h3>Price</h3><p class="sub">${t.history_source === "cantex candles" ? "Hourly, last 7 days, from Cantex candles in USD." : "Hourly, last 7 days, from our own five-minute samples."}</p><div class="tchart" id="tvprice"></div></div>
+      <div class="panel"><h3>Price</h3><p class="sub">${t.history_source === "cantex candles" ? `Hourly, from the candles of Cantex's CC/${esc(t.symbol)} pool in USD (one venue, not the Canton price above)${since ? `, since ${since}` : ""}.` : `Hourly, from our own five-minute samples of the Canton price${since ? `, since ${since}` : ""}.`}</p><div class="tchart" id="tvprice"></div></div>
       ${prem ? `<div class="panel"><h3>Premium to the outside price</h3><p class="sub">Canton price over ${prem.kind === "peg" ? "$1.00" : esc(prem.reference)}, five-minute samples.</p><div class="tchart" id="tvprem"></div></div>` : ""}
     </div>
     <div class="panel" style="margin-top:16px"><h3>By venue</h3>
-      <div class="tablewrap"><table class="mini"><thead><tr><th class="l">Venue</th><th>Price</th><th>Liquidity</th>${prem ? "<th>Premium</th>" : ""}</tr></thead><tbody>
-      ${venues.map(([v, x]) => `<tr><td class="l" style="color:${VC[v]};font-weight:700">${V[v]}</td><td class="num">${price(x.price_usd)}</td><td class="num">${money(x.liquidity_usd)}</td>${prem ? `<td class="num ${tone(prem.premium_by_venue?.[v])}">${pct(prem.premium_by_venue?.[v])}</td>` : ""}</tr>`).join("")}
+      <div class="tablewrap"><table class="mini"><thead><tr><th class="l">Venue</th><th>Price</th><th title="Dollars that trade within 1% of the venue's own price, bids and asks together">Depth ±1%</th>${hasPools ? `<th title="A pool's whole holdings at our prices">Pool reserves</th>` : ""}${prem ? "<th>Premium</th>" : ""}</tr></thead><tbody>
+      ${venues.map(([v, x]) => live.has(v) ? `<tr><td class="l" style="color:${VC[v]};font-weight:700">${V[v]}${x.market ? ` <span class="muted" style="font-weight:400">${esc(String(x.market).replace("-", "/").replace(/USDCX$/, "USDCx"))} book</span>` : ""}</td><td class="num">${price(x.price_usd)}</td><td class="num">${money(x.depth_1pct_usd)}</td>${hasPools ? `<td class="num">${x.market ? "" : money(x.liquidity_usd)}</td>` : ""}${prem ? `<td class="num ${tone(prem.premium_by_venue?.[v])}">${pct(prem.premium_by_venue?.[v])}</td>` : ""}</tr>`
+        : `<tr class="dead"><td class="l">${V[v]}</td><td class="l" colspan="${2 + (hasPools ? 1 : 0) + (prem ? 1 : 0)}">not trading since ${utcHM(x.not_trading_since)}: its pool has stood still while the market moved, so it is left out of the price, depth and comparisons</td></tr>`).join("")}
       </tbody></table></div>
-      ${pools.length ? `<p class="sub" style="margin:14px 0 4px">Pools</p><table class="mini"><tbody>${pools.map((r) => `<tr><td class="l">${esc(r.pair)} <span class="vchip">${V[r.venue]}</span></td><td class="num">${money(r.tvl_usd)} liquidity</td><td class="num">${money(r.volume_24h_usd)} 24h</td><td class="num">${r.fee_apr == null ? "–" : (r.fee_apr * 100).toFixed(1) + "% fee APR"}</td></tr>`).join("")}</tbody></table>` : ""}
+      ${pools.length ? `<p class="sub" style="margin:14px 0 4px">Pools</p><div class="tablewrap"><table class="mini"><tbody>${pools.map((r) => `<tr${r.not_trading_since ? ' class="dead"' : ""}><td class="l">${esc(r.pair)} <span class="vchip">${V[r.venue]}</span>${r.not_trading_since ? ` <span class="muted" title="no trade since ${utcHM(r.not_trading_since)} while its price sat off the market">not trading</span>` : ""}</td><td class="num">${money(r.tvl_usd)} reserves</td><td class="num">${r.volume_24h_usd == null ? `<span class="muted" title="${esc(V[r.venue])} publishes no volume">no volume published</span>` : money(r.volume_24h_usd) + " 24h"}</td><td class="num">${r.fee_apr == null ? "" : (r.fee_apr * 100).toFixed(1) + "% fee APR"}</td></tr>`).join("")}</tbody></table></div>` : ""}
       ${cmp ? `<p style="margin:14px 0 0"><a href="#execution" data-compare="${esc(cmp.key)}">Compare ${execVenues(cmp).map((v) => V[v]).join(", ").replace(/, ([^,]*)$/, " and $1")} for ${esc(t.symbol)} →</a></p>` : ""}
     </div>`;
   const step = 3600000, n = (t.spark_7d || []).length, end = D.tokens.t * 1000;  // hourly points, both sources
@@ -924,6 +974,7 @@ function route() {
   document.body.classList.toggle("tv", tv);
   if (tv && D.tokens) renderToken();
   if (!tv) document.title = "Canton Venues: Canton DEX prices, premium and execution";
+  if (typeof scrollCues === "function") scrollCues();
 }
 addEventListener("hashchange", route);
 
@@ -954,6 +1005,14 @@ function feeNote(v) {
   const f = (D.execution.network_fee || {})[v]; if (!f) return "";
   const amount = f.unit === "usd" ? money(f.point) : `${amt(f.point)} CC`;
   return f.basis === "assumed" ? `${amount} assumed` : amount;
+}
+/* the network fee one row's figure lost on one venue: what was taken off, in dollars and CC, and its source */
+function feeTaken(r, v) {
+  const f = (D.execution.network_fee || {})[v], usd = (r.fee_usd || {})[v], cc = D.summary?.cc_usd;
+  if (usd == null) return `Network fee per trade: ${feeNote(v)}`;
+  const two = (r.swaps || {})[v] === 2 ? ", its two swaps together" : "";
+  const what = usd === 0 ? "none" : `${money(usd)}${cc ? ` (${amt(usd / cc)} CC)` : ""}${two}`;
+  return `Network fee taken off: ${what}${f?.source && usd !== 0 ? `. ${f.source}` : f?.source ? ` (${f.source.replace(/^none per trade: /, "")})` : ""}`;
 }
 function renderExecution() {
   const pair = execPair(); if (!pair) return;
@@ -1016,18 +1075,18 @@ function renderExecution() {
     sizes.map((s) => rows.find((r) => r.size_usd === s) || s).map((r) => typeof r === "number"
       ? `<tr><td class="l"><b>${usdSize(r)}</b></td>${vs.map((v) => `<td class="num">${noFill(null, v)}</td>`).join("")}<td class="num hide-sm"><span class="muted">no venue fills</span></td><td></td></tr>`
       : `<tr><td class="l"><b>${usdSize(r.size_usd)}</b>${inU === "$" ? "" : ` <span class="muted">${amt(r.amount_in)} ${esc(inU)}</span>`}</td>
-      ${vs.map((v) => `<td class="num${netOut(r)[v] == null && partOf(r, v) ? " pf" : ""}" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. Network fee per trade: ${feeNote(v)}${(r.swaps || {})[v] === 2 ? ", paid on each of its two swaps" : ""}`)}"` : ""}>${netOut(r)[v] == null ? (partOf(r, v) ? partCell(r, v) : noFill(r, v)) : fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
+      ${vs.map((v) => `<td class="num${netOut(r)[v] == null && partOf(r, v) ? " pf" : ""}" style="${netBest(r) === v && fillable(pair, r) ? `color:${VC[v]};font-weight:700` : ""}"${r.out_net && r.out[v] != null ? ` title="${esc(`Before the network fee: ${outU === "$" ? money(r.out[v]) : amt(r.out[v]) + " " + outU}. ${feeTaken(r, v)}.`)}"` : ""}>${netOut(r)[v] == null ? (partOf(r, v) ? partCell(r, v) : noFill(r, v)) : fmt(netOut(r)[v], outU)}${twoNote(r, v)}</td>`).join("")}
       <td class="num hide-sm">${lead(r)}</td>
       <td>${fillable(pair, r) && VURL[netBest(r)] ? `<a class="tradehere" href="${VURL[netBest(r)]}" target="_blank" rel="noopener" data-trade="${esc(`${pair.key} ${S.side} ${r.size_usd}`)}">${V[netBest(r)]} ↗</a>` : ""}</td></tr>`).join("") + "</tbody>";
-  const bookNote = Object.entries(pair.books || {}).map(([v, b]) => ` ${V[v]} trades it on its ${esc(b.market)} book with a ${+(b.fee * 100).toFixed(4)}% taker fee${v === "rocky" ? " (the rate in Rocky's own example: it publishes no fee schedule)" : v === "kora" ? " (the rate Kora's API states for this market)" : v === "temple" ? " (the rate Temple gave us on 28 Nov 2026; no network fee per trade, Temple says)" : ""}.`).join("");
+  const bookNote = Object.entries(pair.books || {}).map(([v, b]) => ` ${V[v]} trades it on its ${esc(b.market)} book with a ${+(b.fee * 100).toFixed(4)}% taker fee${v === "rocky" ? " (the rate in Rocky's own example: it publishes no fee schedule)" : v === "kora" ? " (the rate Kora's API states for this market)" : v === "temple" ? " (the rate Temple gave us on 28 Nov 2026; its help center says 3 bps)" : ""}.`).join("");
   $("execnote").innerHTML = (usd ? `Same dollar amount on every venue, each by its best route on its own markets: one order on a book, a pool against a dollar token, or dollars to CC to ${sym} through two of its own pools. USDC.B counts as USDCx while it holds within 1% of $1.`
-    : "Each venue by its best route on its own markets, one swap or two (Temple: CC to USDCx, then USDCx to the token). Pool fees and price impact included.") + bookNote + (usd ? " Cost is measured against the Canton price." : "");
+    : `Each venue by its best route on its own markets, one swap or two${pair.key === "USDCX" ? "" : " (Temple: CC to USDCx, then USDCx to the token)"}. Pool fees and price impact included.`) + bookNote + (usd ? " Cost is measured against the Canton price." : "");
   if (rows.some((r) => !fillable(pair, r))) $("execnote").innerHTML += " Where every venue would lose more than 10% of the trade's value against the market price, no venue is named best: the figures are what each would return, not a place to trade that size.";
   if (rows.some(alone)) $("execnote").innerHTML += " Where only one venue fills a size within 10%, the lead column says it is alone instead of giving its lead over a venue that would lose more than that (hover for both figures).";
   if (rows.some((r) => vs.some((v) => partOf(r, v)))) $("execnote").innerHTML += " Where a venue cannot fill a size, its cell says what the part its markets do fill returns, the share of the size that part is and what it costs (hover for the dollars); the rest is not filled, and that part is never compared with a venue that fills the whole size.";
   $("execnote").innerHTML += stillNote(pair.not_trading) + checkNote() + " Trade here goes to the best venue's own site, the same link for every venue: we route nothing and take no fee.";
   const assumed = vs.filter((v) => (D.execution.network_fee || {})[v]?.basis === "assumed").map((v) => V[v]);
-  if (D.execution.network_fee) $("execnote").innerHTML += ` Each venue's network fee per trade is taken off too${assumed.length ? `; for ${assumed.length > 1 ? assumed.slice(0, -1).join(", ") + " and " + assumed[assumed.length - 1] : assumed[0]} it is our assumption until we measure it` : ""}. Hover a figure for it before the fee. Not included: what the trader's own wallet charges, which depends on the wallet. In our own trades on 5 Nov 2026 a Cantex account paid up to 1 CC for each transfer it sent, another wallet quoted 4.5 CC to accept an incoming one, and on Temple the wallet pays network fees only to deposit and withdraw (5 to 12 CC, Temple's help center).`;
+  if (D.execution.network_fee) $("execnote").innerHTML += ` Each venue's network fee per trade is taken off too${assumed.length ? `; for ${assumed.length > 1 ? assumed.slice(0, -1).join(", ") + " and " + assumed[assumed.length - 1] : assumed[0]} it is our assumption until we measure it` : ""}: Cantex and OneSwap charge their own quote for each pair, read hourly; Tradecraft nothing beyond its pool fee (our own trades); Temple, Kora and Rocky none per trade, the venue settles (Temple's word; Kora and Rocky as we see them settle, not confirmed by them). Hover a figure for it before the fee and the fee taken off. Not included: what the trader's own wallet charges, which depends on the wallet. In our own trades on 5 Nov 2026 a Cantex account paid up to 1 CC for each transfer it sent, another wallet quoted 4.5 CC to accept an incoming one, and on Temple the wallet pays network fees only to deposit and withdraw (5 to 12 CC, Temple's help center).`;
 }
 // what our pool math was last checked against: the venues' own quote engines (quotecheck.py)
 function checkNote() {
@@ -1041,7 +1100,9 @@ function checkNote() {
   return ` Checked against the venues' own quotes at ${utcHM(q.t)}: ${parts.join(", ")} trades agree${gap < 0.01 ? " to the last digit" : `, the largest gap ${gap.toFixed(2)} bp`} (<a href="${API}quotecheck.json">every trade</a>).`;
 }
 // pools whose reserves have stood still while their price left the market: named, left out
-const utcHM = (t) => new Date(t * 1000).toISOString().slice(11, 16) + " UTC";
+const utcDay = (t) => new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+// a time of day in UTC, with its date when it is over 12 hours old ("30 Nov 11:52 UTC")
+const utcHM = (t) => (Date.now() / 1000 - t > 43200 ? utcDay(t) + " " : "") + new Date(t * 1000).toISOString().slice(11, 16) + " UTC";
 function stillNote(nt) {
   const xs = Object.entries(nt || {});
   if (!xs.length) return "";
@@ -1153,13 +1214,13 @@ function drawExec(pair, rows, xs, sizes) {
         : `<text class="end" x="${W - R + 12}" y="${bl(yy)}" style="fill:${VC[v]}">${V[v]}</text><text class="stop" x="${W - R + 12}" y="${bl(yy + 14, 11)}">${stop(v, short)}</text>`;
     });
   }
-  const cross = xs.map((c) => `<line class="cross" x1="${x(c)}" x2="${x(c)}" y1="${T}" y2="${PB}"/><text x="${x(c) + 6}" y="${T + 10}">${usdSize(roundSize(c))}</text>`).join("");
+  const cross = xs.map((c) => `<line class="cross" x1="${x(c)}" x2="${x(c)}" y1="${T}" y2="${PB}"/><text x="${x(c) + 6}" y="${T + 10}">best venue changes at ${usdSize(roundSize(c))}</text>`).join("");
   const said = lane.map((v) => `${V[v]} ${stop(v)}`).join(", ");
   st.innerHTML = `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Trade cost by size on each venue${said ? `; ${esc(said)}` : ""}">${g}${cross}${lines}</svg>`;
 }
 
 /* ---------- desk ---------- */
-const hm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const hm = (t) => utcHM(t);
 function line(series, idx, color) {
   if (!series || series.length < 2) return "";
   const vals = series.map((p) => p[idx]), lo = Math.min(0, ...vals), hi = Math.max(...vals, 0.01), w = 400, h = 60;
@@ -1176,18 +1237,18 @@ function renderDesk() {
     $("router").innerHTML = `<h3>Router</h3><p class="sub">A $1,000 CC/USDCx order every tick, alternating buy and sell, sent to whichever venue returns more.</p>
       <div class="kpi num up">${r.median_edge_bps == null ? "–" : "+" + (r.median_edge_bps / 100).toFixed(2) + "%"}<small>median gap to the next-best venue, last ${(r.window || 0).toLocaleString("en-US")} orders (about +$${(r.median_extra_usd || 0).toFixed(2)} per order)</small></div>
       <div class="split">${shares.map(([v, c]) => `<i style="width:${c / n * 100}%;background:${VC[v]}"></i>`).join("")}</div>
-      <div class="splitkey">${shares.map(([v, c]) => `<span>${V[v]} ${Math.round(c / n * 100)}%</span>`).join("")}</div>
+      <div class="splitkey">${shares.map(([v, c]) => `<span>${V[v]} ${c / n < 0.005 ? "<1" : Math.round(c / n * 100)}%</span>`).join("")}</div>
       <table class="mini"><tbody>${(r.fills || []).slice(-5).reverse().map((f) => `<tr><td class="l num muted">${hm(f.t)}</td><td class="l">${f.side === "sell" ? "Sell" : "Buy"} CC</td><td class="l" style="color:${VC[f.venue]};font-weight:600">${V[f.venue]}</td><td class="num up">+${(f.edge_bps / 100).toFixed(2)}%</td></tr>`).join("")}</tbody></table>
-      <p class="sub" style="margin:12px 0 0">Paper: priced off live pool and order-book state, after each venue's network fee (assumed at 1.5 CC where a venue publishes none). Prices never move from our orders, and the gap is measured against the next-best venue, so it is a choice worth making, not profit.</p>`;
+      <p class="sub" style="margin:12px 0 0">Paper: priced off live pool and order-book state, after each venue's network fee (none per trade on the order books; 1.5 CC assumed only for Pool Party). Prices never move from our orders, and the gap is measured against the next-best venue, so it is a choice worth making, not profit.</p>`;
   }
   const routes = (D.scan?.routes || []).slice(0, 5), trades = a.trades || [];
   const d24 = a.last_24h || {};
-  $("arb").innerHTML = `<h3>Spread desk</h3><p class="sub">Buys a token on one venue and sells it on the other at the size that pays most, after each venue's network fee (Cantex and OneSwap at their own quotes, read every hour; none per trade on Tradecraft and Temple; Rocky and Pool Party 1.5 CC, assumed), and only above $0.50. Each spread is booked once, when it opens.</p>
+  $("arb").innerHTML = `<h3>Spread desk</h3><p class="sub">Buys a token on one venue and sells it on the other at the size that pays most, after each venue's network fee (Cantex and OneSwap at their own quotes, read every hour; none per trade on Tradecraft, Temple, Kora and Rocky; Pool Party 1.5 CC, assumed), and only above $0.50. Each spread is booked once, when it opens.</p>
     <div class="kpi num">${d24.trips || 0}<small>${d24.trips === 1 ? "trip" : "trips"} in the last 24 hours${d24.median_net_usd != null ? `, median +$${d24.median_net_usd.toFixed(2)} a trip` : ""}</small></div>
     <p class="sub" style="margin:0 0 10px">Paper, and with no one competing for the spread.</p>
-    ${trades.length ? `<table class="mini"><tbody>${trades.slice(-4).reverse().map((t) => `<tr><td class="l num muted">${hm(t.t)}</td><td class="l">${esc(t.token)}</td><td class="l">${V[t.buy_on]} → ${V[t.sell_on]}</td><td class="num up">+$${t.net_usd.toFixed(2)}</td></tr>`).join("")}</tbody></table>` : ""}
-    <p class="sub" style="margin:14px 0 0">Closest to clearing now, after costs</p>
-    <table class="mini"><tbody>${routes.map((t) => `<tr><td class="l"><b>${esc(t.token)}</b></td><td class="l muted">${V[t.buy_on]} → ${V[t.sell_on]}</td><td class="num muted">${usdSize(t.size_usd)}</td><td class="num ${t.net_usd >= 0 ? "up" : "down"}">${t.net_usd >= 0 ? "+" : "-"}$${Math.abs(t.net_usd).toFixed(2)}</td></tr>`).join("")}</tbody></table>`;
+    ${trades.length ? `<table class="mini"><tbody>${trades.slice(-4).reverse().map((t) => `<tr><td class="l num muted">${hm(t.t)}</td><td class="l">${esc(symFor(t.token))}</td><td class="l">${V[t.buy_on]} → ${V[t.sell_on]}</td><td class="num up">+$${t.net_usd.toFixed(2)}</td></tr>`).join("")}</tbody></table>` : ""}
+    <p class="sub" style="margin:14px 0 0">${routes.some((t) => t.net_usd >= 0.5) ? "Best routes now, after costs: those above $0.50 are open spreads, booked once when they opened" : "Closest to clearing now, after costs"}</p>
+    <table class="mini"><tbody>${routes.map((t) => `<tr><td class="l"><b>${esc(symFor(t.token))}</b></td><td class="l muted">${V[t.buy_on]} → ${V[t.sell_on]}</td><td class="num muted">${usdSize(t.size_usd)}</td><td class="num ${t.net_usd >= 0 ? "up" : "down"}">${t.net_usd >= 0 ? "+" : "-"}$${Math.abs(t.net_usd).toFixed(2)}</td></tr>`).join("")}</tbody></table>`;
 }
 
 /* ---------- spread study (one measured run, fixed data) ---------- */
@@ -1203,14 +1264,14 @@ function renderStudy() {
   document.querySelector('.nav a[href="#study"]').style.display = runs.length ? "" : "none";
   if (!runs.length) return;
   const s = runs[runs.length - 1], d = new Date(s.start * 1000);
-  const when = d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) + ", from " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  $("studylead").innerHTML = `Latest run, ${studyDur(s)} on ${when}: every pool and book on Cantex, Tradecraft, OneSwap, Pool Party, Rocky and Temple, snapshotted every ${s.interval_s} seconds. <b>${s.episodes} ${s.episodes === 1 ? "spread" : "spreads"}</b> cleared $0.50 after costs` +
-    (s.episodes ? `; the median one lived <b>${s.median_life_s} seconds</b>, and in ${s.pools_changed} of ${s.episodes} the pools traded while it stood` + (s.pools_changed * 2 >= s.episodes ? ", so other traders are already closing them." : ".") : ".");
+  const when = d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) + ", from " + d.toISOString().slice(11, 16) + " UTC";
+  $("studylead").innerHTML = `Latest run, ${studyDur(s)} on ${when}: every pool and book on Cantex, Tradecraft, OneSwap, Rocky and Temple (Kora's books are not in the study yet), snapshotted every ${s.interval_s} seconds; pools marked not trading are left out. <b>${s.episodes} ${s.episodes === 1 ? "spread" : "spreads"}</b> cleared $0.50 after costs` +
+    (s.episodes ? `; the median one lived <b>${s.median_life_s} seconds</b>, and in ${s.pools_changed} of ${s.episodes} the pools traded while it stood.` : ".");
   const max = Math.max(...s.hist.map((h) => h.n)), W = 100;
   $("studyhist").innerHTML = s.hist.map((h) => `<div class="hrow" tabindex="0" title="${h.n} ${h.n === 1 ? "spread" : "spreads"} lived ${h.label}"><span class="hl">${h.label}</span><span class="hb"><i style="width:${h.n / max * W}%"></i></span><span class="hn num">${h.n}</span></div>`).join("");
   $("studyrunswrap").style.display = runs.length < 2 ? "none" : "";
   $("studyruns").innerHTML = runs.length < 2 ? "" : `<div class="tablewrap"><table class="mini"><thead><tr><th class="l">Run</th><th>Spreads</th><th>Median life</th><th class="hide-sm">Pools traded</th><th>Captured once each</th></tr></thead><tbody>` +
-    [...runs].reverse().map((r) => { const t = new Date(r.start * 1000); return `<tr><td class="l num">${t.toLocaleDateString([], { day: "numeric", month: "short" })} ${t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}<span class="muted"> · ${studyDur(r)}</span></td><td class="num">${r.episodes}</td><td class="num">${r.median_life_s == null ? "–" : r.median_life_s + " s"}</td><td class="num hide-sm">${r.pools_changed} of ${r.episodes}</td><td class="num">$${r.capture_usd.toFixed(2)}</td></tr>`; }).join("") + "</tbody></table></div>";
+    [...runs].reverse().map((r) => { const t = new Date(r.start * 1000); return `<tr><td class="l num">${t.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })} ${t.toLocaleTimeString("en-GB", { timeZone: "UTC", hour: "2-digit", minute: "2-digit" })}<span class="muted"> · ${studyDur(r)}</span></td><td class="num">${r.episodes}</td><td class="num">${r.median_life_s == null ? "–" : r.median_life_s + " s"}</td><td class="num hide-sm">${r.pools_changed} of ${r.episodes}</td><td class="num">${money(r.capture_usd)}</td></tr>`; }).join("") + "</tbody></table></div>";
   const fees = Object.entries(CANTEX_FEES).sort((a, b) => a[1] - b[1]).map(([p, f]) => `${esc(p.replace("-", "/"))} ${f.toFixed(2)}`).join(", ");
   $("studystats").innerHTML = `
     <div class="srow"><span>Captured once each, no competition</span><b class="num">$${s.capture_usd.toFixed(2)} in ${studyDur(s)}</b></div>
@@ -1218,7 +1279,7 @@ function renderStudy() {
     <div class="srow"><span>Best route at a typical moment</span><b class="num">${s.typical_best_net >= 0 ? "+" : "-"}$${Math.abs(s.typical_best_net).toFixed(2)}</b></div>
     <div class="srow"><span>Moments with any route above $0.50</span><b class="num">${Math.round(s.share_any_clearing * 100)}%</b></div>
     <div class="srow"><span>Stablecoin spreads</span><b class="num">${s.stable_episodes}</b></div>
-    <p class="sub" style="margin:12px 0 0">Cantex network fee: 0.86 CC a swap, the median of 96 quotes measured on 3 Oct 2026 (${fees}). ${s.top.length ? `Largest spread:` : ""} ${s.top.length ? `${esc(s.top[0].token)}, ${V[s.top[0].buy]} → ${V[s.top[0].sell]}, +$${s.top[0].net.toFixed(2)} at $${s.top[0].size.toLocaleString("en-US")}, gone in ${s.top[0].life_s} seconds.` : ""} Two non-atomic swaps per trip and capital on several venues are not priced here.</p>`;
+    <p class="sub" style="margin:12px 0 0">${(s.v || 1) >= 5 ? "Network fees: each pair's own, from the venues' quotes read hourly (Cantex, OneSwap); none per trade on the order books and Tradecraft." : `Cantex network fee in runs before 30 Nov 2026: 0.86 CC a swap, the median of 96 quotes measured on 3 Oct 2026 (${fees}).`} ${s.top.length ? `Largest spread:` : ""} ${s.top.length ? `${esc(symFor(s.top[0].token))}, ${V[s.top[0].buy]} → ${V[s.top[0].sell]}, +$${s.top[0].net.toFixed(2)} at $${s.top[0].size.toLocaleString("en-US")}, ${s.top[0].life_s >= (s.end - s.start) - 2 * s.interval_s ? "still open when the run ended" : `gone in ${s.top[0].life_s} seconds`}.` : ""} Two non-atomic swaps per trip and capital on several venues are not priced here. Runs priced on Pool Party's frozen feed (16 and 26 Nov 2026) are left out.</p>`;
 }
 
 /* ---------- pools ---------- */
@@ -1334,6 +1395,35 @@ function markWide() {
   });
 }
 
+// a touch screen has no hover: a tap on anything that carries a hover note shows it, a tap elsewhere or a
+// scroll closes it (1 Dec 2026: on a phone the fee taken off, the partial fills and every "why" were hover-only)
+function touchTips() {
+  if (touchTips.on || !(matchMedia("(hover: none)").matches || matchMedia("(pointer: coarse)").matches)) return;
+  touchTips.on = true;
+  let pop = null;
+  const close = () => { if (pop) { pop.remove(); pop = null; } };
+  document.addEventListener("click", (ev) => {
+    const el = ev.target.closest("[title]");
+    const same = pop && el && pop.dataset.for === el.title;
+    close();
+    if (!el || same || !el.title || el.closest("a,button")) return;
+    pop = document.createElement("div"); pop.className = "tappop"; pop.textContent = el.title; pop.dataset.for = el.title;
+    document.body.appendChild(pop);
+    const r = el.getBoundingClientRect(), w = Math.min(320, innerWidth - 24);
+    pop.style.width = w + "px";
+    pop.style.left = Math.max(12, Math.min(innerWidth - w - 12, r.left + r.width / 2 - w / 2)) + "px";
+    pop.style.top = (r.bottom + scrollY + 8) + "px";
+  }, true);
+  addEventListener("scroll", close, { passive: true });
+}
+// every table box that scrolls sideways fades at its right edge until it is scrolled to the end
+function scrollCues() {
+  document.querySelectorAll(".tablewrap").forEach((w) => {
+    const mark = () => w.classList.toggle("more", w.scrollWidth > w.clientWidth + 4 && w.scrollLeft + w.clientWidth < w.scrollWidth - 4);
+    if (!w.dataset.cue) { w.dataset.cue = 1; w.addEventListener("scroll", mark, { passive: true }); }
+    mark();
+  });
+}
 function render() {
   renderTop();
   if (D.tokens) { renderTable(); renderMap(); }
@@ -1349,6 +1439,8 @@ function render() {
   route();
   save();
   markWide();
+  touchTips();
+  scrollCues();
 }
 
 document.addEventListener("click", (e) => {
@@ -1368,7 +1460,7 @@ document.addEventListener("click", (e) => {
   save();
   markWide();
 });
-let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (D.tokens) renderMap(); if (D.execution) renderExecution(); markWide(); }, 150); });
+let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (D.tokens) renderMap(); if (D.execution) renderExecution(); markWide(); scrollCues(); }, 150); });
 // and again whenever a web font finishes loading after the first draw (drawExec waits for Inter itself)
 if (document.fonts) document.fonts.addEventListener("loadingdone", () => { if (D.execution) { renderExecution(); markWide(); } });
 paintThemeButton();

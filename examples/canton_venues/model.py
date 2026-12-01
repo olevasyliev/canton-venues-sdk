@@ -394,8 +394,8 @@ SWAP_COST_CC = Decimal("1.5")
 # The network fee a trader pays per trade on each venue, on top of its trading or pool fee: the one
 # table every figure reads (best execution, the scanner, the paper desk, venue headlines). Each entry
 # is (unit, point, low, high, basis): "usd" or "cc"; ``point`` is the best estimate every net figure
-# uses, ``low``/``high`` the range a best-price claim must survive; basis "measured", "documented" or
-# "assumed". Only a measured or documented fee can carry a best-price claim; an assumed one fills the
+# uses, ``low``/``high`` the range a best-price claim must survive; basis "measured", "documented",
+# "observed" (what we see the venue do, not its word) or "assumed". Only a measured or documented fee can carry a best-price claim; an assumed one fills the
 # net figures and is shown as an assumption. Replace an entry when it is measured from our own trades.
 NETWORK_FEE: dict[str, tuple[str, Decimal, Decimal, Decimal, str]] = {
     # Cantex's own quotes on all 24 CC pairs, 2026-10-15, five reads from 11:20 to 13:30 UTC: 0.75 CC
@@ -417,15 +417,30 @@ NETWORK_FEE: dict[str, tuple[str, Decimal, Decimal, Decimal, str]] = {
     "tradecraft": ("usd", Decimal("0"), Decimal("0"), Decimal("0"), "measured"),
     # Temple: no network fee per trade, settlement included; network fees apply only to deposits and
     # withdrawals, charged by the wallet (Temple's support, 2026-11-05; help center "Deposits &
-    # Withdrawals"). Rocky trades from a deposited balance and settles in 5-second batches but states no
-    # per-trade network cost; Pool Party shows a per-swap "Network fee" only to a signed-in wallet (both
-    # checked 2026-10-08). Those two: the default assumption.
+    # Withdrawals"). Pool Party shows a per-swap "Network fee" only to a signed-in wallet (checked
+    # 2026-10-08): the default assumption.
     "temple": ("cc", Decimal("0"), Decimal("0"), Decimal("0"), "documented"),
-    "rocky": ("cc", SWAP_COST_CC, SWAP_COST_CC, SWAP_COST_CC, "assumed"),
     "poolparty": ("cc", SWAP_COST_CC, SWAP_COST_CC, SWAP_COST_CC, "assumed"),
-    # Kora states each market's taker fee in its public API but no network fee per trade, and we have
-    # not traded there (2026-11-23): the default assumption, as for Rocky.
-    "kora": ("cc", SWAP_COST_CC, SWAP_COST_CC, SWAP_COST_CC, "assumed"),
+    # Kora and Rocky, the other order books, trade from a deposited balance and the venue settles: Kora's
+    # own validator pays the network's traffic for its trades (3.48M CC burned on 22-23 Nov 2026, read on
+    # Lighthouse), Rocky settles in 5-second batches (its docs, 2026-10-08). Neither has answered us, so
+    # this is what we observe, not their word: none per trade, as on Temple (1.5 CC assumed until 1 Dec
+    # 2026 charged them a fee Temple was not, and flipped three small trades from Kora to Temple). Deposits
+    # and withdrawals are counted for no order book.
+    "rocky": ("cc", Decimal("0"), Decimal("0"), Decimal("0"), "observed"),
+    "kora": ("cc", Decimal("0"), Decimal("0"), Decimal("0"), "observed"),
+}
+
+# Where each venue's network fee comes from, in a few words a reader can check: shown beside the fee
+# wherever the site names it (execution tooltips, venue pages) and published as ``network_fee[v].source``
+FEE_SOURCE: dict[str, str] = {
+    "cantex": "Cantex's own quote for this pair, read hourly; our own trades on 2 Nov 2026 were charged exactly that",
+    "oneswap": "OneSwap's own quote for this pair, read hourly; our own trades on 5 Nov 2026 returned exactly that",
+    "tradecraft": "none per trade: our own trades on 5 Nov 2026 paid the 0.30% pool fee and nothing more",
+    "temple": "none per trade: Temple settles, its support said on 5 Nov 2026; its wallet pays network fees only to deposit and withdraw",
+    "rocky": "none per trade: Rocky settles from your deposited balance in 5-second batches, by its docs; not confirmed by Rocky",
+    "kora": "none per trade: Kora's own validator pays the network's traffic for its trades, seen on chain on 22-23 Nov 2026; not confirmed by Kora",
+    "poolparty": "our assumption, 1.5 CC: Pool Party shows its fee only to a signed-in wallet",
 }
 
 
@@ -444,7 +459,8 @@ def fee_known(venue: str) -> bool:
 
 
 def fee_table_json() -> dict:
-    out = {v: {"unit": u, "point": float(pt), "low": float(lo), "high": float(hi), "basis": b}
+    out = {v: {"unit": u, "point": float(pt), "low": float(lo), "high": float(hi), "basis": b,
+               **({"source": FEE_SOURCE[v]} if v in FEE_SOURCE else {})}
            for v, (u, pt, lo, hi, b) in NETWORK_FEE.items()}
     for k, fee in sorted(PAIR_FEE_CC.items(), key=lambda x: (x[0][0], str(x[0][1:]))):
         if len(k) == 2:  # the same both ways: "CC/USDCX"
