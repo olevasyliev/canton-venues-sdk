@@ -216,7 +216,9 @@ VENUES = [
      "note": "Beta; no public market data yet, and not open to users in the US or the EEA."},
     {"id": "swapmonster", "name": "Swap.Monster", "kind": "RFQ", "status": "closed",
      "note": "Quotes only to a signed-in trader; no public market data yet."},
-    {"id": "kairo", "name": "Kairo", "kind": "RFQ", "status": "closed", "note": "Closed beta, by invite."},
+    {"id": "kairo", "name": "Kairo", "kind": "RFQ", "status": "closed",
+     "note": "Open to traders with a Loop or AskarDEX wallet. Quotes go only to a signed-in trader who holds the "
+             "tokens; the price it publishes is a Chainlink reference, not a quote."},
     {"id": "ibex", "name": "Ibex", "kind": "Perpetuals", "status": "testnet", "note": "Testnet only."},
     {"id": "titan", "name": "Titan", "kind": "Perpetuals", "status": "testnet",
      "note": "Testnet and a MainNet waitlist."},
