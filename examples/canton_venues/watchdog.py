@@ -43,6 +43,10 @@ reminders. Each is switched off by its env var set to 0 (``BOX``):
 - a canton-venues unit marked failed for over an hour (``WATCHDOG_UNITS``): an hourly job that
   failed once and passed its next run is not told.
 
+Since 2026-12-02 every run ends by stamping its time in ``api/v1/alive.json`` (``ALIVE``). The outside check
+(outside_check.py, on GitHub's machines every 30 min) reads it: while it is fresh the box speaks for itself;
+when it goes old the box, or this watchdog, can no longer tell anyone, and the outside check tells the owner.
+
 The bot and chat are the pair contact.py and crosscheck.py use (TELEGRAM_BOT_TOKEN, CONTACT_CHAT_ID
 from the server's .env). What was last sent lives in ``--state`` (off the web root; the box's
 incidents under ``box``), so a restart never repeats an alert. Written after the 13–14 Oct outage: a
@@ -121,6 +125,8 @@ UNIT_NAMES = {"canton-venues.service": "the collector", "canton-venues-mcp.servi
 BOX = {"disk": ("WATCHDOG_DISK", 1, 0), "mcp": ("WATCHDOG_MCP", 2, 0),
        "files": ("WATCHDOG_FILES", 1, 0), "units": ("WATCHDOG_UNITS", 1, UNIT_HOLD_S)}
 BOX_ACT = "\nWhat to do: open a Canton session so it gets looked at."
+# stamped at the end of every run, whatever was sent; outside_check.py reads it through the public URL
+ALIVE = API_DIR / "alive.json"
 
 
 def _name(v: str) -> str:
@@ -409,9 +415,11 @@ def box_check(prev: dict, found: dict[str, dict[str, str] | None], now_s: float
 def run(state_path: Path, now: datetime | None = None,
         get: Callable[[], tuple[dict | None, str | None]] = fetch,
         deliver: Callable[[str], bool] = send,
-        box: Callable[[dict | None, datetime], dict] | None = None) -> str | None:
+        box: Callable[[dict | None, datetime], dict] | None = None,
+        alive: Path | None = None) -> str | None:
     """One check; sends at most one message about the site (and one per incident of the box when ``box``
-    looks at it) and keeps the state for the next run. Returns the site's message when it was sent."""
+    looks at it) and keeps the state for the next run. Returns the site's message when it was sent.
+    Stamps the run's time in ``alive`` at the end, for the outside check."""
     now = now or datetime.now(UTC)
     try:
         state = json.loads(state_path.read_text())
@@ -447,7 +455,20 @@ def run(state_path: Path, now: datetime | None = None,
         tmp = state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(new_state))
         tmp.replace(state_path)
+    if alive is not None:
+        stamp(alive, now)
     return sent
+
+
+def stamp(path: Path, now: datetime) -> None:
+    """Write the run's time where the outside check reads it. A failed write is only logged: the outside
+    check then tells the owner the box is silent, which is right, something on it is wrong."""
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"t": int(now.timestamp())}))
+        tmp.replace(path)
+    except OSError as exc:
+        log.warning("alive.json not written: %s", type(exc).__name__)
 
 
 def main() -> None:
@@ -456,6 +477,7 @@ def main() -> None:
     ap.add_argument("--url", default=URL, help="the live summary.json")
     ap.add_argument("--api", type=Path, default=API_DIR, help="the API files on this box (their age)")
     ap.add_argument("--mcp-url", default=MCP_URL, help="a quote from the local MCP server")
+    ap.add_argument("--alive", type=Path, default=ALIVE, help="stamped with the run's time, for the outside check")
     ap.add_argument("--dry-run", action="store_true", help="print the message, send nothing")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -478,7 +500,7 @@ def main() -> None:
         for msg, _ in box_check(held, found, now.timestamp())[0]:
             print(msg)
         return
-    run(args.state, get=lambda: fetch(args.url), box=box)
+    run(args.state, get=lambda: fetch(args.url), box=box, alive=args.alive)
 
 
 if __name__ == "__main__":

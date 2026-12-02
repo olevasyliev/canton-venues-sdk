@@ -1,0 +1,45 @@
+# Tells the owner when the box behind cantonvenues.com can no longer tell him anything itself: reads the stamp
+# its watchdog writes every ten minutes (examples/canton_venues/outside_check.py says how and when it speaks).
+name: Outside check
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"  # every 30 min, off the start of the hour (GitHub delays scheduled runs there)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send one test message to the owner's chat and check nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: outside-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: examples/canton_venues
+      # what was last sent: the newest cache of this workflow, saved again under this run's id
+      - uses: actions/cache/restore@v6
+        with:
+          path: .outside-check
+          key: outside-check-${{ github.run_id }}
+          restore-keys: outside-check-
+      - name: Check the watchdog's stamp
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CONTACT_CHAT_ID: ${{ secrets.CONTACT_CHAT_ID }}
+        run: python3 examples/canton_venues/outside_check.py --state .outside-check/state.json ${{ inputs.test && '--test' || '' }}
+      - uses: actions/cache/save@v6
+        if: always() && hashFiles('.outside-check/state.json') != ''
+        with:
+          path: .outside-check
+          key: outside-check-${{ github.run_id }}

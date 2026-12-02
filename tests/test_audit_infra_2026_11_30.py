@@ -293,7 +293,7 @@ RW = {"canton-venues.service": {WEB, STATE},
       "canton-venues-quotecheck.service": {WEB + "/api/v1", STATE},
       "canton-venues-arkiv.service": {WEB + "/api/v1"},
       "canton-venues-crosscheck.service": {STATE},
-      "canton-venues-watchdog.service": {STATE},
+      "canton-venues-watchdog.service": {WEB + "/api/v1", STATE},  # alive.json since 2 Dec 2026
       "canton-venues-selfcheck.service": {STATE}}
 
 
@@ -312,7 +312,10 @@ def _writes(unit: dict[str, list[str]]) -> set[str]:
         return {opt["--api"] + "/quotecheck.json", opt["--state"] + "/quote_check.json"}
     if script == "arkiv_log.py":
         return {opt["--api"] + "/arkiv.json", opt["--api"] + "/arkiv.tmp"}
-    if script in ("crosscheck.py", "watchdog.py"):
+    if script == "watchdog.py":  # its state, and the stamp the outside check reads (2 Dec 2026)
+        return {opt["--state"], str(Path(opt["--state"]).with_suffix(".tmp")),
+                opt["--alive"], str(Path(opt["--alive"]).with_suffix(".tmp"))}
+    if script == "crosscheck.py":
         return {opt["--state"], str(Path(opt["--state"]).with_suffix(".tmp"))}
     if script == "selfcheck.py":  # --state is the directory: selfcheck.json, written through selfcheck.tmp
         return {opt["--state"] + "/selfcheck.json", opt["--state"] + "/selfcheck.tmp"}
