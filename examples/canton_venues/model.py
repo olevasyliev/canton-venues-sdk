@@ -203,16 +203,28 @@ def net_cost_bps(row: dict, v: str) -> float | None:
     return (1 - (1 - c / 10_000) * n / o) * 10_000
 
 
+NO_BEST_ROW = (f"Every venue that fills this size would lose more than {NO_BEST_PAST_BPS // 100}% of its value "
+               "against the market price, so none is named best; out and cost_bps still give each venue's figure.")
+NO_BEST_NET_ROW = (f"After network fees every venue that fills this size would lose more than {NO_BEST_PAST_BPS // 100}% "
+                   "of its value, so best_net names none; out_net still gives each venue's figure.")
+NO_BEST_FEES_ROW = "Network fees take all that every venue returns at this size, so best_net names none."
+
+
 def drop_ruinous_best(row: dict) -> dict:
     """``best`` and ``best_net`` with their edges set to None where even the best venue would lose more
-    than ``NO_BEST_PAST_BPS`` (``best`` by its ``cost_bps``, ``best_net`` after its network fee). Every
-    venue's figures stay in the row."""
+    than ``NO_BEST_PAST_BPS`` (``best`` by its ``cost_bps``, ``best_net`` after its network fee), and
+    ``no_best``, a sentence saying why, so a reader of the row alone sees the reason (3 Dec 2026, F: how
+    would they know why it is empty?). Every venue's figures stay in the row."""
     b = row.get("best")
     if b is not None and (row["cost_bps"].get(b) or 0) > NO_BEST_PAST_BPS:
         row["best"], row["edge_bps"] = None, None
     bn = row.get("best_net")
     if bn is not None and (net_cost_bps(row, bn) or 0) > NO_BEST_PAST_BPS:
         row["best_net"], row["edge_net_bps"] = None, None
+    if row.get("best") is None:
+        row["no_best"] = NO_BEST_ROW
+    elif row.get("best_net") is None and "out_net" in row:
+        row["no_best"] = NO_BEST_NET_ROW if bn is not None else NO_BEST_FEES_ROW
     return row
 
 

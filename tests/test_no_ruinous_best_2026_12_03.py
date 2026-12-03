@@ -20,7 +20,7 @@ import selfcheck as sc  # noqa: E402
 import venue_pages  # noqa: E402
 from test_partial_fills_2026_11_30 import ladders  # noqa: E402
 
-NAMES = ("best", "edge_bps", "best_net", "edge_net_bps")
+NAMES = ("best", "edge_bps", "best_net", "edge_net_bps", "no_best")
 
 
 def test_past_a_ten_percent_loss_only_the_best_and_its_edge_change(monkeypatch):
@@ -37,6 +37,8 @@ def test_past_a_ten_percent_loss_only_the_best_and_its_edge_change(monkeypatch):
             assert (b["best"], b["edge_bps"]) == ((None, None) if ruin else (a["best"], a["edge_bps"]))
             net_ruin = m.net_cost_bps(a, a["best_net"]) > m.NO_BEST_PAST_BPS
             assert (b["best_net"], b["edge_net_bps"]) == ((None, None) if net_ruin else (a["best_net"], a["edge_net_bps"]))
+            # the row itself says why its best is empty (F 3 Dec 2026: how would they know?)
+            assert b.get("no_best") == (m.NO_BEST_ROW if ruin else m.NO_BEST_NET_ROW if net_ruin else None)
             dropped += ruin
     assert dropped > 0  # the fixture has ruinous sizes, so the rule was exercised
 
@@ -48,6 +50,18 @@ def test_the_self_check_wants_no_name_past_ten_percent_and_a_name_within_it():
     assert sc._argmax_ok(out, "tradecraft", fine) and not sc._argmax_ok(out, None, fine)
     assert not sc._argmax_ok(out, "cantex", fine)  # not the one that returns the most
     assert sc._argmax_ok({"temple": None}, None, fine)  # nobody fills: nobody named, as before
+
+
+def test_the_self_check_wants_the_reason_beside_an_empty_best():
+    row = {"side": "sell", "size_usd": 500_000, "amount_in": 1.0, "out": {"tradecraft": 0.2},
+           "cost_bps": {"tradecraft": 8000.0}, "best": None, "edge_bps": None}
+    def found(row: dict) -> str:
+        r = sc.Result()
+        sc._rows_consistent({"key": "USDCX", "kind": "usd", "rows": [row]}, None, r)
+        return " ".join(str(f) for f in r.findings)
+
+    assert "no no_best saying why" in found(row)
+    assert "no no_best saying why" not in found(row | {"no_best": m.NO_BEST_ROW})
 
 
 def test_one_line_drawn_in_the_page_the_venue_pages_the_api_and_the_self_check():

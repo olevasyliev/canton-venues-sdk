@@ -35,7 +35,7 @@ STARTS = [
         "about": "The same trade priced on every venue by its best route on its own markets, one swap or two: "
                  "pool and book fees, price impact and each venue's network fee included. "
                  "<code>best_venue</code> is the one that returns the most after its network fee, "
-                 "or null with a <code>note</code> where even that one would lose more than 10% of the value.",
+                 "or null with <code>no_best</code> saying why where even that one would lose more than 10% of the value.",
         "url": f"{API}/quote?sell=CC&buy=USDCx&amount_usd=1000",
         "js": 'const url = API + "/quote?sell=CC&buy=USDCx&amount_usd=1000";\n'
               'const q = await fetch(url).then((r) => r.json());\n'

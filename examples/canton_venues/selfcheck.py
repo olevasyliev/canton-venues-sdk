@@ -1669,6 +1669,9 @@ def _rows_consistent(p: dict, cc: float | None, r: Result) -> None:
         if net and not _argmax_ok(net, row.get("best_net"), lambda v: _net_cost_bps(row, v)):
             bad.append(f"{label}: best after fees {row.get('best_net')} does not return the most after fees, "
                        "or names a venue past a 10% loss")
+        unnamed = row.get("best") is None or ("out_net" in row and row.get("best_net") is None)
+        if unnamed and any(x is not None for x in out.values()) and not row.get("no_best"):
+            bad.append(f"{label}: no best venue named and no no_best saying why")
         if any(out.get(v) is None for v in net):
             bad.append(f"{label}: a figure after fees for a venue that cannot fill")
         side = row.get("side")
@@ -1786,6 +1789,8 @@ def _exit_consistent(row: dict, r: Result) -> None:
                 step.get("best_venue") and not _close(step.get("best") or 0, by.get(step["best_venue"]) or 0, 0, 1e-9)) or (
                 kept and not _close(step.get("best") or 0, max(kept), 0, 1e-9)):
             bad.append(f"${step.get('usd'):,}: the best venue does not keep the most, or is named past a 10% loss")
+        if kept and step.get("best_venue") is None and not step.get("no_best"):
+            bad.append(f"${step.get('usd'):,}: no best venue named and no no_best saying why")
     for a, b in zip(ladder, ladder[1:]):
         for v in set(a.get("by_venue") or {}) & set(b.get("by_venue") or {}):
             if a["by_venue"][v] is None and b["by_venue"][v] is not None:

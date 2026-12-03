@@ -396,7 +396,7 @@ def quote(
     `amount_out` and `after_network_fee` for that part (the route's network fee charged whole), and
     `cost_bps`, pool and book fees and price impact against our prices of both tokens; a partial fill is
     never `best_venue`. Where even the venue that returns the most would lose more than 10% of the
-    amount's value at our prices, `best_venue` and `amount_out` are null and a `note` says so: the
+    amount's value at our prices, `best_venue` and `amount_out` are null and `no_best` says why: the
     least bad of several ruinous quotes is no place to trade. `as_of` is when the prices were read, `age_s` their age in seconds, and `stale`
     is true past 15 minutes or after a failed refresh, when a `warning` says so in a sentence: pass it on."""
     raw = load("pools")
@@ -482,7 +482,7 @@ def quote(
     fresh = _fresh(raw["t"])
     return {"sell": names.get(s, sell), "buy": names.get(b, buy), "amount_in": _r(amount, 10),
             "best_venue": best, "amount_out": filled[best]["amount_out"] if best else None,
-            **({"note": no_best} if no_best else {}),
+            **({"no_best": no_best} if no_best else {}),
             "by_venue": by_venue, "as_of": raw["t"],
             "not_trading": raw.get("not_trading") or [],
             "network_fees": {"included": "after_network_fee, per swap", "per_trade": fee_table},
@@ -572,7 +572,7 @@ def exit_cost(
     """What selling a token for dollars (USDCx) nets on Canton, as a share of its value at our price:
     a ladder from $1K to $1M per venue and at the best one (with across_venues when selling the token
     for CC on one venue and that CC for dollars on another keeps more; at a step where no venue keeps
-    90% or more, `best_venue` is null and `best` is the most any venue keeps), the largest sale each venue (and all of
+    90% or more, `best_venue` is null, `no_best` says why, and `best` is the most any venue keeps), the largest sale each venue (and all of
     them together) takes within 1%, 2% and 5%, what limited each (the cost, or the end of a venue's
     visible order book), and the worst share at $10K and $50K since the record began. For lending,
     vault and risk tools: what collateral sells for on Canton, not only what it is quoted at. With
@@ -598,7 +598,7 @@ def exit_cost(
                 # a venue that cannot take the whole sale: what it takes, as quote() says it (30 Nov 2026)
                 **({"partial": x["partial"]} if x.get("partial") else {})}
             for v, x in q["by_venue"].items()},
-            **({"note": q["note"]} if q.get("note") else {}),
+            **({"no_best": q["no_best"]} if q.get("no_best") else {}),
             **({"warning": q["warning"]} if q.get("warning") else {})}
     # exit.json is written inside its own try in the collector, so it can go stale while summary.json
     # stays fresh: its own time decides (30 Nov 2026)

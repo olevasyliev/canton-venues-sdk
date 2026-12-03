@@ -298,7 +298,7 @@ def test_quote_says_what_a_venue_that_cannot_fill_does_fill(ms, tmp_path, monkey
     full = {v: x["after_network_fee"] for v, x in q["by_venue"].items() if x["amount_out"]}
     top = max(full, key=full.get)
     assert top in ("tradecraft", "oneswap") and q["best_venue"] is None and q["amount_out"] is None
-    assert q["note"].startswith("No venue fills the whole amount within 10% of its value") and f"{top}'s" in q["note"]
+    assert q["no_best"].startswith("No venue fills the whole amount within 10% of its value") and f"{top}'s" in q["no_best"]
     # the same sale through exit_cost's amount_usd
     sale = _fn(ms, "exit_cost")("CC", amount_usd=200_000)["this_sale"]
     assert sale["by_venue"]["temple"]["partial"]["filled_share"] == 0.5

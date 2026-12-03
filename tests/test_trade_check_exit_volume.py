@@ -289,7 +289,9 @@ def test_a_token_on_one_pool_also_gets_the_sale_with_its_cc_sold_where_cc_is_dee
     # the only venue with SPYe, both legs there: it keeps 0.60, under 0.90, so it is named best nowhere
     # (3 Dec 2026), while ``best`` stays the most it keeps; at $1K it keeps 0.93 and is named
     assert step["best_venue"] is None and step["best"] == step["by_venue"]["oneswap"]
-    assert next(x for x in row["ladder"] if x["usd"] == 1_000)["best_venue"] == "oneswap"
+    assert step["no_best"].startswith("No venue keeps 90% or more of the value at this size")
+    small = next(x for x in row["ladder"] if x["usd"] == 1_000)
+    assert small["best_venue"] == "oneswap" and "no_best" not in small
     two = step["across_venues"]
     assert two["token_to_cc"] == "oneswap" and two["cc_to_usdcx"] == "tradecraft"
     # the same math by hand: SPYe for CC on oneswap less its $1.30 fee in CC, that CC for USDCx on tradecraft less $0.10
