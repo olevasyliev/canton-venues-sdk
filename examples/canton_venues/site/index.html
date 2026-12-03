@@ -638,8 +638,8 @@ function renderTop() {
   const tvlDay = e.tvl_day ? new Date(e.tvl_day + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) : null;
   const allToks = D.tokens?.tokens || [], shownToks = allToks.filter((t) => (t.liquidity_usd || 0) >= 1000);
   $("gstrip").innerHTML = `
-    <span title="Tokens with $1K or more on Canton DEXes, as listed below; ${Math.max(0, allToks.length - shownToks.length)} smaller ones are in the API (tokens.json)">Tokens: <b>${shownToks.length}</b></span>
-    <span title="Listed tokens that trade on two or more venues now; a pool marked not trading does not count">On 2+ venues: <b>${shownToks.filter((t) => (t.venues_trading || Object.keys(t.venues)).length > 1).length}</b></span>
+    <span title="Tokens with $1K or more on Canton DEXes, as listed below, of every token we read; the ${Math.max(0, allToks.length - shownToks.length)} smaller ones are in the API (tokens.json)">Tokens with $1K+: <b>${shownToks.length}</b> of ${allToks.length}</span>
+    <span title="Tokens that trade on two or more venues now, order books included; a pool marked not trading does not count. The API's summary.json gives the same count">On 2+ venues: <b>${allToks.filter((t) => (t.venues_trading || Object.keys(t.venues)).length > 1).length}</b></span>
     ${vol == null ? "" : `<span>DEX spot volume 24h: <b>${money(vol)}</b> ${vch == null ? "" : chg(vch)}</span>`}
     ${e.tvl == null || !tvlDay ? "" : `<span title="DefiLlama's figure for ${tvlDay}">Canton DeFi TVL, ${tvlDay}: <b>${money(e.tvl)}</b></span>`}
     <span>CC: <b>${price(s.cc_usd)}</b></span>

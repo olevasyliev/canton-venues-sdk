@@ -1910,7 +1910,7 @@ class Collector:
             cc_24h = None
         # the heartbeat itself: a summary that cannot be built fails the tick on purpose
         summary = self._summary(cc_usd, cx_volume, gecko, series, now_ms, books, now,
-                                time.monotonic() - started, cc_24h=cc_24h)
+                                time.monotonic() - started, cc_24h=cc_24h, tokens=tokens)
         try:  # failed, venues.json keeps its last content, and the venue pages and their history wait
             venues = self._venues(summary["cantex_24h"]["volume_usd"], rocky_spot_vol, perps or [], now)
         except Exception:  # noqa: BLE001
@@ -2638,7 +2638,7 @@ class Collector:
         vol = self.slow.get("temple_volume") or {}
         return {s: r(v, 2) for s, v in sorted(vol.items()) if v and v > 0 and s not in self.temple_read}
 
-    def _summary(self, cc_usd, cx_volume, gecko, series, now_ms, books, now, took, cc_24h=None) -> dict:
+    def _summary(self, cc_usd, cx_volume, gecko, series, now_ms, books, now, took, cc_24h=None, tokens=()) -> dict:
         # CC's change from our own samples of the price shown beside it (depth-weighted, Temple's book
         # in it) once a full day of them follows that step; Cantex's CC-USDCX candles before (its pools
         # read -13.5% on 2026-10-15 while the price shown fell 12.9%)
@@ -2665,8 +2665,12 @@ class Collector:
                            "fees_cc": r(_num(cx_volume.get("fees_cc")), 2)},
             # DefiLlama's figures, while their read is under six hours old
             "ecosystem": llama if llama and now - llama.get("t", 0) <= LLAMA_MAX_AGE_S else None,
-            "tokens": len(books) + len(self.book_only),  # a token on an order book alone counts too
-            "on_two_venues": sum(len(v) > 1 for v in books.values()),
+            # both counted from tokens.json, by the home page's rule (3 Dec 2026: the summary counted pools
+            # only, not order books, and kept pools marked not trading: 20 here, 21 on the page). tokens: every
+            # token in tokens.json; on_two_venues: those trading on two or more venues now, order books included
+            # and pools marked not trading left out (``venues_trading``)
+            "tokens": len(tokens),
+            "on_two_venues": sum(len(t["venues_trading"]) > 1 for t in tokens),
             # Temple markets that traded in 24h but whose book we did not read (another quote than USDCx,
             # or a book that failed): what they traded, in their quote token (watchdog.py tells the owner)
             **({"temple_unread": u} if (u := self._temple_unread()) else {}),
