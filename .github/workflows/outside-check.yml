@@ -4,7 +4,9 @@ name: Outside check
 
 on:
   schedule:
-    - cron: "7,37 * * * *"  # every 30 min, off the start of the hour (GitHub delays scheduled runs there)
+    # every 30 min, off the start of the hour (GitHub delays scheduled runs there). Pushed 2 Dec 19:25 UTC, it had
+    # run on no schedule by 3 Dec 10:15 (two manual runs only): this commit touches the line to register it again
+    - cron: "7,37 * * * *"
   workflow_dispatch:
     inputs:
       test:
