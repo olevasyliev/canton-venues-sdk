@@ -121,7 +121,10 @@ def token_exit(raw: dict, hops: dict, k: str, symbol: str, price: Decimal, dolla
         two = across_venues(raw, hops, k, amount, price, dollar_usd)
         if two is not None and (best is None or two["share"] <= _r(filled[best])):
             two = None
-        ladder.append({"usd": usd, "best_venue": best, "best": _r(filled.get(best)),
+        # ``best`` is the most any venue keeps; ``best_venue`` names it only within 10% of the value (from
+        # 3 Dec 2026, as the page and execution.json): a pool keeping a twentieth is no place to sell
+        named = best if best is not None and filled[best] >= 1 - Decimal(m.NO_BEST_PAST_BPS) / 10_000 else None
+        ladder.append({"usd": usd, "best_venue": named, "best": _r(filled.get(best)),
                        "by_venue": {v: _r(s) for v, s in per.items()}, "across_venues": two,
                        **_partial(raw, hops, k, amount, price, dollar_usd, {v for v in per if per[v] is None})})
     capacity = {f"{int(b * 100)}pct": {"by_venue": {}, "limited_by": {}} for b in BANDS}

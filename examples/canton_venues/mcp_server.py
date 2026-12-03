@@ -395,7 +395,9 @@ def quote(
     fills part of it, `partial`: `amount_in` it takes, `filled_share` of the amount, `filled_usd`,
     `amount_out` and `after_network_fee` for that part (the route's network fee charged whole), and
     `cost_bps`, pool and book fees and price impact against our prices of both tokens; a partial fill is
-    never `best_venue`. `as_of` is when the prices were read, `age_s` their age in seconds, and `stale`
+    never `best_venue`. Where even the venue that returns the most would lose more than 10% of the
+    amount's value at our prices, `best_venue` and `amount_out` are null and a `note` says so: the
+    least bad of several ruinous quotes is no place to trade. `as_of` is when the prices were read, `age_s` their age in seconds, and `stale`
     is true past 15 minutes or after a failed refresh, when a `warning` says so in a sentence: pass it on."""
     raw = load("pools")
     cc_usd = Decimal(str(raw["cc_usd"]))
@@ -463,9 +465,24 @@ def quote(
     filled = {v: q for v, q in by_venue.items() if q["amount_out"]}
     key = (lambda v: filled[v]["after_network_fee"]) if out_usd else (lambda v: filled[v]["amount_out"])
     best = max(filled, key=key) if filled else None
+    # past a 10% loss against our prices of both tokens no venue is best (3 Dec 2026, as the site and
+    # execution.json): a $1M CC sale named Tradecraft's pool, which returned $222K. Without both prices
+    # there is no measure, and the venue that returns the most stays named
+    no_best = None
+    sell_usd = usd(s, sell)
+    if best and sell_usd and out_usd:
+        back = filled[best]["after_network_fee"] if filled[best]["after_network_fee"] is not None \
+            else filled[best]["amount_out"]
+        loss = 1 - Decimal(str(back)) * out_usd / (Decimal(str(amount)) * sell_usd)
+        if loss * 10_000 > m.NO_BEST_PAST_BPS:
+            no_best = (f"No venue fills the whole amount within {m.NO_BEST_PAST_BPS // 100}% of its value at our "
+                       f"prices: the most back is {best}'s, {float(loss) * 100:.1f}% under that value. by_venue has "
+                       "what each would return, and `partial` what a venue fills of it.")
+            best = None
     fresh = _fresh(raw["t"])
     return {"sell": names.get(s, sell), "buy": names.get(b, buy), "amount_in": _r(amount, 10),
             "best_venue": best, "amount_out": filled[best]["amount_out"] if best else None,
+            **({"note": no_best} if no_best else {}),
             "by_venue": by_venue, "as_of": raw["t"],
             "not_trading": raw.get("not_trading") or [],
             "network_fees": {"included": "after_network_fee, per swap", "per_trade": fee_table},
@@ -554,7 +571,8 @@ def exit_cost(
 ) -> dict:
     """What selling a token for dollars (USDCx) nets on Canton, as a share of its value at our price:
     a ladder from $1K to $1M per venue and at the best one (with across_venues when selling the token
-    for CC on one venue and that CC for dollars on another keeps more), the largest sale each venue (and all of
+    for CC on one venue and that CC for dollars on another keeps more; at a step where no venue keeps
+    90% or more, `best_venue` is null and `best` is the most any venue keeps), the largest sale each venue (and all of
     them together) takes within 1%, 2% and 5%, what limited each (the cost, or the end of a venue's
     visible order book), and the worst share at $10K and $50K since the record began. For lending,
     vault and risk tools: what collateral sells for on Canton, not only what it is quoted at. With
@@ -580,6 +598,7 @@ def exit_cost(
                 # a venue that cannot take the whole sale: what it takes, as quote() says it (30 Nov 2026)
                 **({"partial": x["partial"]} if x.get("partial") else {})}
             for v, x in q["by_venue"].items()},
+            **({"note": q["note"]} if q.get("note") else {}),
             **({"warning": q["warning"]} if q.get("warning") else {})}
     # exit.json is written inside its own try in the collector, so it can go stale while summary.json
     # stays fresh: its own time decides (30 Nov 2026)

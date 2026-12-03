@@ -97,9 +97,12 @@ def _row(rows, side, size):
 
 # === the model ======================================================================================
 
-def test_every_figure_published_before_is_unchanged_bit_for_bit():
+def test_every_figure_published_before_is_unchanged_bit_for_bit(monkeypatch):
     """The rows without ``partial`` hash as the model at 4344624 (before partial fills) made them: 42 rows,
-    70 cells where a venue cannot fill, every one of them now with a partial fill."""
+    70 cells where a venue cannot fill, every one of them now with a partial fill. From 3 Dec 2026 a row
+    whose best venue would lose more than 10% names none: the hash is of the rows before that rule, which
+    ``test_past_a_ten_percent_loss_only_the_best_and_its_edge_change`` checks on its own."""
+    monkeypatch.setattr(m, "drop_ruinous_best", lambda r: r)
     got = ladders()
     bare = {k: [{f: x for f, x in r.items() if f != "partial"} for r in rs] for k, rs in got.items()}
     digest = hashlib.sha256(json.dumps(bare, sort_keys=True).encode()).hexdigest()
@@ -290,7 +293,12 @@ def test_quote_says_what_a_venue_that_cannot_fill_does_fill(ms, tmp_path, monkey
     assert t["partial"] == {"amount_in": 1_000_000.0, "filled_share": 0.5, "filled_usd": 100_000.0,
                             "amount_out": 98_900.0, "after_network_fee": 98_899.85, "cost_bps": 110.0,
                             "swaps": 1, "markets": ["CC/USDCx"]}
-    assert q["best_venue"] in ("tradecraft", "oneswap") and "partial" not in q["by_venue"][q["best_venue"]]
+    # the pools fill it all, but the most any returns is more than 10% under the sale's value: no venue
+    # is best (3 Dec 2026), the note names the one that returns the most
+    full = {v: x["after_network_fee"] for v, x in q["by_venue"].items() if x["amount_out"]}
+    top = max(full, key=full.get)
+    assert top in ("tradecraft", "oneswap") and q["best_venue"] is None and q["amount_out"] is None
+    assert q["note"].startswith("No venue fills the whole amount within 10% of its value") and f"{top}'s" in q["note"]
     # the same sale through exit_cost's amount_usd
     sale = _fn(ms, "exit_cost")("CC", amount_usd=200_000)["this_sale"]
     assert sale["by_venue"]["temple"]["partial"]["filled_share"] == 0.5

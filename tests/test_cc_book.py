@@ -48,8 +48,11 @@ def test_a_book_that_runs_out_shows_unfilled_and_never_wins():
     thin = m.CCBook("temple", "USDCx", book(levels=2, size="1000"))  # ~$480 a side
     rows = m.ladder({"tradecraft": pool(), "temple": thin}, CC_USD, pool().mid)
     big = [r for r in rows if r["size_usd"] >= 1_000]
-    assert all(r["out"]["temple"] is None and r["best"] == "tradecraft" and "temple" not in r["out_net"]
+    assert all(r["out"]["temple"] is None and "temple" not in r["out_net"] for r in big)
+    # the pool is best while it loses no more than 10%; past that no venue is (3 Dec 2026)
+    assert all(r["best"] == ("tradecraft" if r["cost_bps"]["tradecraft"] <= m.NO_BEST_PAST_BPS else None)
                for r in big)
+    assert {r["best"] for r in big} == {"tradecraft", None}
 
 
 def test_a_pair_only_a_thin_book_trades_gets_no_row_past_the_book():

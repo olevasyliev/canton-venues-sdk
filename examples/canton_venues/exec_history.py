@@ -36,7 +36,9 @@ def sample(now: int, pairs: list[dict], fees: dict, read: list[str] | None = Non
     rows = []
     for p in pairs:
         for r in p["rows"]:
-            rows.append([p["key"], r["side"], r["size_usd"], r["best"], round(r["edge_bps"], 2),
+            # from 3 Dec 2026 a row whose best venue would lose more than 10% names none (best, edge None)
+            rows.append([p["key"], r["side"], r["size_usd"], r["best"],
+                         None if r["edge_bps"] is None else round(r["edge_bps"], 2),
                          r.get("best_net"), round(r.get("edge_net_bps") or 0.0, 2)])
     out = {"t": int(now), "network_fee": fees, "rows": rows,
            "venues": {p["key"]: sorted(p.get("venues") or []) for p in pairs}}

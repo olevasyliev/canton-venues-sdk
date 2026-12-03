@@ -188,6 +188,34 @@ def runner_up_bps(outs: dict) -> float:
     return edge_bps(top[0], top[1]) if len(top) == 2 else 0.0
 
 
+# Past a 10% loss against the market price no venue is named best: the least bad of several ruinous quotes
+# is no place to trade (a $1M CC sale into a pool that returns $222K). The page drew this line on 1 Dec
+# 2026 (NO_FILL_BP); from 3 Dec 2026 the API's `best`, `best_net` and `best_venue` draw it too.
+NO_BEST_PAST_BPS = 1000
+
+
+def net_cost_bps(row: dict, v: str) -> float | None:
+    """A venue's cost in a ladder row after its network fee, against the same market price as its
+    ``cost_bps``, as the page computes it: None where the row has no figure for it."""
+    c, o, n = (row.get("cost_bps") or {}).get(v), (row.get("out") or {}).get(v), (row.get("out_net") or {}).get(v)
+    if c is None or not o or n is None:
+        return c
+    return (1 - (1 - c / 10_000) * n / o) * 10_000
+
+
+def drop_ruinous_best(row: dict) -> dict:
+    """``best`` and ``best_net`` with their edges set to None where even the best venue would lose more
+    than ``NO_BEST_PAST_BPS`` (``best`` by its ``cost_bps``, ``best_net`` after its network fee). Every
+    venue's figures stay in the row."""
+    b = row.get("best")
+    if b is not None and (row["cost_bps"].get(b) or 0) > NO_BEST_PAST_BPS:
+        row["best"], row["edge_bps"] = None, None
+    bn = row.get("best_net")
+    if bn is not None and (net_cost_bps(row, bn) or 0) > NO_BEST_PAST_BPS:
+        row["best_net"], row["edge_net_bps"] = None, None
+    return row
+
+
 def net_of_fees(outs: dict, fee_usd: dict, out_price_usd: Decimal) -> dict:
     """What each venue returns after its network fee: ``fee_usd`` in dollars, taken off in the output
     token at ``out_price_usd`` per unit. ``out_net``, ``best_net`` and ``edge_net_bps`` for a row."""
@@ -253,7 +281,7 @@ def ladder(pools: dict[str, VenuePool], cc_in_usd: Decimal, mid: Decimal) -> lis
                         took * mid if sell_cc else took / mid, path_fee_usd(v, path, cc_in_usd, starts[v]), out_usd, path)
             if partial:
                 row["partial"] = partial
-            rows.append(row)
+            rows.append(drop_ruinous_best(row))
     return rows
 
 
@@ -1109,7 +1137,7 @@ def usd_ladder(routes: DollarRoutes, price_usd: Decimal, cc_in_usd: Decimal) -> 
                         path_fee_usd(v, path, cc_in_usd, routes.start(v, path, side == "buy")), unit, path)
             if partial:
                 row["partial"] = partial
-            rows.append(row)
+            rows.append(drop_ruinous_best(row))
     return rows
 
 

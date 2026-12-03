@@ -1630,10 +1630,27 @@ def _zeros(s: dict, r: Result) -> None:
                   "a figure, or null when the day has no record", "api/v1/volume.json")
 
 
-def _argmax_ok(values: dict, named) -> bool:
+# past a 10% loss against the market no venue is named best (the page's NO_FILL_BP; the API from 3 Dec
+# 2026). Its own copy, as every figure here is checked by code that is not the pricing's
+NO_BEST_PAST_BPS = 1000
+
+
+def _net_cost_bps(row: dict, v: str) -> float | None:
+    c, o, n = (row.get("cost_bps") or {}).get(v), (row.get("out") or {}).get(v), (row.get("out_net") or {}).get(v)
+    return c if c is None or not o or n is None else (1 - (1 - c / 10_000) * n / o) * 10_000
+
+
+def _argmax_ok(values: dict, named, cost=None) -> bool:
+    """``named`` returns the most of ``values``; with ``cost`` (bps of a venue), it is None exactly where
+    the one that returns the most would lose more than ``NO_BEST_PAST_BPS``."""
     filled = {k: x for k, x in values.items() if x is not None}
     if not filled:
         return named is None
+    if cost is not None:
+        top = max(filled, key=filled.get)
+        ruin = (cost(top) or 0) > NO_BEST_PAST_BPS
+        if named is None or ruin:
+            return named is None and ruin
     return named in filled and filled[named] >= max(filled.values()) * (1 - 1e-12)
 
 
@@ -1647,10 +1664,11 @@ def _rows_consistent(p: dict, cc: float | None, r: Result) -> None:
         r.count("rows")
         out, net = row.get("out") or {}, row.get("out_net") or {}
         label = f"${row.get('size_usd'):,} {row.get('side')}"
-        if not _argmax_ok(out, row.get("best")):
-            bad.append(f"{label}: best {row.get('best')} does not return the most")
-        if net and not _argmax_ok(net, row.get("best_net")):
-            bad.append(f"{label}: best after fees {row.get('best_net')} does not return the most after fees")
+        if not _argmax_ok(out, row.get("best"), lambda v: (row.get("cost_bps") or {}).get(v)):
+            bad.append(f"{label}: best {row.get('best')} does not return the most, or names a venue past a 10% loss")
+        if net and not _argmax_ok(net, row.get("best_net"), lambda v: _net_cost_bps(row, v)):
+            bad.append(f"{label}: best after fees {row.get('best_net')} does not return the most after fees, "
+                       "or names a venue past a 10% loss")
         if any(out.get(v) is None for v in net):
             bad.append(f"{label}: a figure after fees for a venue that cannot fill")
         side = row.get("side")
@@ -1763,9 +1781,11 @@ def _exit_consistent(row: dict, r: Result) -> None:
     for step in ladder:
         r.count("rows")
         by = step.get("by_venue") or {}
-        if not _argmax_ok(by, step.get("best_venue")) or (
-                step.get("best_venue") and not _close(step.get("best") or 0, by.get(step["best_venue"]) or 0, 0, 1e-9)):
-            bad.append(f"${step.get('usd'):,}: the best venue does not keep the most")
+        kept = [x for x in by.values() if x is not None]
+        if not _argmax_ok(by, step.get("best_venue"), lambda v: (1 - (by.get(v) or 0)) * 10_000) or (
+                step.get("best_venue") and not _close(step.get("best") or 0, by.get(step["best_venue"]) or 0, 0, 1e-9)) or (
+                kept and not _close(step.get("best") or 0, max(kept), 0, 1e-9)):
+            bad.append(f"${step.get('usd'):,}: the best venue does not keep the most, or is named past a 10% loss")
     for a, b in zip(ladder, ladder[1:]):
         for v in set(a.get("by_venue") or {}) & set(b.get("by_venue") or {}):
             if a["by_venue"][v] is None and b["by_venue"][v] is not None:
