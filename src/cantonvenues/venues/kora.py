@@ -210,6 +210,24 @@ class KoraAdapter(MarketDataAdapter):
                 log.warning("kora: trade skipped: %r", exc)
         return sorted(trades, key=lambda t: t.timestamp, reverse=True)
 
+    async def newest_trade_at(self, symbol: str) -> datetime | None:
+        """When the market last traded, by Kora's own trade list; None when the list is empty: the market
+        has never traded. The list comes newest first (four markets, live 2026-12-03); two prints are read
+        so a list that comes oldest first raises instead of passing its oldest print off as the last. A
+        print whose time will not parse raises too, never reads as "no trade"."""
+        raw = await self._get(f"/exchange/trades/{symbol}", {"limit": 2})
+        if not isinstance(raw, dict) or not isinstance(raw.get("trades"), list):
+            raise VenueRequestError(f"unexpected /exchange/trades response: {raw!r}"[:300])
+        if not raw["trades"]:
+            return None
+        try:
+            times = [_when(t["at"]) for t in raw["trades"][:2]]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise VenueRequestError(f"unreadable trade time: {raw['trades'][:2]!r}"[:300]) from exc
+        if len(times) == 2 and times[0] < times[1]:
+            raise VenueRequestError(f"{symbol}: trades came oldest first, the last trade is not known")
+        return times[0]
+
     async def volume_candles(self, symbol: str, interval: str = "1h",
                              start: datetime | None = None) -> list[dict]:
         """Oldest first: each candle's open time (unix seconds), base volume and close price."""

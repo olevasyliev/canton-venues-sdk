@@ -1053,6 +1053,21 @@ class Collector:
             # a market whose figure Kora marks stale (or sends none) is left out of the total, which then
             # says so: it was a partial sum published as the whole (adapters audit, 30 Nov 2026)
             listed = {mk.symbol for mk in markets if mk.is_trading} | set(vols)
+            # a market Kora sends no figure for, and does not call stale, whose own trade list has no
+            # trade in the last 24h traded nothing: 0, not unknown (eXAU-trUSD, listed 3 Dec 2026 ~12:09
+            # UTC with no trade yet, made the whole total read as partial). A trade list that fails to
+            # read leaves the market missing.
+            day_ago = time.time() - 86_400
+            for s in sorted(listed - set(self.kora_volume)):
+                if (vols.get(s) or {}).get("stale"):
+                    continue
+                try:
+                    last = await kora.newest_trade_at(s)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("kora trades %s: %r", s, exc)
+                    continue
+                if last is None or last.timestamp() < day_ago:
+                    self.kora_volume[s] = 0.0
             self.kora_volume_missing = sorted(listed - set(self.kora_volume))
         except Exception as exc:  # noqa: BLE001
             log.warning("kora volume: %r", exc)

@@ -500,6 +500,39 @@ def test_kora_total_without_a_stale_market_says_it_is_partial(tmp_path, monkeypa
     assert "volume_partial" not in _row(_tick(tmp_path / "b", monkeypatch, optional={"kora": _kora()}), "kora")
 
 
+def test_kora_market_with_no_figure_and_no_trade_counts_zero_not_missing(tmp_path, monkeypatch):
+    """eXAU-trUSD (3 Dec 2026): listed ~12:09 UTC, its ticker carries no volume, its trade list is empty.
+    The total was whole and read as partial for it."""
+    kora = _kora()
+    kora.reads["volumes_usd"] = {**VOLUMES, "eXAU-trUSD": {"usd": None, "stale": False, "as_of": None}}
+    asked: list = []
+    kora.reads["newest_trade_at"] = lambda s: asked.append(s)  # an empty trade list: never traded
+    row = _row(_tick(tmp_path, monkeypatch, optional={"kora": kora}), "kora")
+    assert asked == ["eXAU-trUSD"]  # only the market with no figure is asked
+    assert row["volume_24h_usd"] == pytest.approx(1636661 + 32474 + 1956540)
+    assert row["markets_24h_usd"]["eXAU-trUSD"] == 0.0
+    assert "volume_partial" not in row and "volume_missing_markets" not in row
+
+
+def test_kora_market_with_no_figure_stays_missing_unless_its_trades_say_none_in_a_day(tmp_path, monkeypatch):
+    def run(name, last, stale=False):
+        kora = _kora()
+        kora.reads["volumes_usd"] = {**VOLUMES, "eXAU-trUSD": {"usd": None, "stale": stale, "as_of": None}}
+        kora.reads["newest_trade_at"] = last
+        return _row(_tick(tmp_path / name, monkeypatch, optional={"kora": kora}), "kora")
+
+    def fails(_s):
+        raise ValueError("trades unreadable")
+    hours_ago = lambda h: lambda _s: datetime.now(UTC) - timedelta(hours=h)  # noqa: E731
+    assert run("old", hours_ago(30))["markets_24h_usd"]["eXAU-trUSD"] == 0.0  # last traded 30 h ago
+    for name, last, stale in (("recent", hours_ago(2), False),  # traded today: its volume is unknown
+                              ("unread", fails, False),  # the trade list did not read
+                              ("stale", lambda _s: None, True)):  # Kora calls its own figure stale
+        row = run(name, last, stale)
+        assert row["volume_partial"] is True and row["volume_missing_markets"] == ["eXAU-trUSD"], name
+        assert "eXAU-trUSD" not in row["markets_24h_usd"], name
+
+
 def test_tradecraft_total_without_a_pools_figure_says_it_is_partial(tmp_path):
     c = collect.Collector(tmp_path)
     asyncio.run(c.http.aclose())

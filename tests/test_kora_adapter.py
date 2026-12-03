@@ -119,6 +119,30 @@ async def test_recent_trades_newest_first_with_taker_side() -> None:
     assert trades[0].size == Decimal("0.0007") and trades[0].price == Decimal("61099")
 
 
+async def test_newest_trade_at_reads_the_last_print_and_none_for_a_market_never_traded() -> None:
+    """eXAU-trUSD, listed 2026-12-03 ~12:09 UTC, answered an empty trade list: never traded."""
+    newest = {"market": "CC-USDCx", "trades": [
+        {"at": "2026-12-03T13:14:16.643376Z", "price": "0.07", "quantity": "10", "side": "BUY", "tradeId": "2"},
+        {"at": "2026-12-03T13:06:13.5Z", "price": "0.07", "quantity": "10", "side": "SELL", "tradeId": "1"}]}
+    seen: list = []
+    async with _adapter({"/public/v1/markets": MARKETS, "/public/v1/exchange/trades/CC-USDCx": newest,
+                         "/public/v1/exchange/trades/eXAU-trUSD": {"market": "eXAU-trUSD", "trades": []}},
+                        seen) as kora:
+        assert await kora.newest_trade_at("CC-USDCx") == datetime(2026, 12, 3, 13, 14, 16, 643376, tzinfo=UTC)
+        assert await kora.newest_trade_at("eXAU-trUSD") is None
+    assert seen[-1].params["limit"] == "2"
+
+
+async def test_newest_trade_at_refuses_a_list_oldest_first_or_a_time_it_cannot_read() -> None:
+    bad_time = {"market": "CBTC-USDCx", "trades": [{"at": None, "tradeId": "1"}]}
+    async with _adapter({"/public/v1/markets": MARKETS, "/public/v1/exchange/trades/CBTC-USDCx": TRADES,
+                         "/public/v1/exchange/trades/CC-USDCx": bad_time}) as kora:
+        with pytest.raises(VenueRequestError, match="oldest first"):
+            await kora.newest_trade_at("CBTC-USDCx")  # the fixture's two prints are oldest first
+        with pytest.raises(VenueRequestError, match="unreadable"):
+            await kora.newest_trade_at("CC-USDCx")
+
+
 async def test_volume_candles_oldest_first() -> None:
     async with _adapter({"/public/v1/markets": MARKETS,
                          "/public/v1/exchange/candlesticks/eXAU-USDCx": CANDLES}) as kora:
