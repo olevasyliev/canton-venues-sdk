@@ -268,6 +268,10 @@ td.note { color: var(--text-2); font-size: 13px; white-space: normal; min-width:
 .chart .dot { stroke: var(--card); stroke-width: 2.5; }
 .chart .cross { stroke: var(--text-3); stroke-dasharray: 3 4; }
 .chart .xcur { stroke: var(--text-3); stroke-width: 1; }
+.chart .refline { stroke: var(--text-2); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.chart text.reflab { font-size: 11px; fill: var(--text-2); paint-order: stroke; stroke: var(--card); stroke-width: 3px; }
+small.refoff { display: block; font-size: 11px; font-weight: 600; color: var(--down); white-space: nowrap; }
+#xtip small.refoff { display: inline; margin-left: 6px; }
 #stage svg.chart { cursor: crosshair; }
 .chart .end { font-weight: 600; font-size: 12px; }
 /* a size a venue cannot fill: its curve ends on a stop bar, the sizes past it sit in the no-fill lane */
@@ -479,7 +483,7 @@ body:not(.tv) #tokenview { display: none; }
 
   <section class="block" id="execution">
     <h2>Best execution</h2>
-    <p class="sub">What each venue returns at seven trade sizes, $100 to $500K, by its best route on its own markets, one swap or two. Tokens that also trade on an order book get a second view in dollars, with every venue on one chart. The chart's height is what a trade returns against the market price (0% = the price itself), after fees.</p>
+    <p class="sub">What each venue returns at nine trade sizes, $100 to $2M, by its best route on its own markets, one swap or two. Tokens that also trade on an order book get a second view in dollars, with every venue on one chart. The chart's height is what a trade returns against the market price (0% = the price itself), after fees.</p>
     <div class="panel">
       <div class="pills" id="pairs"></div>
       <div class="pills" id="sides"></div>
@@ -600,7 +604,7 @@ const pctAbs = (f, d = 2) => f == null || !isFinite(f) ? "–" : Math.abs(f * 10
 const pct = (f, d = 2) => f == null || !isFinite(f) ? "–" : (Math.abs(f * 100) < 0.5 * Math.pow(10, -d) ? "" : f > 0 ? "+" : "-") + pctAbs(f, d);
 const tone = (f) => f == null ? "flat" : f > 0.00005 ? "up" : f < -0.00005 ? "down" : "flat";
 const chg = (f) => `<span class="chg ${tone(f)}">${pctAbs(f)}</span>`;
-const usdSize = (v) => v >= 1000 ? "$" + (v / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "K" : "$" + Math.round(v);
+const usdSize = (v) => v >= 1e6 ? "$" + (v / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "M" : v >= 1000 ? "$" + (v / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "K" : "$" + Math.round(v);
 function ago(t) { const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 90 ? s + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago"; }
 function save() { try { localStorage.setItem("venues-view2", JSON.stringify(S)); } catch (e) {} }
 function icon(t, size = 24) {
@@ -1039,6 +1043,23 @@ const netEdge = (r) => r.out_net ? r.edge_net_bps : r.edge_bps;
 /* a size no venue fills within 10% of the market has no best venue: the least bad of several ruinous
    quotes is not a place to trade (a $500K sale into a pool that returns a third of it). The figures stay */
 const NO_FILL_BP = 1000;
+/* the outside price (execution.json `reference`, model.reference_marks, 4 Dec 2026): a trade at it is the chart's
+   dashed line; a venue whose own price is more than 1% off it is marked, the same rule for every venue, and stays
+   in every comparison and in best. A dollar pair: each venue's dollar price of the token against its outside
+   price. A CC pair: each venue's rate against the outside rate (the token's outside price over CC's); on
+   CC/USDCx, CC's price against global CC markets */
+const refShort = (pair) => { const n = pair.reference?.name || ""; return pair.kind === "usd" ? (n === "1.00 peg" ? "$1" : n) : pair.key === "USDCX" ? "global CC" : "outside rate"; };
+const refLine = (pair) => { const n = pair.reference?.name || ""; return pair.kind === "usd" ? (n === "1.00 peg" ? "$1 peg" : /spot$/.test(n) ? n : n + " price") : pair.key === "USDCX" ? "global CC price" : "outside rate"; };
+const refLong = (pair) => { const n = (pair.reference?.name || "").replace("1.00 peg", "the $1 peg"); return pair.kind === "usd" ? (n.startsWith("the ") ? n : `the outside price (${n})`) : pair.key === "USDCX" ? "global CC markets' price" : `the outside rate (${n})`; };
+const refGap = (pair, v) => { const g = pair.reference?.gap?.[v]; return g == null ? "" : `${g > 0 ? "+" : g < 0 ? "-" : ""}${Math.abs(g * 100).toFixed(2)}%`; };
+function refTag(pair, v) {
+  if (!(pair.reference?.off || []).includes(v)) return "";
+  const g = pair.reference.gap[v], way = g > 0 ? "above" : "below", sym = esc(pair.symbol);
+  const what = pair.kind === "usd" ? `${V[v]} prices ${sym} ${Math.abs(g * 100).toFixed(2)}% ${way} ${refLong(pair)}`
+    : pair.key === "USDCX" ? `${V[v]} prices CC ${Math.abs(g * 100).toFixed(2)}% ${way} global CC markets`
+    : `${V[v]} prices ${sym} in CC ${Math.abs(g * 100).toFixed(2)}% ${way} ${refLong(pair)}`;
+  return `<small class="refoff" title="${esc(`${what} this tick, more than 1% off, so it is marked. It stays in the comparison and can still be best.`)}">${refGap(pair, v)} vs ${esc(refShort(pair))}</small>`;
+}
 const fillable = (pair, r) => { const c = execCost(pair, r, netBest(r)); return c != null && isFinite(c) && c <= NO_FILL_BP; };
 function execCost(pair, r, v) {
   const c = grossCost(pair, r, v); if (c == null || !r.out_net) return c;
@@ -1115,7 +1136,7 @@ function renderExecution() {
       : `${V[n]}, the next venue that fills the whole ${usdSize(r.size_usd)}, would lose ${(execCost(pair, r, n) / 100).toFixed(1)}% against the ${usd ? "Canton" : "market"} price; ${V[netBest(r)]} returns ${(netEdge(r) / 100).toFixed(2)}% more`;
     return `<span class="muted" title="${esc(tip)}">alone within 10%</span>`;
   };
-  $("fills").innerHTML = `<thead><tr><th class="l">Trade size</th>${vs.map((v) => `<th>${V[v]}${viaAll(v) ? `<span class="muted"> via ${esc(symOf(viaAll(v)))}</span>` : ""}</th>`).join("")}<th class="hide-sm">Beats next best by</th><th>Trade here</th></tr></thead><tbody>` +
+  $("fills").innerHTML = `<thead><tr><th class="l">Trade size</th>${vs.map((v) => `<th>${V[v]}${viaAll(v) ? `<span class="muted"> via ${esc(symOf(viaAll(v)))}</span>` : ""}${refTag(pair, v)}</th>`).join("")}<th class="hide-sm">Beats next best by</th><th>Trade here</th></tr></thead><tbody>` +
     sizes.map((s) => rows.find((r) => r.size_usd === s) || s).map((r) => typeof r === "number"
       ? `<tr><td class="l"><b>${usdSize(r)}</b></td>${vs.map((v) => `<td class="num">${noFill(null, v)}</td>`).join("")}<td class="num hide-sm"><span class="muted">no venue fills</span></td><td></td></tr>`
       : `<tr><td class="l"><b>${usdSize(r.size_usd)}</b>${inU === "$" ? "" : ` <span class="muted">${amt(r.amount_in)} ${esc(inU)}</span>`}</td>
@@ -1133,8 +1154,8 @@ function renderExecution() {
     const o = netOut(r), b = fillable(pair, r) ? netBest(r) : null, dot = (v) => `<i style="background:${VC[v]}"></i>`;
     const full = vs.filter((v) => o[v] != null && isFinite(execCost(pair, r, v) ?? NaN)).sort((a, z) => o[z] - o[a]);
     const rest = vs.filter((v) => !full.includes(v));
-    const trs = full.map((v) => `<tr${v === b ? ' class="best"' : ""}><td>${dot(v)}${V[v]}</td><td class="num">${fmt(o[v], outU)}</td><td class="num">${sgn(execCost(pair, r, v))}</td></tr>`)
-      .concat(rest.map((v) => { const p = partOf(r, v); return `<tr class="off"><td>${dot(v)}${V[v]}</td>` + (p ? `<td class="num">${fmt(p.out_net ?? p.out, outU)}</td><td class="num">${sharePct(p.filled_share)} filled</td>` : `<td class="num">no fill</td><td class="num">${why(r, v)}</td>`) + "</tr>"; }));
+    const trs = full.map((v) => `<tr${v === b ? ' class="best"' : ""}><td>${dot(v)}${V[v]}${refTag(pair, v)}</td><td class="num">${fmt(o[v], outU)}</td><td class="num">${sgn(execCost(pair, r, v))}</td></tr>`)
+      .concat(rest.map((v) => { const p = partOf(r, v); return `<tr class="off"><td>${dot(v)}${V[v]}${refTag(pair, v)}</td>` + (p ? `<td class="num">${fmt(p.out_net ?? p.out, outU)}</td><td class="num">${sharePct(p.filled_share)} filled</td>` : `<td class="num">no fill</td><td class="num">${why(r, v)}</td>`) + "</tr>"; }));
     const read = !b ? `No venue fills the whole size within 10% of the ${usd ? "Canton" : "market"} price, so none is named best.`
       : alone(r) ? `${V[b]} is the only venue within 10% of the ${usd ? "Canton" : "market"} price at this size.`
       : `${V[b]} returns ${(netEdge(r) / 100).toFixed(2)}% more than ${V[nextOf(r)]}.`;
@@ -1147,6 +1168,8 @@ function renderExecution() {
   if (rows.some((r) => !fillable(pair, r))) $("execnote").innerHTML += " Where every venue would lose more than 10% of the trade's value against the market price, no venue is named best: the figures are what each would return, not a place to trade that size.";
   if (rows.some(alone)) $("execnote").innerHTML += " Where only one venue fills a size within 10%, the lead column says it is alone instead of giving its lead over a venue that would lose more than that (hover for both figures).";
   if (rows.some((r) => vs.some((v) => partOf(r, v)))) $("execnote").innerHTML += " Where a venue cannot fill a size, its cell says what the part its markets do fill returns, the share of the size that part is and what it costs (hover for the dollars); the rest is not filled, and that part is never compared with a venue that fills the whole size.";
+  $("execnote").innerHTML += pair.reference ? ` The dashed line is a trade at ${refLong(pair)}, read this tick. A venue whose own price is more than 1% off it is marked; it stays in every comparison and can still be best.`
+    : " No outside price is read for this pair right now, so there is no dashed line and no mark.";
   $("execnote").innerHTML += stillNote(pair.not_trading) + checkNote() + " Trade here goes to the best venue's own site, the same link for every venue: we route nothing and take no fee.";
   const assumed = vs.filter((v) => (D.execution.network_fee || {})[v]?.basis === "assumed").map((v) => V[v]);
   if (D.execution.network_fee) $("execnote").innerHTML += ` Each venue's network fee per trade is taken off too${assumed.length ? `; for ${assumed.length > 1 ? assumed.slice(0, -1).join(", ") + " and " + assumed[assumed.length - 1] : assumed[0]} it is our assumption until we measure it` : ""}: Cantex and OneSwap charge their own quote for each pair, read hourly; Tradecraft nothing beyond its pool fee (our own trades); Temple, Kora and Rocky none per trade, the venue settles (Temple's word; Kora and Rocky as we see them settle, not confirmed by them). Hover a figure for it before the fee and the fee taken off. Not included: what the trader's own wallet charges, which depends on the wallet. In our own trades on 5 Nov 2026 a Cantex account paid up to 1 CC for each transfer it sent, another wallet quoted 4.5 CC to accept an incoming one, and on Temple the wallet pays network fees only to deposit and withdraw (5 to 12 CC, Temple's help center).`;
@@ -1229,13 +1252,15 @@ function drawExec(pair, rows, xs, sizes) {
   const short = lane.some((v) => textW(stop(v), "11px Inter, system-ui, sans-serif") > R - 16);
   const rowH = one ? 20 : 32, rule = PB + 12, laneY = (i) => rule + 14 + i * rowH;
   const H = lane.length ? laneY(lane.length - 1) + (one ? 10 : 24) + B : PB + B;
-  const all = vs.flatMap((v) => pts[v].map((p) => p.c));
+  const rc = pair.reference ? pair.reference[S.side === "sell" ? "sell_cost_bps" : "buy_cost_bps"] : null;
+  const all = vs.flatMap((v) => pts[v].map((p) => p.c)).concat(rc != null && isFinite(rc) ? [rc] : []);
   let lo = Math.min(0, ...all), hi = all.length ? Math.max(...all) : 100; const pad = (hi - lo) * 0.08 || 10; lo -= pad; hi += pad;
   const s0 = Math.log(sizes[0]), s1 = Math.log(sizes[sizes.length - 1]);
   const x = (s) => L + (s1 === s0 ? 0.5 : (Math.log(s) - s0) / (s1 - s0)) * (W - L - R), y = (c) => T + (c - lo) / (hi - lo) * (PB - T);
   const step = niceStep((hi - lo) / 5);
   let g = "";
   for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) g += `<line class="g" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 10}" y="${bl(y(v))}" text-anchor="end">${v > 0 ? "-" : ""}${(Math.abs(v) / 100).toFixed(step >= 100 ? 0 : 1)}%</text>`;
+  if (rc != null && isFinite(rc)) g += `<line class="refline" x1="${L}" x2="${W - R}" y1="${y(rc)}" y2="${y(rc)}"/><text class="reflab" x="${W - R - 4}" y="${bl(y(rc) - 11 < T + 6 ? y(rc) + 11 : y(rc) - 11, 11)}" text-anchor="end">${esc(refLine(pair))}</text>`;
   // size labels, thinned where they would overprint (a narrow chart); the largest size always shows
   const ticks = sizes.map((s) => ({ s, x: x(s), w: textW(usdSize(s), F2) })), shown = [];
   const clear = (a, b) => b.x - b.w / 2 >= a.x + a.w / 2 + 6;
@@ -1395,7 +1420,7 @@ function renderLP() {
 /* ---------- api ---------- */
 function renderAPI() {
   const eps = [["summary", "Canton Coin price and 24h volume on each DEX, ecosystem figures"], ["tokens", "Every token: price, depth within 1%, pool reserves, volume, change, 7d sparkline"],
-    ["premium", "Canton price against outside markets and pegs"], ["execution", "Every venue at seven sizes, $100 to $500K, both directions; order-book tokens also in dollars"],
+    ["premium", "Canton price against outside markets and pegs"], ["execution", "Every venue at nine sizes, $100 to $2M, both directions; order-book tokens also in dollars"],
     ["scan", "Every cross-venue round trip at its best size, after costs"], ["desk", "The paper desk's full record"],
     ["lp", "Every pool: reserves, volume and fee APR"], ["venues", "Every Canton venue: type, 24h volume, what we read"],
     ["perps", "Perp markets on Rocky, Ekiden and Canborsa: price, basis, funding, spread"], ["spreads", "Daily spread study: how long cross-venue spreads live"], ["alerts", "Every alert fired, newest last"], ["history", "Eight days of prices and premiums, five-minute steps"], ["venue_history", "Per venue: daily volume and our hourly readings"], ["quotecheck", "Our pool math against the venues' own quotes, hourly, every trade"], ["exit", "What selling each token for dollars nets, $1K to $1M, and the largest sale within 1%, 2%, 5%"], ["volume", "Daily volume per venue, 30 days, each day's records side by side"]];

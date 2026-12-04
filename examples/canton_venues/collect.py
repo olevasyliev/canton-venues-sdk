@@ -1011,6 +1011,7 @@ class Collector:
         self.kora_cc_book = False
         self.kora_volume = {}
         self.kora_volume_missing = []
+        self.kora_rules = {}
         kora = await self._venue("kora")
         if kora is None:
             return {}, {}, None
@@ -1024,6 +1025,10 @@ class Collector:
     async def _kora_read(self, kora, usdcx_usd) -> tuple[dict, dict, m.BookVenue | None]:
         markets = await kora.markets()
         fees = await kora.taker_fees()
+        try:  # its taker delay and order caps, for its page (4 Dec 2026): unread, the books still count
+            self.kora_rules = await kora.order_rules()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("kora: order rules not read: %r", exc)
         out, kept, cc_book, errors, tried = {}, {}, None, [], 0
         for mk in markets:
             if not mk.is_trading or m.key(mk.quote) != USDCX:
@@ -1408,6 +1413,9 @@ class Collector:
             if v["id"] == "rocky" and rocky_spot_vol is not None and self.rocky_books:
                 # each spot book's turnover, in dollars the same way the venue total is
                 rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.rocky_books.items())}
+            if v["id"] == "kora" and getattr(self, "kora_rules", None) and "kora" in self.live:
+                # each market's taker delay and the most one order may be, as Kora's market list states them
+                rows[-1]["order_rules"] = {k: dict(x) for k, x in sorted(self.kora_rules.items())}
             if v["id"] == "kora" and own.get("kora") is not None:
                 # each market's 24h volume in dollars as Kora reports it (only under KORA_VOLUME_PUBLISHED)
                 rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.kora_volume.items())}
@@ -1937,9 +1945,14 @@ class Collector:
         write_json(self.api / "premium.json", {"t": now, "assets": premium})
         # ``pairs_failed`` (from 2026-11-30, last): the pairs that could not be computed this tick, left out
         # of ``pairs`` with the error, so a reader can tell a pair that failed from one no longer compared
+        try:  # each pair against outside prices (model.reference_marks; 4 Dec 2026)
+            m.reference_marks(execution, premium)
+        except Exception:  # noqa: BLE001
+            self._section_failed("reference_marks")
         write_json(self.api / "execution.json", {"t": now, "sizes_usd": list(m.SIZES_USD),
                                                   "network_fee": m.fee_table_json(), "pairs": execution,
-                                                  "pairs_failed": self.pairs_failed})
+                                                  "pairs_failed": self.pairs_failed,
+                                                  "off_reference_limit": m.OFF_REFERENCE})
         try:
             # an hour without a core venue is left unrecorded: it would credit its rivals with that hour.
             # ``read``: the venues read this tick, so a reader can drop an hour that compared a venue

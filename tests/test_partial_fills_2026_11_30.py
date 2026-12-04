@@ -103,7 +103,8 @@ def test_every_figure_published_before_is_unchanged_bit_for_bit(monkeypatch):
     whose best venue would lose more than 10% names none: the hash is of the rows before that rule, which
     ``test_past_a_ten_percent_loss_only_the_best_and_its_edge_change`` checks on its own."""
     monkeypatch.setattr(m, "drop_ruinous_best", lambda r: r)
-    got = ladders()
+    # $1M and $2M joined on 4 Dec 2026 (John Cutrone, Temple): the seven sizes before them hash as before
+    got = {k: [r for r in rs if r["size_usd"] <= 500_000] for k, rs in ladders().items()}
     bare = {k: [{f: x for f, x in r.items() if f != "partial"} for r in rs] for k, rs in got.items()}
     digest = hashlib.sha256(json.dumps(bare, sort_keys=True).encode()).hexdigest()
     assert digest == "3b73fb33c0597b083a0388576eb45a35c22a1d5729a275311d5c5ac67589beba"

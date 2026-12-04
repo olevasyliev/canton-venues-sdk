@@ -35,7 +35,7 @@ from pathlib import Path
 import model as m
 
 DOLLAR = "USDCX"
-LADDER_USD = (1_000, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000)
+LADDER_USD = (1_000, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000)
 BANDS = (Decimal("0.01"), Decimal("0.02"), Decimal("0.05"))
 WORST_AT_USD = (10_000, 50_000)
 GRID = [10 * 10 ** (k / 4) for k in range(29)]  # $10 to $100M, four steps a decade

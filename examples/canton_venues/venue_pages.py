@@ -106,7 +106,8 @@ CAVEATS = {
               "schedule. No network fee per trade: Rocky settles from your deposited balance in 5-second "
               "batches, by its docs; Rocky has not confirmed it to us.",
               "Books quoted in USDC.B are valued at par ($1), not at USDC.B's pool price.",
-              "Its USDC.B books count as dollars at par in dollar routes while USDC.B holds within 1% of $1."],
+              "Its USDC.B books count as dollars at par in dollar routes while USDC.B holds within 1% of $1.",
+              "Taker delay and order caps: Rocky's market list states neither (read 4 Dec 2026)."],
     "kora": ["Taker fee: the rate Kora's public API states for each market, read every tick (2.5 bps on all of "
              "them on 23 Nov 2026). No network fee per trade: Kora's own validator pays the network's traffic "
              "for its trades, seen on chain on 22-23 Nov 2026; Kora has not confirmed it to us.",
@@ -222,11 +223,49 @@ HISTORY_CREDIT = "Daily volume before our own record begins: DefiLlama's Canton 
 STABLES = model.STABLES
 
 SIZE_LABEL = {100: "$100", 1000: "$1K", 10000: "$10K", 50000: "$50K", 100000: "$100K", 250000: "$250K",
-              500000: "$500K"}
+              500000: "$500K", 1000000: "$1M", 2000000: "$2M"}
 KIND_SHORT = {"Spot AMM": "AMM", "Spot order book": "order book"}
 LIVE = ("priced", "volume")
 # what a missing figure shows as: a word, not a dash (no dashes in anything we publish)
 NA = "n/a"
+
+
+def order_rule_lines(name: str, rules: dict) -> list[str]:
+    """What a venue's market list states about taking liquidity (Kora's, from 4 Dec 2026): its taker delay,
+    and the most one market order and one limit order may be, per token where its markets agree."""
+    def qty(x: float) -> str:
+        return f"{x:,.0f}" if x == int(x) else f"{x:,g}"
+
+    def caps(key: str) -> str:
+        by_base: dict[str, set] = {}
+        for sym, x in rules.items():
+            if key in x:
+                by_base.setdefault(sym.split("-")[0], set()).add(x[key])
+        parts = []
+        for base in sorted(by_base, key=str.lower):
+            vals = by_base[base]
+            if len(vals) == 1:
+                parts.append(f"{qty(next(iter(vals)))} {base}")
+            else:  # its markets differ: each market on its own
+                parts += [f"{qty(x[key])} {base} on {sym}" for sym, x in sorted(rules.items())
+                          if sym.split("-")[0] == base and key in x]
+        return ", ".join(parts)
+
+    out = []
+    delays = {sym: x["taker_delay_ms"] for sym, x in rules.items() if "taker_delay_ms" in x}
+    if delays:
+        if len(set(delays.values())) == 1:
+            said = f"{next(iter(delays.values())):,} ms on every market"
+        else:
+            said = ", ".join(f"{ms:,} ms on {sym}" for sym, ms in sorted(delays.items()))
+        out.append(f"Taker delay: {said}, as {name}'s market list states it, read every tick. Our figures price "
+                   "each book as it stands when read; they do not model the delay.")
+    market, limit = caps("max_market_qty"), caps("max_limit_qty")
+    if market or limit:
+        said = "; ".join(x for x in (market and f"a market order {market}", limit and f"a limit order {limit}") if x)
+        out.append(f"The most one order may be, by {name}'s market list: {said}. Our figures walk the whole "
+                   "book and do not apply these caps: a larger trade takes several orders.")
+    return out
 
 
 # === numbers ===============================================================
@@ -575,6 +614,8 @@ def facts(data: dict) -> dict[str, dict]:
                 f["kind_rank"], f["kind_n"] = _rank(kind_vol.get(main["kind"], {}), i)
                 if main["volume_24h_usd"]:
                     f["method"].append(volume_method(i, v["name"], cc_usd))
+            if main.get("order_rules"):  # Kora's taker delay and order caps, read every tick (4 Dec 2026)
+                f["method"].extend(order_rule_lines(v["name"], main["order_rules"]))
             if i == "cantex":
                 # Cantex's own swap count over every pool, read with its volume (the home page's CC card
                 # showed it under CC's price until 6 Nov 2026); unknown is None, never 0 swaps

@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 CC = "CC"
 # $100K to $500K since 28 Nov 2026: the sizes where an order book and a pool part ways.
 # A venue whose market cannot fill a size returns nothing there, never a number
-SIZES_USD = (100, 1_000, 10_000, 50_000, 100_000, 250_000, 500_000)
+SIZES_USD = (100, 1_000, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000)  # $1M and $2M: John Cutrone (Temple), 2 Dec 2026
 ROUTER_SIZE_USD = 1_000
 MIN_ROUTE_USD = Decimal("0.50")
 
@@ -226,6 +226,57 @@ def drop_ruinous_best(row: dict) -> dict:
     elif row.get("best_net") is None and "out_net" in row:
         row["no_best"] = NO_BEST_NET_ROW if bn is not None else NO_BEST_FEES_ROW
     return row
+
+
+# A venue whose own price sits more than this far from the outside price is marked on the best-execution
+# chart and table: marked only, never dropped from a comparison or from best, the same rule for every venue
+# (John Cutrone, Temple, 2 Dec 2026: a book that lags the market can show best while out of it; F 4 Dec: 1%)
+OFF_REFERENCE = 0.01
+
+
+def reference_marks(pairs: list[dict], premium: list[dict], limit: float = OFF_REFERENCE) -> None:
+    """Each execution pair against outside prices, in place as ``pair["reference"]``: what a trade exactly
+    at the outside price would cost against the pair's own market price (``sell_cost_bps``,
+    ``buy_cost_bps``: the chart's reference line), each venue's own price against it (``gap``, a fraction:
+    + means the venue prices the token higher), and the venues more than ``limit`` off (``off``).
+
+    A dollar pair compares each venue's dollar price of the token with its outside price (the figure the
+    token page's premium table shows). A CC pair compares each venue's own rate with the outside rate, the
+    token's outside price over CC's (global CC markets), so a pool that matches outside markets in CC is not
+    marked for the Canton CC price; on CC/USDCx the figure is CC's price. A pair whose outside prices are not
+    all read this tick (a closed metals market, a stale price, a token under $1K a day) has no reference."""
+    ok = {a["key"]: a for a in premium if a.get("status") == "ok" and a.get("reference_usd")}
+    for p in pairs:
+        p.pop("reference", None)
+        try:
+            venues = set(p.get("venues") or [])
+            if p.get("kind") == "usd":
+                a = ok.get(p.get("token") or p["key"].split(":")[0])
+                if a is None or not a.get("canton_usd"):
+                    continue
+                q = a["reference_usd"] / a["canton_usd"]  # outside over Canton, in the pair's own terms
+                gap = {v: g for v, g in (a.get("premium_by_venue") or {}).items() if v in venues and g is not None}
+                name = a["reference"]
+            else:
+                a, c = ok.get(p["key"]), ok.get(CC)
+                mid = p.get("market_mid")
+                if a is None or c is None or not mid:
+                    continue
+                outside = c["reference_usd"] / a["reference_usd"]  # tokens per CC at outside prices
+                q = outside / mid
+                mids = {v: x for v, x in (p.get("mid") or {}).items() if v in venues and x}
+                if p["key"] == "USDCX":  # CC/USDCx: CC's price on each venue, in USDCx, against global CC markets
+                    gap = {v: x / outside - 1 for v, x in mids.items()}
+                    name = c["reference"]
+                else:  # the token's price in CC on each venue against its outside price over CC's
+                    gap = {v: outside / x - 1 for v, x in mids.items()}
+                    name = f"{a['reference']} over {c['reference']}"
+            p["reference"] = {"name": name, "sell_cost_bps": round((1 - q) * 10_000, 2),
+                              "buy_cost_bps": round((1 - 1 / q) * 10_000, 2),
+                              "gap": {v: round(g, 6) for v, g in sorted(gap.items())},
+                              "off": sorted(v for v, g in gap.items() if abs(g) > limit)}
+        except (KeyError, TypeError, ValueError, ZeroDivisionError, ArithmeticError):
+            p.pop("reference", None)  # one pair that will not compute has no reference, the rest keep theirs
 
 
 def net_of_fees(outs: dict, fee_usd: dict, out_price_usd: Decimal) -> dict:

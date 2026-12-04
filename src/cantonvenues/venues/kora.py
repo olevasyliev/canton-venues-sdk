@@ -136,6 +136,24 @@ class KoraAdapter(MarketDataAdapter):
                 out[s["symbol"]] = bps / 10_000
         return out
 
+    async def order_rules(self) -> dict[str, dict]:
+        """What each market states about taking liquidity, as Kora's market list gives it: ``taker_delay_ms``
+        (``takerDelayMs``) and the most one market order and one limit order may be, in the base token
+        (``maxOrderQtyMarket``, ``maxOrderQtyLimit``). A field that will not read is left out, never guessed."""
+        out = {}
+        for s in await self._markets_raw():
+            if not s.get("symbol"):
+                continue
+            row = {}
+            for field, key in (("takerDelayMs", "taker_delay_ms"), ("maxOrderQtyMarket", "max_market_qty"),
+                               ("maxOrderQtyLimit", "max_limit_qty")):
+                x = _maybe(s.get(field))
+                if x is not None and x >= 0:
+                    row[key] = int(x) if key == "taker_delay_ms" else float(x)
+            if row:
+                out[s["symbol"]] = row
+        return out
+
     async def _tickers_raw(self) -> list[dict]:
         raw = await self._get("/exchange/tickers")
         if not isinstance(raw, dict) or not isinstance(raw.get("tickers"), list):

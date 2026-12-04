@@ -574,7 +574,7 @@ def exit_cost(
         description="Optional: one sale of this size in US dollars, priced now on every venue")] = None,
 ) -> dict:
     """What selling a token for dollars (USDCx) nets on Canton, as a share of its value at our price:
-    a ladder from $1K to $1M per venue and at the best one (with across_venues when selling the token
+    a ladder from $1K to $2M per venue and at the best one (with across_venues when selling the token
     for CC on one venue and that CC for dollars on another keeps more; at a step where no venue keeps
     90% or more, `best_venue` is null, `no_best` says why, and `best` is the most any venue keeps), the largest sale each venue (and all of
     them together) takes within 1%, 2% and 5%, what limited each (the cost, or the end of a venue's
