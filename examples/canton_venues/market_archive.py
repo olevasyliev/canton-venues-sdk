@@ -45,11 +45,14 @@ def _name(t: int) -> str:
 
 def reading(pools: dict, tokens: list[dict], fees: dict) -> dict:
     """One tick's reading: ``pools`` is pools.json as written, ``tokens`` tokens.json's list (each
-    token's symbol and dollar price are kept), ``fees`` ``model.fee_table_json()`` at that tick."""
+    token's symbol, dollar price, 24h volume and supply are kept), ``fees`` ``model.fee_table_json()`` at that tick."""
     return {"t": int(pools["t"]), "cc_usd": pools["cc_usd"], "pools": pools["pools"],
             "books": pools.get("books") or {}, "other_pools": pools.get("other_pools") or [],
             "not_trading": pools.get("not_trading") or [],
-            "tokens": {x["key"]: [x["symbol"], x.get("price_usd")] for x in tokens}, "fees": fees}
+            # each token: symbol, dollar price, then (from 4 Dec 2026) its 24h volume and registry supply,
+            # so turnover can be read back over 7 and 30 days; readers take [0] and [1] only
+            "tokens": {x["key"]: [x["symbol"], x.get("price_usd"), x.get("volume_24h_usd"), x.get("supply")]
+                       for x in tokens}, "fees": fees}
 
 
 def record(directory: Path, snap: dict) -> None:

@@ -272,7 +272,9 @@ def list_tokens(
 @server.tool(title="Token detail", annotations=read_only("Token detail"))
 def token(symbol: Symbol) -> dict:
     """One token: price, changes, liquidity and volume, price on each venue, premium to its outside
-    reference, its pools with fee APR, and hourly USD prices for the last 7 days. CC (Canton Coin)
+    reference, its pools with fee APR, and hourly USD prices for the last 7 days. `supply` is the total
+    its issuer's registry publishes (dated by `supply_as_of`), `issued_usd` that supply at our price and
+    `turnover_24h` the 24h volume over it (null when the supply is over two days old). CC (Canton Coin)
     too: its price on each venue is its CC/USDCx market there, and its volume is every market with CC
     on one side (`note` says so)."""
     if m.key(symbol) == m.CC:
@@ -292,6 +294,8 @@ def token(symbol: Symbol) -> dict:
                                            "by_venue": p.get("premium_by_venue"),
                                            "outside_price_usd": p.get("reference_usd")},
         "pools": pools,
+        # how much exists by its issuer's registry, its value, and the 24h volume against it (4 Dec 2026)
+        **{k: t.get(k) for k in ("supply", "supply_as_of", "issued_usd", "turnover_24h") if k in t},
         "price_history_7d": t.get("spark_7d"),
         "history_step": "1h",  # own five-minute samples are kept hourly too, so both cover 7 days
         "page": f"{SITE}/#t/{t['key']}" if t["key"] != m.CC else f"{SITE}/",

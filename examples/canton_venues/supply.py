@@ -9,6 +9,7 @@ out of depth and exit cost; the book's price still counts (``collect.py``, ``exi
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 
 # Digital Asset's Utilities registry answers for the admins it hosts (CBTC, USDCx, USDM1, eXAU, eXAG
@@ -16,6 +17,10 @@ from decimal import Decimal
 REGISTRY = ("https://api.utilities.digitalasset.com/api/token-standard/v0/registrars/{admin}"
             "/registry/metadata/v1/instruments")
 SIDES = ("bids", "asks")
+# a supply the registry dates more than this before now is shown with its date but turnover is not
+# computed from it: aSOL's registry still said 3.3 "as of 17 Oct 2026" on 4 Dec, while Cantex reported
+# 966 aSOL traded that day, so a turnover off it would have read 30,000% (F 4 Dec: facts only, no labels)
+FRESH_S = 2 * 86400
 
 
 def parse(raw: dict, instrument_id: str) -> float | None:
@@ -31,9 +36,38 @@ def parse(raw: dict, instrument_id: str) -> float | None:
     return None
 
 
-async def read(get_json, tokens: list[tuple[str, str, str]]) -> dict[str, float]:
+def parse_asof(raw: dict, instrument_id: str) -> int | None:
+    """When the registry says its total supply was counted (``totalSupplyAsOf``, unix seconds); None
+    when it gives no date or one that does not parse."""
+    for inst in (raw or {}).get("instruments") or []:
+        if isinstance(inst, dict) and inst.get("id") == instrument_id:
+            try:
+                return int(datetime.fromisoformat(str(inst.get("totalSupplyAsOf")).replace("Z", "+00:00"))
+                           .timestamp())
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def issued(amount: float | None, as_of: int | None, read_t: int, price: float | None,
+           volume_24h: float | None, traded: bool | None, now: int) -> dict:
+    """What tokens.json says of a token's supply (Luke Farrell, 4 Dec 2026: how much of each token
+    exists, and its trading against that, for the FAAC): the registry's amount and its own date, its
+    value at our price, and the 24h volume as a share of that value. Turnover only from a supply dated
+    within ``FRESH_S`` (the registry's date, else our read) and a volume that is known; numbers only."""
+    if not amount or price is None:
+        return {"supply": amount, "supply_as_of": as_of, "issued_usd": None, "turnover_24h": None}
+    value = amount * price
+    fresh = now - (as_of or read_t) <= FRESH_S
+    turnover = volume_24h / value if fresh and value > 0 and traded is not None and volume_24h is not None else None
+    return {"supply": amount, "supply_as_of": as_of, "issued_usd": round(value, 2),
+            "turnover_24h": None if turnover is None else round(turnover, 4)}
+
+
+async def read(get_json, tokens: list[tuple[str, str, str]], asof: dict | None = None) -> dict[str, float]:
     """{key: total supply} for each (key, admin, instrument id), one request per admin; an admin whose
-    registry does not answer leaves its tokens without a supply."""
+    registry does not answer leaves its tokens without a supply. ``asof``, when given, is filled with
+    each read token's ``parse_asof``."""
     by_admin: dict[str, list[tuple[str, str]]] = {}
     for key, admin, inst in tokens:
         by_admin.setdefault(admin, []).append((key, inst))
@@ -46,6 +80,8 @@ async def read(get_json, tokens: list[tuple[str, str, str]]) -> dict[str, float]
         for key, inst in wanted:
             if (total := parse(raw, inst)) is not None:
                 out[key] = total
+                if asof is not None:
+                    asof[key] = parse_asof(raw, inst)
     return out
 
 

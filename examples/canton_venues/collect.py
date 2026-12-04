@@ -85,6 +85,11 @@ LLAMA_MAX_AGE_S = 6 * 3600
 TEMPLE_MAX_AGE_S = 45 * 60
 # each token's total supply is read from its registry this often (supply.py)
 SUPPLY_EVERY_S = 3600
+# what tokens.json says its supply figures are (each token's ``supply``, ``issued_usd``, ``turnover_24h``)
+SUPPLY_SOURCE = ("supply: the total its issuer's registry publishes (CIP-56 token metadata, read hourly through "
+                 "Digital Asset's Utilities registry), dated by the registry (supply_as_of); issued_usd: that "
+                 "supply at our price; turnover_24h: volume_24h_usd over issued_usd, only where the supply is dated "
+                 "within two days and the volume is known. Order books' volume is each venue's own figure.")
 # Cantex's network fee per pair from the quote check (quotecheck.py, hourly) stands this long
 PAIR_FEE_MAX_AGE_S = 3 * 3600
 # A time limit on each venue's whole read (``_within``). Every venue is awaited in turn and httpx's 30 s
@@ -476,6 +481,8 @@ class Collector:
         # each token's total supply from its own registry ({"t", "supply": {key: amount}}, supply.py), kept
         # on disk so a restart does not count a book that shows more than exists until the next hourly read
         self.supply: dict = load_json(self.state / "supply.json", {"t": 0, "supply": {}})
+        if "asof" not in self.supply:  # a file from before 4 Dec 2026 has no registry dates: read them all again
+            self.supply["t"] = 0
         # this tick's book sides that show more than exists, by (venue, market): {"sides", "supply"}, out of
         # depth and exit
         self.over: dict[tuple[str, str], dict] = {}
@@ -630,15 +637,21 @@ class Collector:
         except Exception as exc:  # noqa: BLE001
             log.warning("tokens info: %s", exc)
         if self.slow.get("tokens_info") and time.time() - self.supply.get("t", 0) >= SUPPLY_EVERY_S:
+            asof: dict = {}  # each read supply's own date in its registry (tokens.json ``supply_as_of``)
             try:
                 got = await _within(supply.read(self._json, [(m.key(t["instrument_symbol"]), t["instrument_admin"],
-                                                              t["instrument_id"]) for t in self.slow["tokens_info"]]),
+                                                              t["instrument_id"]) for t in self.slow["tokens_info"]],
+                                                asof),
                                     SLOW_PART_S, "supply")
             except Exception as exc:  # noqa: BLE001
                 log.warning("supply: %s", exc)
                 got = {}
             if got:  # no registry answered: the last supplies stand (and one that did not keeps its own)
-                self.supply = {"t": int(time.time()), "supply": {**self.supply.get("supply", {}), **got}}
+                now_s = int(time.time())
+                self.supply = {"t": now_s, "supply": {**self.supply.get("supply", {}), **got},
+                               "asof": {**self.supply.get("asof", {}), **{k: asof.get(k) for k in got}},
+                               # when we last read each token's supply, so an old one is never dated as fresh
+                               "read": {**self.supply.get("read", {}), **{k: now_s for k in got}}}
                 write_json(self.state / "supply.json", self.supply)
         await self._rocky_volume()
         try:
@@ -1920,7 +1933,7 @@ class Collector:
             log.info("kora 24h volume as Kora reports it (not published): %s",
                      {s: round(v) for s, v in sorted(self.kora_volume.items())})
 
-        write_json(self.api / "tokens.json", {"t": now, "tokens": tokens})
+        write_json(self.api / "tokens.json", {"t": now, "tokens": tokens, "supply_source": SUPPLY_SOURCE})
         write_json(self.api / "premium.json", {"t": now, "assets": premium})
         # ``pairs_failed`` (from 2026-11-30, last): the pairs that could not be computed this tick, left out
         # of ``pairs`` with the error, so a reader can tell a pair that failed from one no longer compared
@@ -2331,6 +2344,11 @@ class Collector:
             "change_24h": None if quiet else r(m.change(src, now_ms, 86400_000)),
             "change_7d": r(m.change(src, now_ms, 7 * 86400_000)),
             "history_source": "cantex candles" if sym in series else "own samples",
+            # how much of it exists by its own registry, that amount's value at our price, and the 24h volume
+            # as a share of that value (supply.issued; added 4 Dec 2026)
+            **supply.issued((self.supply.get("supply") or {}).get(sym), (self.supply.get("asof") or {}).get(sym),
+                            (self.supply.get("read") or {}).get(sym, self.supply.get("t") or 0), price and float(price),
+                            vol if traded is not None else None, traded, now_ms // 1000),
             "venues": venues,
             "spark_7d": spark,
         }

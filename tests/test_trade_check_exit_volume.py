@@ -91,7 +91,8 @@ def test_archive_finds_the_readings_either_side_and_survives_a_cut_member(tmp_pa
     d = _archive(tmp_path, [_raw(T0), _raw(T0 + 300), _raw(T0 + 600)])
     before, after = market_archive.around(d, T0 + 400, 600)
     assert before["t"] == T0 + 300 and after["t"] == T0 + 600
-    assert before["tokens"]["USDCX"] == ["USDCx", 1.0] and before["fees"] == FEES
+    # symbol and price first; from 4 Dec 2026 its 24h volume and registry supply follow (None here)
+    assert before["tokens"]["USDCX"][:2] == ["USDCx", 1.0] and before["fees"] == FEES
     assert market_archive.around(d, T0 + 5000, 600) == (None, None)
     assert market_archive.first(d) == T0
     path = next(d.glob("*.jsonl.gz"))
