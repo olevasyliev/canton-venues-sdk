@@ -107,6 +107,9 @@ CAVEATS = {
               "batches, by its docs; Rocky has not confirmed it to us.",
               "Books quoted in USDC.B are valued at par ($1), not at USDC.B's pool price.",
               "Its USDC.B books count as dollars at par in dollar routes while USDC.B holds within 1% of $1.",
+              "Books quoted in USDM1 count as a token's market on Rocky at $1 a USDM1 while their price is "
+              "within 1% of the token's price on the other venues: in Rocky's depth and the token's price, "
+              "not in best execution or the exit table, since Rocky has no USDM1/USDCx market to end in USDCx.",
               "Taker delay and order caps: Rocky's market list states neither (read 4 Dec 2026)."],
     "kora": ["Taker fee: the rate Kora's public API states for each market, read every tick (2.5 bps on all of "
              "them on 23 Nov 2026). No network fee per trade: Kora's own validator pays the network's traffic "

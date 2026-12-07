@@ -178,6 +178,12 @@ UNNAMED = "token not named by any venue we price"
 SECOND_POOL = "a second pool for the same token"
 # Rocky quote asset (upper-cased; the venue mixes cases) -> our token key
 ROCKY_QUOTES = {"USDCX": USDCX, "USDC.B": "USDC.B"}
+# Rocky quote tokens that are dollars with no USDCx market on Rocky to turn them into USDCx (USDM1: five
+# books on 7 Dec 2026, the only Rocky books of cSOL and MOD). Such a book is the token's market on Rocky,
+# priced and deep at $1 a unit, while its own price sits within ``PEGGED_BOOK_GAP`` of the token's price
+# elsewhere; it is never a route, so best execution and the exit table do not see it (founder, 7 Dec 2026)
+ROCKY_PEGGED = {"USDM1"}
+PEGGED_BOOK_GAP = Decimal("0.01")
 # Kora's own 24h volume (its tickers' ``volumeUsd``) counts in its row, its tokens' volume, CC's volume and
 # every total, as Temple's own figure does (founder, 2026-11-23): each venue's volume is what it reports.
 # Its prints on 2026-11-23 were small and fast (median $15 to $117 a trade, eXAU-USDCx about one a
@@ -501,6 +507,10 @@ class Collector:
         self.rocky_cc_book = False  # Rocky's CC-USDCX book read this tick (it joins the CC price and comparisons)
         # Rocky's spot markets with no volume figure this tick (no fresh candle, the ticker's 0 or none)
         self.rocky_unknown: list[str] = []
+        # Rocky's books quoted in a pegged dollar token (USDM1) that hold within 1% of the token's price
+        # elsewhere this tick, {token: {market: (book, quote)}}, and the ones that do not
+        self.rocky_pegged: dict = {}
+        self.rocky_off_peg: list[dict] = []
         # this tick's feeds whose own as-of time was too old to use: a venue (FEED_MAX_AGE_S) or one book,
         # "venue:market" (BOOK_MAX_AGE_S) -> that time, unix (summary.json ``stale_feeds``)
         self.stale_feeds: dict[str, int] = {}
@@ -772,22 +782,72 @@ class Collector:
             d["over_supply"], d["supply"] = over["sides"], over["supply"]
         return d
 
-    async def _rocky_spot(self, books, cc_usd, usdcx_usd) -> tuple[dict, dict, float | None]:
+    async def _rocky_spot(self, books, cc_usd, usdcx_usd, others=()) -> tuple[dict, dict, float | None]:
         """Rocky's dollar-quoted books: per token its quote over every book (depth-weighted, the deepest
         named), the books themselves ({token: {market: (book, quote key)}}, also the markets of the
-        routes inside Rocky, ``_hops``), and Rocky spot volume (None when no market has a figure)."""
+        routes inside Rocky, ``_hops``), and Rocky spot volume (None when no market has a figure).
+        ``others``: Temple's and Kora's per-token quotes of this tick, which a book quoted in a pegged
+        dollar token (``_rocky_pegged``) is checked against; such a book is in the quote, not the routes."""
         self.rocky_books = {}
         self.rocky_unknown = []
+        self.rocky_pegged = {}
+        self.rocky_off_peg = []
         rocky = await self._venue("rocky")
         if rocky is None:
             return {}, {}, None
         try:
-            return await _within(self._rocky_read(rocky, books, cc_usd, usdcx_usd), READ_S, "rocky")
+            return await _within(self._rocky_read(rocky, books, cc_usd, usdcx_usd, others), READ_S, "rocky")
         except Exception as exc:  # noqa: BLE001
             self._drop("rocky", exc)
+            self.rocky_pegged, self.rocky_off_peg = {}, []  # a read that failed publishes none of its books
             return {}, {}, None
 
-    async def _rocky_read(self, rocky, books, cc_usd, usdcx_usd) -> tuple[dict, dict, float | None]:
+    def _elsewhere_usd(self, k, books, cc_usd, others, rocky_found) -> Decimal | None:
+        """A token's Canton price without one Rocky book: its pools that trade, the other venues' books
+        of this tick (``others``: Temple's and Kora's, each {token: {venue: info}}) and Rocky's own dollar
+        books, weighted by depth as ``_prices`` weighs them. None when nothing else prices it."""
+        quotes = [(self._venue_usd(v, p, cc_usd), m.amm_depth_usd(p, cc_usd)) for v, p in books.get(k, {}).items()
+                  if (v, k) not in self.still]
+        quotes += [(Decimal(str(i["price_usd"])), Decimal(str(i["depth_usd"])))
+                   for src in others for i in (src.get(k) or {}).values()]
+        quotes += [(Decimal(str(x["price_usd"])), Decimal(str(x["depth_usd"]))) for x in rocky_found.get(k, [])]
+        return m.weighted_usd(quotes)
+
+    async def _rocky_pegged(self, rocky, markets, books, cc_usd, others, found) -> dict:
+        """Rocky's books quoted in a pegged dollar token (``ROCKY_PEGGED``), by token: each one that is
+        two-sided, fresh and within ``PEGGED_BOOK_GAP`` of the token's price elsewhere, read against
+        ``found`` (the dollar books) before any pegged book joins it, so none vouches for itself. Kept in
+        ``self.rocky_pegged`` for pools.json ``pegged_books``; one left out is named in ``rocky_off_peg``."""
+        out: dict = {}
+        for mk in markets:
+            quote, k = m.key(mk.quote), m.key(mk.base)
+            if quote not in ROCKY_PEGGED or k not in books:
+                continue
+            try:
+                book = await rocky.order_book(mk.symbol, 100)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("rocky book %s: %r", mk.symbol, exc)
+                continue
+            if (book.mid_price is None or book.best_bid.price >= book.best_ask.price
+                    or self._stale_book("rocky", mk.symbol, book)):
+                continue
+            ref = self._elsewhere_usd(k, books, cc_usd, others, found)
+            if not ref or abs(book.mid_price / ref - 1) > PEGGED_BOOK_GAP:
+                self.rocky_off_peg.append({"venue": "rocky", "symbol": mk.symbol, "mid": float(book.mid_price),
+                                           "elsewhere_usd": r(ref, 8) if ref else None})
+                log.info("rocky book %s: %s a %s against %s elsewhere, left out", mk.symbol, book.mid_price,
+                         quote, r(ref, 6) if ref else None)
+                continue
+            bv = m.BookVenue("rocky", mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
+                             tuple((lv.price, lv.size) for lv in book.asks), Decimal(1), m.BOOK_TAKER_FEE["rocky"])
+            self.rocky_pegged.setdefault(k, {})[mk.symbol] = (bv, quote)
+            out.setdefault(k, []).append({
+                "symbol": mk.symbol, "quote": quote, "price_usd": book.mid_price,
+                "depth_usd": self._depth_backed("rocky", mk.symbol, book, k, quote, book.mid_price, Decimal(1)),
+                "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2)})
+        return out
+
+    async def _rocky_read(self, rocky, books, cc_usd, usdcx_usd, others=()) -> tuple[dict, dict, float | None]:
         tickers = {t.symbol: t for t in await rocky.tickers()}
         markets = await rocky.markets()
         # A dollar token is worth its peg here, not its price in Canton's pools: valuing USDC.B at
@@ -832,6 +892,16 @@ class Collector:
                 "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2)})
         if tried and not found:  # every book failed or one-sided: Rocky was not read, not "priced"
             raise ValueError(f"no usable book ({failed} of {tried} failed)")
+        # the books quoted in a pegged dollar token (USDM1): a token's market on Rocky at $1 a unit, never
+        # a route (they stay out of ``kept``). A failure here leaves them out, not Rocky
+        try:
+            pegged = await self._rocky_pegged(rocky, markets, books, cc_usd, others, found)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rocky pegged books: %r", exc)
+            pegged, self.rocky_pegged = {}, {}
+        at_peg = {x["symbol"] for bs in pegged.values() for x in bs}
+        for k, bs in pegged.items():
+            found.setdefault(k, []).extend(bs)
         # a token's depth on Rocky is every one of its books (CBTC: a USDCx and a USDC.B book, each
         # ~$35M within 1%, only the deeper one counted before 2026-10-14); the deepest is named
         out: dict = {}
@@ -852,7 +922,9 @@ class Collector:
         for mk in markets:  # volume over every book, a CBTC-quoted one through the CBTC price
             t, quote, k = tickers.get(mk.symbol), m.key(mk.quote), m.key(mk.base)
             q_usd = quote_usd.get(quote) or (Decimal(str(out[quote]["price_usd"])) if quote in out else None)
-            if not q_usd and quote in m.STABLES and k in out:
+            if mk.symbol in at_peg:  # read this tick and within 1% of the token's price elsewhere
+                q_usd = Decimal(1)
+            elif not q_usd and quote in m.STABLES and k in out:
                 # a dollar token we price no Rocky book in (USDM1: CBTC/USDM1 from 23 Oct 2026, $1.4M
                 # missed that week) counts at $1 while the book's own last price puts it within 1% of
                 # the peg; its Canton pool price is no guide (USDM1's pool sat untraded for days). The
@@ -1864,7 +1936,7 @@ class Collector:
         self.cc_at = {v: p.mid * usdcx_usd for v, p in cc_markets.items()
                       if isinstance(p, m.CCBook) or 2 * p.cc_reserve * cc_usd >= MIN_MARKET_USD}
 
-        ob, ob_books, rocky_spot_vol = await self._rocky_spot(books, cc_usd, usdcx_usd)
+        ob, ob_books, rocky_spot_vol = await self._rocky_spot(books, cc_usd, usdcx_usd, (t_ob, k_ob))
         for src in (t_ob, k_ob):
             for k, v in src.items():
                 ob.setdefault(k, {}).update(v)
@@ -1989,6 +2061,12 @@ class Collector:
             # ``over_supply``: its sides that show more than exists (supply.py), out of depth and exit
             "books": {k: {name: self._book_json(b, q) for name, (b, q) in vs.items()} for k, vs in ob_books.items()}
             | ({CC: _cc_books_json(self, cc_books)} if cc_books else {}),
+            # books quoted in a dollar token their venue has no USDCx market for (Rocky's USDM1 books): a
+            # token's market there at $1 a unit while its price holds within 1% of the token's price
+            # elsewhere, in its depth and its venue's; no route takes them, so they are not under ``books``
+            "pegged_books": {k: {name: self._book_json(b, q) for name, (b, q) in vs.items()}
+                             for k, vs in self.rocky_pegged.items()},
+            "pegged_left_out": list(self.rocky_off_peg),
             # pools of two other tokens a route can take (named, priced the venue's way: m.venue_hops)
             "other_pools": [{"venue": o["venue"], "a": m.key(o["a"]), "b": m.key(o["b"]), "ra": str(o["ra"]),
                              "rb": str(o["rb"]), "formula": o["formula"], "fee": str(o["fee"]),

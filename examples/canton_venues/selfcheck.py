@@ -786,7 +786,7 @@ def _tables_coverage(s: dict, r: Result) -> None:
         need: dict[str, set[str]] = {}
         for k, vs in (pools.get("pools") or {}).items():
             need.setdefault(k, set()).update(vs)
-        for k, books in (pools.get("books") or {}).items():
+        for k, books in [*(pools.get("books") or {}).items(), *(pools.get("pegged_books") or {}).items()]:
             if k != "CC":
                 need.setdefault(k, set()).update(b.get("venue") for b in books.values())
         for k, vs in sorted(need.items()):
@@ -897,7 +897,7 @@ def _venue_depths(pools: dict, lp: dict, venues: dict | None = None) -> tuple[di
     k1: dict[str, int] = {}
     whole: dict[str, float] = {}
     read: dict[str, set] = {}
-    for mk in (pools.get("books") or {}).values():
+    for mk in [*(pools.get("books") or {}).values(), *(pools.get("pegged_books") or {}).values()]:
         for b in (mk or {}).values():
             d = _book_depth_1pct(b)
             if d is None:
@@ -1824,7 +1824,7 @@ def _exit_consistent(row: dict, r: Result) -> None:
 
 
 def _books_sorted(pools: dict, r: Result) -> None:
-    for k, books in (pools.get("books") or {}).items():
+    for k, books in [*(pools.get("books") or {}).items(), *(pools.get("pegged_books") or {}).items()]:
         for name, b in books.items():
             try:
                 bids = [float(p) for p, _ in b.get("bids") or []]

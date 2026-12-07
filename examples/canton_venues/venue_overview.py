@@ -457,7 +457,9 @@ def context(data: dict, all_facts: dict, t: int) -> dict:
         price["CC"] = cc_usd
     rows = {r["id"]: r for r in (data.get("venues") or {}).get("venues") or []}
     books: dict[str, list[dict]] = {}
-    for key, mk in (pools_doc.get("books") or {}).items():
+    # ``pegged_books``: quoted in a dollar token with no USDCx market on the venue (Rocky's USDM1 books),
+    # a market and depth of the venue like any other, in no route
+    for key, mk in [*(pools_doc.get("books") or {}).items(), *(pools_doc.get("pegged_books") or {}).items()]:
         for b in (mk or {}).values():
             try:  # one book that will not read is left out, named in the log, not every venue's Overview
                 st = book_stats(b)

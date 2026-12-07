@@ -57,7 +57,7 @@
     {
       "name": "pools",
       "url": "https://cantonvenues.com/api/v1/pools.json",
-      "about": "raw reserves of every CC pool, the pools of two other tokens a route can take, and order-book levels per venue, the inputs every quote is computed from; not_trading lists pools whose reserves stood still while their price left the market (in no price or comparison)"
+      "about": "raw reserves of every CC pool, the pools of two other tokens a route can take, and order-book levels per venue, the inputs every quote is computed from; not_trading lists pools whose reserves stood still while their price left the market (in no price or comparison); pegged_books are order books quoted in a dollar token their venue has no USDCx market for (Rocky's USDM1 books), counted in a token's price and depth at $1 a unit while they hold within 1% of the token's price elsewhere and in no route"
     },
     {
       "name": "perps",
