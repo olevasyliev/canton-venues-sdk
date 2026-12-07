@@ -677,7 +677,7 @@ function renderTop() {
   const ccv = s.cc_24h || {}, ccVen = Object.entries(ccv.venues || {});
   const ccSplit = ccVen.map(([v, x]) => `${V[v] || v}: ${x != null ? money(x) : v === "oneswap" ? "publishes no volume" : "not read"}`).join(", ");
   $("cards").innerHTML = `
-    <div class="card"><h3><span class="name" style="font-size:14px">${icon(ccTok, 20)}Canton Coin</span>${chg(s.cc_change_24h)}</h3>
+    <div class="card"><h3><span class="name" style="font-size:14px">${icon(ccTok, 20)}Canton Coin</span>${chg(s.cc_change_24h)} <a href="#t/CC">More</a></h3>
       <div class="big num">${price(s.cc_usd)}</div>
       <div class="muted" style="margin-bottom:8px">On Canton DEXes. Global markets: ${price(s.cc_global_usd)}</div>
       <div class="row two"><span class="muted" title="Every market with CC on one side, on every DEX we read">CC volume 24h, all CC pairs</span><b class="num" title="${esc(ccSplit)}">${money(ccv.volume_usd)}</b></div>
@@ -702,6 +702,23 @@ function chips(t) {
 const noChange = (t) => t.traded_24h === false ? "no trade in 24h" : "no price 24h ago";
 
 /* ---------- token table ---------- */
+// Canton Coin leads the table whatever the sort: the other side of every pool has no row in tokens.json,
+// so its figures come from summary.json
+function ccRow() {
+  const s = D.summary; if (!s || s.cc_usd == null) return "";
+  const p = premOf("CC")?.premium ?? null, vol = s.cc_24h || {};
+  const on = Object.keys(vol.venues || {}).filter((v) => vol.venues[v] != null || v === "oneswap");
+  return `<tr class="click" data-key="CC" title="Canton Coin: open its page"><td class="l rank num"></td>
+        <td class="l"><span class="name">${icon({ symbol: "CC", image: s.cc_image })}CC</span></td>
+        <td class="num">${price(s.cc_usd)}</td>
+        <td class="num">${chg(s.cc_change_24h)}</td>
+        <td class="num hide-sm">${s.cc_change_7d == null ? "" : chg(s.cc_change_7d)}</td>
+        <td class="num hide-sm" title="Dollars that trade within 1% of the price on every CC/USDCx market, bids and asks together">${s.cc_depth_1pct_usd == null ? "" : money(s.cc_depth_1pct_usd)}</td>
+        <td class="num hide-sm" title="Every market with CC on one side">${money(vol.volume_usd)}</td>
+        <td class="l hide-sm"><span class="venuechips">${on.map((v) => `<span class="vchip">${V[v] || v}</span>`).join("")}</span></td>
+        <td class="num hide-sm ${p == null ? "flat" : tone(p)}" style="font-weight:600">${p == null ? "–" : pct(p)}</td>
+        <td class="hide-sm" style="width:150px">${(s.cc_spark_7d || []).length ? spark(s.cc_spark_7d, 136, 44) : ""}</td></tr>`;
+}
 function renderTable() {
   const rows = (D.tokens?.tokens || []).filter((t) => (t.liquidity_usd || 0) >= 1000).map((t) => ({ ...t, premium: premOf(t.key)?.premium ?? null }));
   const k = S.sort, sgn = S.dir === "asc" ? 1 : -1;
@@ -711,7 +728,7 @@ function renderTable() {
     return (x - y) * sgn;
   });
   const th = (key, label, cls = "", tip = "") => `<th class="${cls}"${tip ? ` title="${esc(tip)}"` : ""}><button class="sort" data-sort="${key}" data-on="${S.sort === key ? 1 : 0}" data-dir="${S.dir}">${label}</button></th>`;
-  $("tokentable").innerHTML = `<thead><tr><th class="l rank">#</th><th class="l">Name</th>${th("price_usd", "Price")}${th("change_24h", "24h %")}${th("change_7d", "7d %", "hide-sm")}${th("depth_1pct_usd", "Depth ±1%", "hide-sm", "Dollars that trade within 1% of the market price on every venue that trades it, bids and asks together. Pools marked not trading are left out.")}${th("volume_24h_usd", "Volume (24h)", "hide-sm")}<th class="l hide-sm">Venues</th>${th("premium", "Premium", "hide-sm")}<th class="hide-sm">Last 7 days</th></tr></thead><tbody>` +
+  $("tokentable").innerHTML = `<thead><tr><th class="l rank">#</th><th class="l">Name</th>${th("price_usd", "Price")}${th("change_24h", "24h %")}${th("change_7d", "7d %", "hide-sm")}${th("depth_1pct_usd", "Depth ±1%", "hide-sm", "Dollars that trade within 1% of the market price on every venue that trades it, bids and asks together. Pools marked not trading are left out.")}${th("volume_24h_usd", "Volume (24h)", "hide-sm")}<th class="l hide-sm">Venues</th>${th("premium", "Premium", "hide-sm")}<th class="hide-sm">Last 7 days</th></tr></thead><tbody>` + ccRow() +
     rows.map((t, i) => {
       const p = t.premium;
       return `<tr class="click" data-key="${esc(t.key)}"><td class="l rank num">${i + 1}</td>
@@ -953,18 +970,57 @@ function refWhy(key) {
   const a = (D.premium?.assets || []).find((x) => x.key === key);
   return a && a.status && a.status !== "ok" ? a.status : "no outside market we read";
 }
-/* Canton Coin has no row in tokens.json (every pool is against it): its own short view */
+/* Canton Coin has no row in tokens.json (every pool is against it). Its page is built from the summary,
+   its premium row and the CC/USDCx comparison; the history and what sells for USDCx load on demand */
+let exitLoading = null;
+function loadExit() {
+  if (D.exit || exitLoading) return exitLoading;
+  const again = () => { if (location.hash.toUpperCase() === "#T/CC") renderToken(); };
+  exitLoading = get("exit").then((x) => { D.exit = x; again(); }).catch(() => { D.exitFailed = true; again(); });
+  return exitLoading;
+}
 function renderCC(view) {
-  const s = D.summary, ccv = s.cc_24h || {}, ven = Object.entries(ccv.venues || {});
+  const s = D.summary, ccv = s.cc_24h || {}, vol = ccv.venues || {};
+  const prem = premOf("CC"), pair = (D.execution?.pairs || []).find((p) => p.key === "USDCX") || {};
+  const cap = (D.exit?.tokens || []).find((t) => t.key === "CC")?.capacity_usd?.["1pct"];
+  const h = D.history, usd = h?.usd?.CC || [];
+  const wait = D.exitFailed ? '<span class="muted" style="font-size:14px">not read now</span>' : '<span class="muted" style="font-size:14px">loading…</span>';
+  const venues = [...new Set([...(pair.venues || []), ...Object.keys(vol)])].sort((x, y) => (vol[y] || 0) - (vol[x] || 0));
+  const first = usd.findIndex((v) => v != null), since = h && first >= 0 ? utcDay(h.t[first]) : null;
+  const ch7 = s.cc_change_7d ?? null, dep = s.cc_depth_by_venue || {};
   document.title = "CC price on Canton DEXes · Canton Venues";
   view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a>
     <div class="tvhead">${icon({ symbol: "CC", image: s.cc_image }, 36)}<h1>CC</h1><span class="vchip">Canton Coin</span></div>
     <div class="tvprice"><span class="big num">${price(s.cc_usd)}</span>${chg(s.cc_change_24h)}<span class="muted">24h</span></div>
     <p class="sub" style="margin:4px 0 0">On Canton DEXes: every CC/USDCx pool and the CC/USDCx order books of Temple and Kora, weighted by what each can trade within 1% of its own price. Global markets: ${price(s.cc_global_usd)}.</p>
-    <div class="panel" style="margin-top:16px"><h3>CC volume, 24h, every CC pair</h3><table class="mini"><tbody>
-      ${ven.map(([v, x]) => `<tr><td class="l" style="color:${VC[v]};font-weight:700">${V[v] || v}</td><td class="num">${x != null ? money(x) : v === "oneswap" ? "publishes no volume" : "not read"}</td></tr>`).join("")}
-      <tr><td class="l"><b>All</b></td><td class="num"><b>${money(ccv.volume_usd)}</b></td></tr></tbody></table>
+    <div class="stats six">
+      <div class="stat"><div class="k">7d change</div><div class="v">${ch7 == null ? `<span class="muted" title="no price 7 days ago">–</span>` : chg(ch7)}</div></div>
+      <div class="stat" title="Dollars that trade within 1% of the price on every CC/USDCx market, bids and asks together"><div class="k">Depth ±1%</div><div class="v num">${s.cc_depth_1pct_usd == null ? "–" : money(s.cc_depth_1pct_usd)}</div></div>
+      <div class="stat" title="The largest sale of CC for USDCx that every venue together takes within 1% of the market price, fees included"><div class="k">Sells within 1%</div><div class="v num">${cap ? money(cap.all_venues) : wait}</div></div>
+      <div class="stat" title="Every market with CC on one side, on every DEX we read. Each venue's own 24h figure; OneSwap publishes none"><div class="k">Volume (24h)</div><div class="v num">${money(ccv.volume_usd)}</div></div>
+      <div class="stat"><div class="k">${prem ? "vs " + esc(prem.reference) : "Outside reference"}</div><div class="v ${prem ? tone(prem.premium) : "flat"}">${prem ? pct(prem.premium) : `<span class="muted" style="font-size:14px">${esc(refWhy("CC"))}</span>`}</div></div>
+      <div class="stat" title="Venues with a CC/USDCx market we read"><div class="k">Venues</div><div class="v">${(pair.venues || []).length || "–"}</div></div>
+    </div>
+    <div class="grid2">
+      <div class="panel"><h3>Price</h3><p class="sub">Our own five-minute samples of the Canton price${since ? `, since ${since}` : ""}.</p><div class="tchart" id="tvprice"></div></div>
+      <div class="panel"><h3>Premium to the outside price</h3><p class="sub">Canton price over ${prem ? esc(prem.reference) : "global CC markets"}, five-minute samples.</p><div class="tchart" id="tvprem"></div></div>
+    </div>
+    <div class="panel" style="margin-top:16px"><h3>By venue</h3>
+      <div class="tablewrap"><table class="mini"><thead><tr><th class="l">Venue</th><th title="The venue's own CC/USDCx price, in USDCx">CC/USDCx</th><th title="The venue's CC price over global CC markets">Premium</th><th title="Dollars that trade within 1% of the venue's own CC/USDCx price, bids and asks together">Depth ±1%</th><th title="The largest sale of CC for USDCx the venue takes within 1% of the market price, fees included">Sells within 1%</th><th title="Every market with CC on one side; the venue's own 24h figure">Volume (24h), every CC pair</th></tr></thead><tbody>
+      ${venues.map((v) => `<tr><td class="l" style="color:${VC[v]};font-weight:700">${V[v] || v}${pair.books?.[v] ? ` <span class="muted" style="font-weight:400">${esc(String(pair.books[v].market).replace("-", "/").replace(/USDCX$/, "USDCx"))} book</span>` : ""}</td><td class="num">${pair.mid?.[v] == null ? "–" : price(pair.mid[v])}</td><td class="num ${tone(prem?.premium_by_venue?.[v])}">${pct(prem?.premium_by_venue?.[v])}</td><td class="num">${dep[v] == null ? "–" : money(dep[v])}</td><td class="num">${cap ? (cap.by_venue?.[v] == null ? "–" : money(cap.by_venue[v])) : wait}</td><td class="num">${vol[v] != null ? money(vol[v]) : v === "oneswap" ? '<span class="muted">publishes no volume</span>' : '<span class="muted">not read</span>'}</td></tr>`).join("")}
+      <tr><td class="l"><b>All</b></td><td></td><td class="num ${tone(prem?.premium)}"><b>${pct(prem?.premium)}</b></td><td class="num"><b>${s.cc_depth_1pct_usd == null ? "" : money(s.cc_depth_1pct_usd)}</b></td><td class="num"><b>${cap ? money(cap.all_venues) : ""}</b></td><td class="num"><b>${money(ccv.volume_usd)}</b></td></tr>
+      </tbody></table></div>
       <p style="margin:14px 0 0"><a href="#execution" data-compare="USDCX">Compare every venue for CC/USDCx →</a></p></div>`;
+  if (!D.exit && !D.exitFailed) loadExit();
+  if (!h) {
+    for (const id of ["tvprice", "tvprem"]) $(id).innerHTML = '<p class="empty">Loading history…</p>';
+    loadHistory();
+  } else {
+    const series = (col) => h.t.map((tt, i) => [tt * 1000, col[i]]).filter((p) => p[1] != null);
+    lineChart("tvprice", series(usd), (v) => price(v));
+    lineChart("tvprem", series(h.premium?.CC || []), (v) => pct(v), { zero: true, color: "var(--accent)", empty: "History starts with the first samples; check back in an hour." });
+  }
+  window.scrollTo(0, 0);
 }
 function renderToken() {
   const want = decodeURIComponent(location.hash.slice(3)).toUpperCase();

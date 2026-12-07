@@ -37,6 +37,10 @@ REFERENCES = {
     # $2,486. So it is measured against ETH, as cETH is, and says nothing of who issues it
     "BETH": ("ethereum", "ETH"),
     "CBTC": ("bitcoin", "BTC"),
+    # BitSafe's CHYPE (trading from 1 Dec 2026) is redeemable one for one for HYPE (its own post, 7 Dec).
+    # Against Hyperliquid's five-minute candles our 1,926 readings of 1-7 Dec sat a median 0.11% from
+    # HYPE, 93% of them within 0.5% and the widest 1.85%: a premium, as cETH's and CBTC's are
+    "CHYPE": ("hyperliquid", "HYPE"),
     "EXAU": ("spot:XAU", "gold spot"),
     "EXAG": ("spot:XAG", "silver spot"),
 }
@@ -139,6 +143,13 @@ def token_usd(pools: list[VenuePool], cc_in_usd: Decimal) -> Decimal:
 # === order-book venues =====================================================
 
 DEPTH_BAND = Decimal("0.01")  # depth is what trades within 1% of a venue's own mid
+
+
+def cc_depths_usd(markets: dict, usdcx_usd: Decimal) -> dict[str, Decimal]:
+    """Dollars each CC/USDCx market can trade within 1% of its own mid, bids and asks together: the
+    weights of ``cc_price_usd``, published as CC's depth (summary.json ``cc_depth_1pct_usd``)."""
+    return {v: p.depth_usd() if isinstance(p, CCBook) else amm_depth_usd(p, p.mid * usdcx_usd)
+            for v, p in markets.items()}
 
 
 def book_depth_usd(bids, asks, mid: Decimal, quote_usd: Decimal, band: Decimal = DEPTH_BAND) -> Decimal:

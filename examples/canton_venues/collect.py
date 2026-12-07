@@ -112,6 +112,10 @@ FEED_MAX_AGE_S = 2 * 3600
 # checked live on a busy and an idle market; Temple's 4 Oct fixture is 1 s after its newest order)
 BOOK_MAX_AGE_S = 600
 HISTORY_KEEP_S = 8 * 24 * 3600
+# Cantex's hourly candles give a token's 24h/7d change and chart only where its Cantex pool holds at least
+# this share of the token's depth within 1% (``_token_row``); on 7 Dec 2026 every token was either at 1.1%
+# or under, or at 40% or over
+CANDLES_MIN_SHARE = 0.25
 DESK_KEEP = 400
 LLAMA = "https://api.llama.fi"
 GECKO = "https://api.coingecko.com/api/v3/simple/price"
@@ -1852,6 +1856,7 @@ class Collector:
         cc_markets = self._still_cc_markets(cc_markets, candidates, usdcx_usd, now)
         cc_usd = m.cc_price_usd(cc_markets, usdcx_usd)
         self.cc_usd_last = cc_usd
+        self.cc_depth = m.cc_depths_usd(cc_markets, usdcx_usd)  # what that price was weighed by
         # a venue's tokens are valued through its own CC/USDCx market only when that market holds $1K or
         # more: a $47 pool 20% off moved every price on its venue 20% (replay, 2026-10-15). A CC book is
         # kept whatever its size: a book venue has no pools to value through it, so its entry shows only
@@ -2315,9 +2320,19 @@ class Collector:
             vol += sum(v for k, v in tc_vol.items()
                        if k.upper().replace("TC ", "").replace(" LP", "") in
                        (f"CC/{sym}", f"{sym}/CC"))
-        src = series.get(sym) or own.get(sym) or []
+        # Cantex's candles speak for a token only where Cantex is a real part of its market. On 7 Dec 2026
+        # its pool held 1% or less of the depth of SBC, CBTC, cSOL, eXAU, BETH, cETH and CHYPE, yet their
+        # 24h change and chart were that pool's: CHYPE read -2.71% and drew $62 under a $58.33 price that
+        # had moved -6.72% (the pool stood 5.2% over the market), cSOL -1.81% against -3.54%. Elsewhere,
+        # and for a token we have sampled ourselves, the series is our own five-minute Canton price
+        cx = venues.get("cantex")
+        depth = sum(x["depth_1pct_usd"] or 0 for x in venues.values() if "not_trading_since" not in x)
+        by_cantex = (cx is not None and "not_trading_since" not in cx
+                     and (cx["depth_1pct_usd"] or 0) >= CANDLES_MIN_SHARE * depth)
+        candles = series.get(sym) if by_cantex or not own.get(sym) else None
+        src = candles or own.get(sym) or []
         week = [(t, v) for t, v in src if t >= now_ms - 7 * 86400_000]
-        if sym not in series:  # own samples every 5 min: the last of each hour, so 168 points span
+        if not candles:  # own samples every 5 min: the last of each hour, so 168 points span
             hourly: dict[int, tuple] = {}  # the week (its last 168 samples were 14 hours)
             for t, v in week:
                 hourly[t // 3_600_000] = (t, v)
@@ -2356,7 +2371,7 @@ class Collector:
             "traded_24h": traded,
             "change_24h": None if quiet else r(m.change(src, now_ms, 86400_000)),
             "change_7d": r(m.change(src, now_ms, 7 * 86400_000)),
-            "history_source": "cantex candles" if sym in series else "own samples",
+            "history_source": "cantex candles" if candles else "own samples",
             # how much of it exists by its own registry, that amount's value at our price, and the 24h volume
             # as a share of that value (supply.issued; added 4 Dec 2026)
             **supply.issued((self.supply.get("supply") or {}).get(sym), (self.supply.get("asof") or {}).get(sym),
@@ -2679,12 +2694,21 @@ class Collector:
                      else series.get(CC) or own_cc)
         volume_cc, swaps = _num(cx_volume.get("volume_cc")), _num(cx_volume.get("swap_count"))
         llama = self.slow.get("llama")
+        # CC has no row in tokens.json (every pool is against it), so what a token row carries for the
+        # table and its page is here: the 7d change, the depth its price is weighed by (each CC/USDCx
+        # market within 1% of its own mid, bids and asks together) and the week as the last of each hour
+        hourly = {t // 3_600_000: v for t, v in cc_series if t >= now_ms - 7 * 86400_000}
+        depth = getattr(self, "cc_depth", None) or {}
         return {
             "t": now,
             "took_s": round(took, 1),
             "status": "ok",
             "cc_usd": r(cc_usd, 8),
             "cc_change_24h": r(m.change(cc_series, now_ms, 86400_000)),
+            "cc_change_7d": r(m.change(cc_series, now_ms, 7 * 86400_000)),
+            "cc_depth_1pct_usd": r(sum(depth.values()), 2) if depth else None,
+            "cc_depth_by_venue": {v: r(d, 2) for v, d in sorted(depth.items(), key=lambda kv: -kv[1])},
+            "cc_spark_7d": [round(v, 8) for _, v in sorted(hourly.items())][-168:],
             "cc_global_usd": r(_gecko_usd(gecko, "canton-network", now), 8),
             "cc_image": self.slow.get("images", {}).get(CC),
             # CC's 24h volume on every DEX we read, per venue (``_cc_volume``): the home page's CC card

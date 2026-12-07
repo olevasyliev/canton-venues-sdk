@@ -18,7 +18,7 @@ and four adapter interfaces, all with a shared `VenueError` hierarchy.
   off unless the adapter is built with `trading=True`, so a market-data reader
   holding the same key can never place an order.
 
-Eight venues, four market structures, one client:
+Nine venues, four market structures, one client:
 
 | Adapter | Venue | Shape | Surface |
 |---|---|---|---|
@@ -26,6 +26,7 @@ Eight venues, four market structures, one client:
 | `CantexAdapter` | [Cantex](https://cantex.io/) | spot AMM | read + swap, mainnet |
 | `CantexPublicData` | [Cantex](https://cantex.io/) | spot AMM | keyless reserves, volume, candles and tickers, mainnet |
 | `RockyAdapter` | [Rocky](https://rocky.exchange/) | spot and perp order books | market data, mainnet, no key |
+| `KoraAdapter` | [Kora](https://kora.trade/) | spot order books | keyless markets with their fees, tickers, depth, trades and candles, mainnet |
 | `TradecraftAdapter` | [Tradecraft](https://tradecraft.fi/) | spot AMM | read + pricing, mainnet |
 | `OneSwapPublicData` | [OneSwap](https://oneswap.cc/) | spot AMM | keyless reserves, mainnet |
 | `PoolPartyPublicData` | [Pool Party](https://cantonwallet.com/) | spot AMM | keyless reserves and volume, mainnet |
