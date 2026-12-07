@@ -5,6 +5,8 @@ elsewhere, and it is in no route: Rocky has no USDM1/USDCx market to end a sale 
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 import time
 from decimal import Decimal
@@ -16,6 +18,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "canton_venues"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import collect  # noqa: E402
+import model as m  # noqa: E402
 import selfcheck  # noqa: E402
 import venue_overview as vo  # noqa: E402
 import venue_pages as vp  # noqa: E402
@@ -101,3 +105,61 @@ def test_a_usdm1_book_is_judged_against_the_other_markets_not_against_itself(tmp
     rocky = _row(out, "CBTC")["venues"]["rocky"]
     assert "books" not in rocky and rocky["market"] == "CBTC-USDCX"
     assert [x["symbol"] for x in out["pools"]["pegged_left_out"]] == ["CBTC-USDM1"]
+
+
+# --- what the 1% check reads as "the token's price elsewhere" -----------------------------------
+# Live on 7 Dec 2026, 20:31 UTC: MOD on Cantex's trading pool 1.0104, on Tradecraft's pool 1.040 (marked
+# not trading), on Rocky's MOD/USDM1 book 1.0105. The check weighed both pools, read 1.028 and left
+# the book out: this tick's not-trading marks are made after Rocky is read.
+
+CC_USD = D("0.07")
+
+
+def _pool(venue: str, tok: str) -> m.VenuePool:
+    """A MOD pool holding 2,000 CC against ``tok`` MOD: MOD at 140 / ``tok`` dollars."""
+    fee = D("0.003")
+    return m.VenuePool(venue, "MOD", D(2000), D(tok), fee, D("0.9"), m.FORMULAS[venue](D(2000), D(tok), fee), venue, fee)
+
+
+@pytest.fixture
+def mod(tmp_path):
+    c = collect.Collector(tmp_path / "www")
+    asyncio.run(c.http.aclose())
+    return c, {"MOD": {"cantex": _pool("cantex", "138.56"), "tradecraft": _pool("tradecraft", "134.62")}}
+
+
+def test_a_pool_that_stood_still_is_no_witness_while_another_trades(mod):
+    c, books = mod
+    assert float(c._elsewhere_usd("MOD", books, CC_USD, (), {}, {"tradecraft:CC/MOD"})) == pytest.approx(1.0104, abs=2e-4)
+    assert float(c._elsewhere_usd("MOD", books, CC_USD, (), {})) == pytest.approx(1.025, abs=2e-3)  # both trading
+
+
+def test_a_pool_marked_not_trading_last_tick_is_no_witness_even_when_every_pool_stood_still(mod):
+    c, books = mod
+    c.still_prev = {("tradecraft", "MOD"): {"pair": "CC/MOD", "since": 1, "gap": 0.03}}
+    both = {"cantex:CC/MOD", "tradecraft:CC/MOD"}
+    assert float(c._elsewhere_usd("MOD", books, CC_USD, (), {}, both)) == pytest.approx(1.0104, abs=2e-4)
+
+
+def test_pools_that_all_stood_still_and_carry_no_mark_are_the_witnesses_left(mod):
+    c, books = mod
+    both = {"cantex:CC/MOD", "tradecraft:CC/MOD"}
+    assert float(c._elsewhere_usd("MOD", books, CC_USD, (), {}, both)) == pytest.approx(1.025, abs=2e-3)
+
+
+def test_a_book_elsewhere_outweighs_a_standing_pool(mod):
+    c, books = mod
+    temple = {"MOD": {"temple": {"price_usd": 1.0100, "depth_usd": 50_000.0}}}
+    got = c._elsewhere_usd("MOD", books, CC_USD, (temple,), {}, {"tradecraft:CC/MOD"})
+    assert float(got) == pytest.approx(1.0100, abs=1e-4)  # $50K of book against a pool's few dollars
+
+
+def test_a_quiet_pool_does_not_drop_the_book_it_is_the_only_witness_of(tmp_path, monkeypatch):
+    # eXAG's only other market, Cantex's pool, has not traded for three hours: still the price to hold to
+    now = int(time.time())
+    state = tmp_path / "www-state"
+    state.mkdir()
+    (state / "pools_still.json").write_text(json.dumps({"cantex:CC/EXAG": ["200000/418", now - 3 * 3600, now - 300]}))
+    out = _tick(tmp_path, monkeypatch, optional={"rocky": _rocky({"EXAG-USDM1": ("eXAG", "USDM1", "56.10", "0")})})
+    assert _row(out, "EXAG")["venues"]["rocky"]["market"] == "EXAG-USDM1" and out["pools"]["pegged_left_out"] == []
+

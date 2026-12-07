@@ -488,6 +488,7 @@ class Collector:
         if (inst := load_json(self.state / "cc_instrument.json", None)) and {"admin", "id"} <= set(inst):
             self.cc_inst = Instrument(inst["admin"], inst["id"])
         self.still: dict[tuple[str, str], dict] = {}
+        self.still_prev: dict[tuple[str, str], dict] = {}  # the tick before's, kept while this one's are made
         # each token's total supply from its own registry ({"t", "supply": {key: amount}}, supply.py), kept
         # on disk so a restart does not count a book that shows more than exists until the next hourly read
         self.supply: dict = load_json(self.state / "supply.json", {"t": 0, "supply": {}})
@@ -782,7 +783,7 @@ class Collector:
             d["over_supply"], d["supply"] = over["sides"], over["supply"]
         return d
 
-    async def _rocky_spot(self, books, cc_usd, usdcx_usd, others=()) -> tuple[dict, dict, float | None]:
+    async def _rocky_spot(self, books, cc_usd, usdcx_usd, others=(), standing=()) -> tuple[dict, dict, float | None]:
         """Rocky's dollar-quoted books: per token its quote over every book (depth-weighted, the deepest
         named), the books themselves ({token: {market: (book, quote key)}}, also the markets of the
         routes inside Rocky, ``_hops``), and Rocky spot volume (None when no market has a figure).
@@ -796,24 +797,30 @@ class Collector:
         if rocky is None:
             return {}, {}, None
         try:
-            return await _within(self._rocky_read(rocky, books, cc_usd, usdcx_usd, others), READ_S, "rocky")
+            return await _within(self._rocky_read(rocky, books, cc_usd, usdcx_usd, others, standing), READ_S, "rocky")
         except Exception as exc:  # noqa: BLE001
             self._drop("rocky", exc)
             self.rocky_pegged, self.rocky_off_peg = {}, []  # a read that failed publishes none of its books
             return {}, {}, None
 
-    def _elsewhere_usd(self, k, books, cc_usd, others, rocky_found) -> Decimal | None:
-        """A token's Canton price without one Rocky book: its pools that trade, the other venues' books
-        of this tick (``others``: Temple's and Kora's, each {token: {venue: info}}) and Rocky's own dollar
-        books, weighted by depth as ``_prices`` weighs them. None when nothing else prices it."""
-        quotes = [(self._venue_usd(v, p, cc_usd), m.amm_depth_usd(p, cc_usd)) for v, p in books.get(k, {}).items()
-                  if (v, k) not in self.still]
-        quotes += [(Decimal(str(i["price_usd"])), Decimal(str(i["depth_usd"])))
-                   for src in others for i in (src.get(k) or {}).values()]
-        quotes += [(Decimal(str(x["price_usd"])), Decimal(str(x["depth_usd"]))) for x in rocky_found.get(k, [])]
-        return m.weighted_usd(quotes)
+    def _elsewhere_usd(self, k, books, cc_usd, others, rocky_found, standing=()) -> Decimal | None:
+        """A token's Canton price without one Rocky book: its pools, the other venues' books of this tick
+        (``others``: Temple's and Kora's, each {token: {venue: info}}) and Rocky's own dollar books,
+        weighted by depth as ``_prices`` weighs them. None when nothing else prices it.
 
-    async def _rocky_pegged(self, rocky, markets, books, cc_usd, others, found) -> dict:
+        A pool marked not trading at the last tick is no witness (this tick's marks come after Rocky is
+        read), and one whose reserves have stood still (``standing``: "venue:CC/token") is one only when
+        nothing that trades prices the token: on 7 Dec 2026 MOD read 1.028 here, Cantex's trading pool at
+        1.0104 with Tradecraft's standing one at 1.040, and Rocky's MOD/USDM1 book at 1.0105 was left out."""
+        pools = [(f"{v}:{CC}/{k}" in standing, (self._venue_usd(v, p, cc_usd), m.amm_depth_usd(p, cc_usd)))
+                 for v, p in books.get(k, {}).items() if (v, k) not in self.still_prev]
+        live = [q for stood, q in pools if not stood]
+        live += [(Decimal(str(i["price_usd"])), Decimal(str(i["depth_usd"])))
+                 for src in others for i in (src.get(k) or {}).values()]
+        live += [(Decimal(str(x["price_usd"])), Decimal(str(x["depth_usd"]))) for x in rocky_found.get(k, [])]
+        return m.weighted_usd(live) or m.weighted_usd([q for _, q in pools])
+
+    async def _rocky_pegged(self, rocky, markets, books, cc_usd, others, found, standing=()) -> dict:
         """Rocky's books quoted in a pegged dollar token (``ROCKY_PEGGED``), by token: each one that is
         two-sided, fresh and within ``PEGGED_BOOK_GAP`` of the token's price elsewhere, read against
         ``found`` (the dollar books) before any pegged book joins it, so none vouches for itself. Kept in
@@ -831,7 +838,7 @@ class Collector:
             if (book.mid_price is None or book.best_bid.price >= book.best_ask.price
                     or self._stale_book("rocky", mk.symbol, book)):
                 continue
-            ref = self._elsewhere_usd(k, books, cc_usd, others, found)
+            ref = self._elsewhere_usd(k, books, cc_usd, others, found, standing)
             if not ref or abs(book.mid_price / ref - 1) > PEGGED_BOOK_GAP:
                 self.rocky_off_peg.append({"venue": "rocky", "symbol": mk.symbol, "mid": float(book.mid_price),
                                            "elsewhere_usd": r(ref, 8) if ref else None})
@@ -847,7 +854,7 @@ class Collector:
                 "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2)})
         return out
 
-    async def _rocky_read(self, rocky, books, cc_usd, usdcx_usd, others=()) -> tuple[dict, dict, float | None]:
+    async def _rocky_read(self, rocky, books, cc_usd, usdcx_usd, others=(), standing=()) -> tuple[dict, dict, float | None]:
         tickers = {t.symbol: t for t in await rocky.tickers()}
         markets = await rocky.markets()
         # A dollar token is worth its peg here, not its price in Canton's pools: valuing USDC.B at
@@ -895,7 +902,7 @@ class Collector:
         # the books quoted in a pegged dollar token (USDM1): a token's market on Rocky at $1 a unit, never
         # a route (they stay out of ``kept``). A failure here leaves them out, not Rocky
         try:
-            pegged = await self._rocky_pegged(rocky, markets, books, cc_usd, others, found)
+            pegged = await self._rocky_pegged(rocky, markets, books, cc_usd, others, found, standing)
         except Exception as exc:  # noqa: BLE001
             log.warning("rocky pegged books: %r", exc)
             pegged, self.rocky_pegged = {}, {}
@@ -1924,7 +1931,7 @@ class Collector:
         cc_books = {v: b for v, b in (("temple", temple_cc_book), ("kora", kora_cc_book), ("rocky", rocky_cc_book))
                     if b is not None and b.bids and b.asks}
         cc_markets = {**stable, **{v: m.CCBook(v, next(iter(stable.values())).token, b) for v, b in cc_books.items()}}
-        self.still = {}
+        self.still_prev, self.still = self.still, {}  # last tick's marks: what Rocky's pegged books are read by
         cc_markets = self._still_cc_markets(cc_markets, candidates, usdcx_usd, now)
         cc_usd = m.cc_price_usd(cc_markets, usdcx_usd)
         self.cc_usd_last = cc_usd
@@ -1936,7 +1943,7 @@ class Collector:
         self.cc_at = {v: p.mid * usdcx_usd for v, p in cc_markets.items()
                       if isinstance(p, m.CCBook) or 2 * p.cc_reserve * cc_usd >= MIN_MARKET_USD}
 
-        ob, ob_books, rocky_spot_vol = await self._rocky_spot(books, cc_usd, usdcx_usd, (t_ob, k_ob))
+        ob, ob_books, rocky_spot_vol = await self._rocky_spot(books, cc_usd, usdcx_usd, (t_ob, k_ob), candidates)
         for src in (t_ob, k_ob):
             for k, v in src.items():
                 ob.setdefault(k, {}).update(v)
