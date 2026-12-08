@@ -1000,6 +1000,7 @@ def check_overview(s: dict) -> Result:
                  if x.get("kind") != "Perpetuals" and x.get("volume_24h_usd")}
     total = v.get("spot_volume_24h_usd")
     shares: dict[str, float | None] = {}
+    other: list[str] = []  # pages of another tick: not compared this run
     for venue in VENUES:
         slug, name, rid = venue["slug"], venue["name"], venue["rows"][0]
         row = rows.get(rid)
@@ -1017,8 +1018,10 @@ def check_overview(s: dict) -> Result:
                       hold_s=COLLECTOR_HOLD_S)
             continue
         r.count("in_overview")
-        if d.get("t") != t:
-            continue  # held by the publish guard, or another tick's page
+        if d.get("t") != t:  # held by the publish guard, or another tick's page: not compared, and said so
+            pt = d.get("t")
+            other.append(f"{name} ({_stamp(pt) if isinstance(pt, int | float) else 'no time'})")
+            continue
         sp = d.get("spot")
         if sp is not None:
             r.count("compared", 3)
@@ -1086,6 +1089,13 @@ def check_overview(s: dict) -> Result:
         r.add("overview:ledger_age", "The volume ledger every venue page's 7 days and daily bars come from",
               f"written {_stamp(led_t)}", "rewritten after each UTC day closes (weekly.py, 00:20 and 06:20 UTC)",
               "api/v1/volume.json")
+    if other:
+        # no finding about the Overview can be judged without the page it is about, and the shares need
+        # every page: what stood before this run stands, none is told as cleared (8 Dec 2026: 3 of 21
+        # hourly runs compared 49 figures instead of 61 and said nothing)
+        r.count("not_compared", len(other))
+        r.skip(f"the Overview of {', '.join(other)} is not of the venue table's tick ({_stamp(t)}): not compared",
+               "overview:")
     with_volume = {venue["slug"] for venue in VENUES if venue["rows"][0] in spot_vals}
     if shares and with_volume <= set(shares) and all(shares[x] is not None for x in with_volume):
         r.count("compared")

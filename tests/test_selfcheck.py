@@ -731,6 +731,36 @@ def test_a_venue_page_written_this_tick_without_its_overview_is_a_finding(tmp_pa
     assert "overview:" in sc.check_overview(sc.load(api, sleep=lambda _: None)).keep
 
 
+def test_a_venue_page_of_another_tick_is_named_as_not_compared_and_its_findings_stand(tmp_path):
+    """The server's runs of 7-8 Dec 2026: on 3 of 21 the Overview check compared 49 figures, not 61,
+    and said nothing. A page of another tick was passed over in silence, so which venue went unchecked
+    was nowhere, and a finding already told about it would have been told as cleared."""
+    pytest.importorskip("PIL")
+    api, out = _overview_site(tmp_path)
+    full = sc.check_overview(_load(api, out))
+    page = out / "venues" / "kora" / "index.html"
+    text = page.read_text()
+    blob = sc.OVDATA.search(text).group(1)
+    d = json.loads(blob)
+    d["t"] = T - 300
+    d["spot"]["volume_24h"] += 1000  # wrong, but of another tick: not this run's to judge
+    page.write_text(text.replace(blob, json.dumps(d)))
+    r = sc.check_overview(_load(api, out))
+    assert not r.findings, keys(r)
+    assert r.counts["in_overview"] == full.counts["in_overview"]
+    assert r.counts["compared"] < full.counts["compared"] and r.counts["not_compared"] == 1
+    (why,) = r.skipped
+    assert "Kora" in why and "not compared" in why and sc._stamp(T - 300) in why
+    assert "not_compared" not in full.counts and not full.skipped  # every page of the tick: nothing to say
+    # a finding told before is not told as cleared by the run that could not look at its page
+    told = {"figure": "Kora's 24h volume in its Overview", "published": "$1", "expected": "$2", "where": "",
+            "about": None, "source_t": None, "hold_s": 0, "since": T - 7200, "seen": T - 3600, "told": T - 3600}
+    messages, state = sc.evaluate({"overview": r}, {"findings": {"overview:volume_24h:kora": told}}, T, env={})
+    assert not [m for m in messages if m[0] == "cleared"]
+    assert state["findings"]["overview:volume_24h:kora"] == told
+    assert state["checks"]["overview"]["skipped"] == [why]
+
+
 def test_the_seven_days_hold_against_the_ledger_the_page_was_built_from(tmp_path):
     """The server's tick of 30 Nov 2026, 20:36 UTC: the ledger file written at 09:49, the day records
     revised and read since, the page's seven days worked out from them: "Temple's 7-day spot volume:
