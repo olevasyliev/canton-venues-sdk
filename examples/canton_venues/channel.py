@@ -76,8 +76,11 @@ OTHER = "other"
 OTHER_MAX_PCT = 5.0
 # 30 Nov 2026: published.json keeps a venue's last accepted headline while it is down or held, so a
 # days-old "$4.3M traded in the last 24 hours" (Rocky, down 18-20 Oct) could be posted as current. A
-# headline accepted longer ago than this is not posted, nor one whose card was drawn more than a slow
-# refresh (three five-minute ticks, plus one tick of slack) before it.
+# card drawn longer ago than this is not posted.
+# 10 Dec 2026: the caption was the headline accepted on the last tick and the photo the card drawn up to
+# three ticks before, so "The deepest cSOL book, $384K" went out on a card that said "The deepest CBTC
+# order books, $475K". The caption is now the card's own headline (``card`` in published.json), and a
+# card file whose time is further than ``CARD_LAG_S`` from that record's was drawn without one.
 HEAD_MAX_AGE_S = 30 * 60
 CARD_LAG_S = 4 * TICK_S
 PRICE_HEADS = {"best_count", "best_quote"}  # headlines about this hour's prices, net of network fees
@@ -170,33 +173,33 @@ def weekly_post(w: dict | None, now: datetime) -> Post | None:
 
 # === Tuesday, Thursday: one venue ==========================================
 
-def _stale_head(entry: dict, card_t: int, now: float) -> str | None:
-    """Why a venue's accepted headline is not current enough to post (``HEAD_MAX_AGE_S``,
-    ``CARD_LAG_S``), or None."""
-    t = entry.get("t")
+def _stale_card(card: dict, file_t: int, now: float) -> str | None:
+    """Why a venue's card is not current enough to post, or not the card its record describes
+    (``HEAD_MAX_AGE_S``, ``CARD_LAG_S``), or None. ``file_t``: the card file's mtime."""
+    t = card.get("t")
     if not isinstance(t, (int, float)):
-        return "its headline has no time"
+        return "its card has no time"
     if now - t > HEAD_MAX_AGE_S:
-        return f"its headline was accepted {int((now - t) // 60)} min ago"
-    if card_t < t - CARD_LAG_S:
-        return f"its card is {int((t - card_t) // 60)} min older than its headline"
+        return f"its card was drawn {int((now - t) // 60)} min ago"
+    if abs(file_t - t) > CARD_LAG_S:
+        return f"its card file is {int(abs(file_t - t) // 60)} min apart from the headline recorded for it"
     return None
 
 
 def pick_venue(published: dict, turn: int, card_v: dict[str, int],
                checked: set[str] | None = None, now: float | None = None) -> tuple[dict | None, int]:
-    """The next venue, in the site's order, that has a current published headline and card (accepted
-    within ``HEAD_MAX_AGE_S`` of ``now``, the clock by default), and the turn after it; a card whose
-    headline is a price claim only for a venue whose prices are checked, and a best price only for a
-    venue whose network fee is known. The venue as ``{"slug", "name", "head", "photo"}``, or None with
-    the turn unchanged."""
+    """The next venue, in the site's order, that has a current card (drawn within ``HEAD_MAX_AGE_S`` of
+    ``now``, the clock by default), and the turn after it; a card whose headline is a price claim only
+    for a venue whose prices are checked, and a best price only for a venue whose network fee is known.
+    The venue as ``{"slug", "name", "head", "photo"}``, ``head`` the one drawn on that card, or None
+    with the turn unchanged."""
     now = time.time() if now is None else now
     order = [v["slug"] for v in VENUES]
     heads = (published or {}).get("venues") or {}
     for i in range(len(order)):
         slug = order[(turn + i) % len(order)]
-        entry = heads.get(slug) or {}
-        head = entry.get("head")
+        card = (heads.get(slug) or {}).get("card") or {}
+        head = card.get("head")
         if not head or slug not in card_v or (head.get("rule") not in CHECKABLE_LEADS
                                               and slug.replace("-", "") not in (checked or set())):
             continue
@@ -205,7 +208,7 @@ def pick_venue(published: dict, turn: int, card_v: dict[str, int],
         if head.get("rule") in PRICE_HEADS and not fee_known(slug.replace("-", "")):
             log.info("venue post: %s passed over, its best-price headline rests on an assumed network fee", slug)
             continue
-        if why := _stale_head(entry, card_v[slug], now):
+        if why := _stale_card(card, card_v[slug], now):
             log.info("venue post: %s passed over, %s", slug, why)
             continue
         name = next(v["name"] for v in VENUES if v["slug"] == slug)

@@ -71,3 +71,31 @@ def test_the_collector_build_keeps_the_last_good_card_and_page(tmp_path):
     # what the cards show is on disk for the cross-check
     saved = pg.PublishGuard(tmp_path / "venues" / "published.json").state["venues"]
     assert saved["cantex"]["figures"]["spot_volume"] == 4_000_000 and saved["temple"]["t"] == T + 3600
+
+
+def test_a_new_lead_redraws_the_card_and_the_record_follows_the_card(tmp_path, monkeypatch):
+    # 10 Dec 2026: the headline is accepted every tick and the card drawn every third; a lead that changed in
+    # between stayed off the card while the channel posted it as the card's caption
+    pytest.importorskip("PIL")
+    g = pg.PublishGuard(tmp_path / "venues" / "published.json")
+    vp.build(tmp_path, data(), T, guard=g)
+    card = tmp_path / "venues" / "temple" / "card.png"
+    first = g.state["venues"]["temple"]["card"]
+    assert first["t"] == T and first["head"] == g.state["venues"]["temple"]["head"]
+    # the same lead on a tick without cards: the card stays, and so does its record
+    before = card.read_bytes()
+    vp.build(tmp_path, data(), T + 300, cards=False, guard=g)
+    assert card.read_bytes() == before and g.state["venues"]["temple"]["card"] == first
+    assert g.state["venues"]["temple"]["t"] == T + 300
+    # a new lead on a tick without cards: the card is redrawn with it, and the record names it
+    real = vp.headline
+
+    def other(f):
+        h = real(f)
+        return {**h, "title": "A lead that was not on the card"} if f["venue"]["slug"] == "temple" else h
+
+    monkeypatch.setattr(vp, "headline", other)
+    vp.build(tmp_path, data(), T + 600, cards=False, guard=g)
+    now_on = g.state["venues"]["temple"]["card"]
+    assert card.read_bytes() != before and now_on["t"] == T + 600
+    assert now_on["head"]["title"] == "A lead that was not on the card" == g.state["venues"]["temple"]["head"]["title"]

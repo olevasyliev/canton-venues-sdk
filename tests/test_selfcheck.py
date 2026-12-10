@@ -567,8 +567,8 @@ def test_the_collector_holds_the_monday_posts_while_a_finding_covers_the_card(tm
     card.write_bytes(b"png")
     os.utime(card, (mon.timestamp() - 300, mon.timestamp() - 300))
     head = {"rule": "spot_volume", "title": "The largest spot venue on Canton", "sub": "$19.3M traded in 24 hours"}
-    (out / "venues" / "published.json").write_text(json.dumps({"venues": {"temple": {"t": mon.timestamp() - 300,
-                                                                                       "head": head}}}))
+    drawn = {"t": mon.timestamp() - 300, "head": head}  # the card on file and its headline (10 Dec 2026)
+    (out / "venues" / "published.json").write_text(json.dumps({"venues": {"temple": {**drawn, "card": drawn}}}))
     _, card_doc, _ = week_files()
     (out / "api" / "v1").mkdir(parents=True)
     (out / "api" / "v1" / "weekly.json").write_text(json.dumps(card_doc))

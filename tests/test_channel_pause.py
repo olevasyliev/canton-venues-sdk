@@ -40,8 +40,10 @@ def test_no_price_post_without_a_passing_check():
 def test_a_price_headline_card_only_for_a_checked_venue():
     # each entry with its accept time and a card drawn with it (30 Nov 2026: an old head is not posted)
     heads = {"venues": {
-        "oneswap": {"t": NOW, "head": {"rule": "best_quote", "title": "Best price to buy HANDL", "sub": "x"}},
-        "cantex": {"t": NOW, "head": {"rule": "best_quote", "title": "Best price to sell CBTC", "sub": "y"}}}}
+        "oneswap": {"t": NOW, "card": {"t": NOW, "head": {"rule": "best_quote", "title": "Best price to buy HANDL",
+                                                          "sub": "x"}}},
+        "cantex": {"t": NOW, "card": {"t": NOW, "head": {"rule": "best_quote", "title": "Best price to sell CBTC",
+                                                         "sub": "y"}}}}}
     checked = {"tradecraft", "cantex", "temple", "rocky"}
     cards = {"oneswap": int(NOW), "cantex": int(NOW)}
     post, _ = channel.venue_post(heads, 0, cards, checked, NOW)

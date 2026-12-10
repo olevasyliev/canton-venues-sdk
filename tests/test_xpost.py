@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sys
 from datetime import UTC, datetime
@@ -28,8 +29,9 @@ HEADS = {
 
 
 def _pub(t: int) -> dict:
-    """published.json as the venue publish guard writes it: each head with when it was accepted (30 Nov 2026)."""
-    return {"venues": {slug: {"t": t, "head": head} for slug, head in HEADS.items()}}
+    """published.json as the venue publish guard writes it: each head with when it was accepted (30 Nov 2026),
+    and the card drawn with it (10 Dec 2026)."""
+    return {"venues": {slug: {"t": t, "head": head, "card": {"t": t, "head": head}} for slug, head in HEADS.items()}}
 
 
 PUB = _pub(WED_T - 300)
@@ -111,8 +113,9 @@ def test_build_falls_back_to_a_venue_card_and_moves_the_turn():
     src = {"now": WED, "published": PUB, "card_v": CARDS, "samples": []}
     post = xpost.build("execution", src, state, set())  # no passing quote check: no price post
     assert post.kind == "venue" and state["venue_turn"] == 1  # temple (first in the site's order) used
+    mon_cards = {slug: int(MON.timestamp()) - 305 for slug in CARDS}  # the card files of that morning
     post = xpost.build("weekly", {**src, "now": MON, "published": _pub(int(MON.timestamp()) - 300),
-                                  "weekly": {**WEEK, "slug": "2026-11-01"}}, state, CHECKED)
+                                  "card_v": mon_cards, "weekly": {**WEEK, "slug": "2026-11-01"}}, state, CHECKED)
     assert post.kind == "venue" and post.text.startswith("Tradecraft")
     assert xpost.build("weekly", {**src, "now": MON, "weekly": WEEK}, {}, CHECKED).kind == "weekly"
     assert xpost.build("venue", {"now": WED}, {}, CHECKED) is None  # nothing to post at all
@@ -133,6 +136,7 @@ def test_the_collector_sends_the_draft_to_the_founder_never_to_the_channel(tmp_p
     out = tmp_path / "www"
     (out / "venues" / "temple").mkdir(parents=True)
     (out / "venues" / "temple" / "card.png").write_bytes(b"png")
+    os.utime(out / "venues" / "temple" / "card.png", (CARDS["temple"], CARDS["temple"]))  # drawn that morning
     (out / "venues" / "published.json").write_text(json.dumps(PUB))
     c = collect.Collector(out)
     asyncio.run(c.http.aclose())

@@ -2486,7 +2486,14 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
                     continue
             # read again after a tick not read: its card shows no figure, so it is redrawn on this tick
             was_not_read = (d / "index.html").exists() and NOT_READ_MARK in (d / "index.html").read_text()
-            if cards or not card.exists() or was_not_read:
+            # 10 Dec 2026: a headline that changed between card ticks left the card on the old one, so the page,
+            # its link preview and the channel's caption said "the deepest cSOL book" over a card that said
+            # "the deepest CBTC order books". A new lead redraws the card on the tick it is accepted.
+            on_card = guard.card_head(s) if guard is not None else None
+            new_lead = guard is not None and (not on_card or (on_card.get("rule"), on_card.get("title"))
+                                              != (heads[s].get("rule"), heads[s].get("title")))
+            drawn = cards or not card.exists() or was_not_read or new_lead
+            if drawn:
                 render_card(f, heads[s], t, card, look=look)
                 card_v[s] = t
             else:
@@ -2504,7 +2511,7 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
             _write(d / "index.html", venue_page(f, heads[s], t, card_v[s], overview=ov))
             written.add(s)
             if guard is not None:
-                guard.accept(s, figs, heads[s], t)
+                guard.accept(s, figs, heads[s], t, drawn=drawn)
         except Exception:  # noqa: BLE001
             log.exception("venue %s: page not written", s)
             all_facts.pop(s, None)
@@ -2521,6 +2528,8 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
             if f is not None and f["status"] not in LIVE:  # not read this tick (a held venue is read: as it was)
                 info = not_read_info(f, data, fresh, page_time(old))
                 card = page.parent / "card.png"
+                if guard is not None:  # its card says "not read": no accepted headline on it to post
+                    guard.drop_card(slug)
                 if cards or NOT_READ_MARK not in old or not card.exists():
                     render_card(card_facts(f), info["head"], t, card, look=look)
                     cv = t

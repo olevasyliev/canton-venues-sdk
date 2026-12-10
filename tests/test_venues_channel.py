@@ -36,12 +36,12 @@ def test_weekly_post_only_for_the_week_that_just_closed():
 
 
 def test_venue_post_takes_turns_and_skips_venues_without_a_card():
-    # 30 Nov 2026: each entry carries its accept time ``t`` (publish_guard.accept), as published.json does
+    # each entry carries the card drawn and when (publish_guard.accept), as published.json does
     now = int(MON.timestamp())
-    pub = {"venues": {"temple": {"t": now - 300, "head": {"rule": "spot_volume", "title": "The largest spot venue",
-                                                          "sub": "$29.7M"}},
-                      "rocky": {"t": now - 300, "head": {"rule": "perp_volume", "title": "The largest perps venue",
-                                                         "sub": "$7.1M"}}}}
+    pub = {"venues": {"temple": {"card": {"t": now - 600, "head": {"rule": "spot_volume",
+                                                                   "title": "The largest spot venue", "sub": "$29.7M"}}},
+                      "rocky": {"card": {"t": now - 600, "head": {"rule": "perp_volume",
+                                                                  "title": "The largest perps venue", "sub": "$7.1M"}}}}}
     cards = {"temple": now - 600, "rocky": now - 600}
     post, turn = channel.venue_post(pub, 0, cards, now=now)
     assert post.photo.endswith(f"/venues/temple/card.png?v={now - 600}") and "<b>Temple</b>" in post.html
@@ -107,3 +107,19 @@ def test_execution_post_never_reads_zero_for_a_winner_and_gives_a_new_venue_its_
     assert "since then it got the best price at $1K 50% of the time, at $10K 3%." in post.html  # 19/38, 1/38
     assert channel.share(0.0) == "0%" and channel.share(99.6) == "99%" and channel.share(100.0) == "100%"
     assert channel.share(12.5) == "13%" and channel.share(0.6) == "under 1%"
+
+
+def test_the_caption_is_the_headline_on_the_card_not_the_one_accepted_since():
+    # 10 Dec 2026: Rocky's card, drawn at 08:52, said "The deepest CBTC order books, $475K"; the headline
+    # accepted on a later tick said "The deepest cSOL book, $384K", and that went out as its caption
+    now = int(MON.timestamp())
+    on_card = {"rule": "token_depth", "title": "The deepest CBTC order books",
+               "sub": "$475K of book depth within 1% of mid across 2 books"}
+    since = {"rule": "token_depth", "title": "The deepest cSOL book", "sub": "$384K of book depth within 1% of mid"}
+    pub = {"venues": {"rocky": {"t": now - 60, "head": since, "card": {"t": now - 480, "head": on_card}}}}
+    post, _ = channel.venue_post(pub, 0, {"rocky": now - 470}, now=now)
+    assert "The deepest CBTC order books" in post.html and "$475K" in post.html
+    assert "cSOL" not in post.html and "$384K" not in post.html
+    # a card file drawn well apart from its record is not the card the record describes
+    old = {"venues": {"rocky": {"t": now - 60, "head": since, "card": {"t": now - 25 * 60, "head": on_card}}}}
+    assert channel.venue_post(old, 0, {"rocky": now - 60}, now=now) == (None, 0)

@@ -30,30 +30,38 @@ CHECKED = {"tradecraft", "cantex", "temple", "rocky", "kora"}
 SPOT = {"rule": "spot_volume", "title": "The largest spot venue", "sub": "$4.3M traded in the last 24 hours"}
 
 
+def _entry(t: int, head: dict) -> dict:
+    """A published.json entry whose card was drawn with its head, when it was accepted (10 Dec 2026)."""
+    return {"t": t, "head": head, "card": {"t": t, "head": head}}
+
+
 # === 1. an old headline is not posted as current ===========================
 
 def test_a_headline_accepted_long_ago_is_not_posted_as_current():
     # Rocky down for three days keeps its last accepted head in published.json
-    pub = {"venues": {"rocky": {"t": NOW - 3 * 86400, "head": SPOT}}}
+    pub = {"venues": {"rocky": _entry(NOW - 3 * 86400, SPOT)}}
     cards = {"rocky": NOW - 3 * 86400}
     assert channel.venue_post(pub, 0, cards, CHECKED, now=NOW) == (None, 0)
     assert xpost.venue(pub, 0, cards, CHECKED, now=NOW) == (None, 0)
-    # the same head accepted five minutes ago goes out
-    pub["venues"]["rocky"]["t"] = NOW - 300
+    # the same head drawn five minutes ago goes out
+    pub["venues"]["rocky"] = _entry(NOW - 300, SPOT)
     post, _ = xpost.venue(pub, 0, {"rocky": NOW - 300}, CHECKED, now=NOW)
     assert post.text.startswith("Rocky (@Rocky_exchange): the largest spot venue.")
-    # a card drawn long before its head was accepted is not the card for that head
+    # a card file drawn long before its recorded card is not that card
     assert channel.venue_post(pub, 0, {"rocky": NOW - 3 * 3600}, CHECKED, now=NOW) == (None, 0)
-    # an entry without its accept time cannot be shown current
-    assert channel.venue_post({"venues": {"rocky": {"head": SPOT}}}, 0, cards, CHECKED, now=NOW) == (None, 0)
+    # a card without its time cannot be shown current, nor an entry with no card recorded
+    assert channel.venue_post({"venues": {"rocky": {"t": NOW - 300, "head": SPOT, "card": {"head": SPOT}}}}, 0,
+                              {"rocky": NOW - 300}, CHECKED, now=NOW) == (None, 0)
+    assert channel.venue_post({"venues": {"rocky": {"t": NOW - 300, "head": SPOT}}}, 0, {"rocky": NOW - 300},
+                              CHECKED, now=NOW) == (None, 0)
     # the collector passes no time: the clock is read
     t = int(time.time())
-    fresh = {"venues": {"rocky": {"t": t - 60, "head": SPOT}}}
+    fresh = {"venues": {"rocky": _entry(t - 60, SPOT)}}
     assert channel.venue_post(fresh, 0, {"rocky": t - 60}, CHECKED)[0] is not None
-    old = {"venues": {"rocky": {"t": t - 3600, "head": SPOT}}}
+    old = {"venues": {"rocky": _entry(t - 3600, SPOT)}}
     assert channel.venue_post(old, 0, {"rocky": t - 3600}, CHECKED)[0] is None
     # the X draft falls back the same way: no current venue, nothing
-    src = {"now": WED, "published": {"venues": {"rocky": {"t": NOW - 86400, "head": SPOT}}}, "card_v": cards}
+    src = {"now": WED, "published": {"venues": {"rocky": _entry(NOW - 86400, SPOT)}}, "card_v": cards}
     assert xpost.build("venue", src, {}, CHECKED) is None
 
 
@@ -368,12 +376,12 @@ def test_x_says_what_the_share_is_of_and_no_best_price_rests_on_an_assumed_fee(m
     # was until 1 Dec 2026; it is observed now (none per trade, its validator pays), so its claim stands
     head = {"rule": "best_count", "title": "Best price on 19 of 32 CC trades at $1K",
             "sub": "Pool fees, price impact and network fees included"}
-    pub = {"venues": {"pool-party": {"t": NOW - 60, "head": head}, "tradecraft": {"t": NOW - 60, "head": head}}}
+    pub = {"venues": {"pool-party": _entry(NOW - 60, head), "tradecraft": _entry(NOW - 60, head)}}
     cards = {"pool-party": NOW - 60, "tradecraft": NOW - 60}
     v, _ = channel.pick_venue(pub, 0, cards, CHECKED, NOW)
     assert v["slug"] == "tradecraft"  # measured fee: its claim stands
     assert channel.pick_venue({"venues": {"pool-party": pub["venues"]["pool-party"]}}, 0, cards, CHECKED, NOW) == (None, 0)
-    kora = {"venues": {"kora": {"t": NOW - 60, "head": head}}}
+    kora = {"venues": {"kora": _entry(NOW - 60, head)}}
     assert channel.pick_venue(kora, 0, {"kora": NOW - 60}, CHECKED, NOW)[0]["slug"] == "kora"
 
 

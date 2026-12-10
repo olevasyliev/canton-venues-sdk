@@ -14,9 +14,12 @@ published for it:
   publish, so a real move goes out within minutes and a one-tick glitch never does;
 - a venue whose data has not been read successfully for ``STALE_AFTER_S`` is held until it is.
 
-The state is ``venues/published.json``: per venue, the figures and headline now on its card, when
-they were accepted (``t``), and each figure's last value that was not missing (``known``). The
-daily cross-check (crosscheck.py) compares those figures with outside sources. No LLM anywhere.
+The state is ``venues/published.json``: per venue, the figures and headline last accepted, when
+(``t``), each figure's last value that was not missing (``known``), and ``card``: the headline on its
+card file and when that card was drawn (``t``). A headline is accepted every tick and a card drawn
+every few, so the two can differ in between; a post shows a card with the card's own headline
+(10 Dec 2026). The daily cross-check (crosscheck.py) compares the figures with outside sources. No
+LLM anywhere.
 """
 
 from __future__ import annotations
@@ -114,18 +117,31 @@ class PublishGuard:
             return None
         return f"{_describe(odd)} (seen {pend['n']} of {CONFIRM_TICKS})"
 
-    def accept(self, slug: str, figures: dict, head: dict, now: int) -> None:
+    def accept(self, slug: str, figures: dict, head: dict, now: int, drawn: bool = False) -> None:
         """Publish ``figures``; ``known`` keeps each card figure's last value that was not missing, for
-        ``check`` when it comes back."""
+        ``check`` when it comes back. ``drawn``: the venue's card was drawn with ``head`` this tick; if
+        not, the card record stays that of the card still on file."""
         prev = self.state["venues"].get(slug) or {}
         known = dict(prev.get("known") or {})
         for figs in (prev.get("figures") or {}, figures):
             known.update({k: v for k, v in figs.items() if v is not None and not k.startswith("headline:")})
-        self.state["venues"][slug] = {"t": now, "figures": figures,
-                                      "head": {k: head.get(k) for k in ("rule", "title", "sub")}, "known": known}
+        kept = {k: head.get(k) for k in ("rule", "title", "sub")}
+        entry = {"t": now, "figures": figures, "head": kept, "known": known}
+        card = {"t": now, "head": kept} if drawn else prev.get("card")
+        if card:
+            entry["card"] = card
+        self.state["venues"][slug] = entry
 
     def last_head(self, slug: str) -> dict | None:
         return (self.state["venues"].get(slug) or {}).get("head")
+
+    def card_head(self, slug: str) -> dict | None:
+        """The headline on the venue's card file, or None when no accepted headline is on it."""
+        return ((self.state["venues"].get(slug) or {}).get("card") or {}).get("head")
+
+    def drop_card(self, slug: str) -> None:
+        """The venue's card file no longer shows an accepted headline (a venue not read: its card says so)."""
+        (self.state["venues"].get(slug) or {}).pop("card", None)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

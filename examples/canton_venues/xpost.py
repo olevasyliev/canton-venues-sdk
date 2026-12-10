@@ -94,8 +94,8 @@ def weekly(w: dict | None, now: datetime) -> XPost | None:
 
 def venue(published: dict, turn: int, card_v: dict[str, int],
           checked: set[str] | None = None, now: float | None = None) -> tuple[XPost | None, int]:
-    """The next venue's card (``channel.pick_venue``: a headline accepted in the last 30 minutes, so
-    "right now" holds), and the turn after it."""
+    """The next venue's card and the headline drawn on it (``channel.pick_venue``: a card drawn in the
+    last 30 minutes, so "right now" holds), and the turn after it."""
     v, turn = channel.pick_venue(published, turn, card_v, checked, now)
     if v is None:
         return None, turn
