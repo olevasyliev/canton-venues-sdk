@@ -43,6 +43,7 @@ import xpost
 import exec_history
 import exit_cost
 import httpx
+import listings
 import market_archive
 import model as m
 import selfcheck
@@ -2206,7 +2207,8 @@ class Collector:
             # the tick, so summary.json (the heartbeat) was not refreshed although the data was fresh
             for name, step in (("alerts", lambda: self._alerts(tokens, premium, scan, now)),
                                ("channel_post", lambda: self._morning(tokens)),
-                               ("x_post", lambda: self._x_morning(tokens))):
+                               ("x_post", lambda: self._x_morning(tokens)),
+                               ("new_pools", lambda: self._new_pools(lp_doc, tokens, now))):
                 try:
                     await step()
                 except Exception:  # noqa: BLE001
@@ -2311,6 +2313,23 @@ class Collector:
             log.warning("%s: the weekly card is held, a self-check finding stands: %s", post, why)
             return None
         return w
+
+    async def _new_pools(self, lp_doc, tokens, now) -> None:
+        """A pool that first holds $1K or more at our prices: one message to the owner's chat (listings.py, 11
+        Dec 2026). Marked told only once the message is out, so a failed send is tried again next tick."""
+        if lp_doc is None:  # lp.json not built this tick: its pools are read next tick
+            return
+        path = self.state / "listings.json"
+        state = load_json(path, {})
+        new = listings.update(state, listings.pool_rows(lp_doc), now)
+        contact = os.getenv("CONTACT_CHAT_ID")
+        if new and contact:
+            names = {v["id"]: v["name"] for v in VENUES}
+            if await self._telegram(listings.message(new, tokens, names, now), chat=contact):
+                listings.told(state, new, now)
+        elif new:  # no owner's chat (a local run): nobody to tell, so nothing waits to be told
+            listings.told(state, new, now)
+        write_json(path, state)
 
     async def _x_morning(self, tokens) -> None:
         """The X post of the day (xpost.py), sent to the founder's chat for him to post by hand."""
