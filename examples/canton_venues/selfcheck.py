@@ -534,6 +534,16 @@ def _liquidity_same(s: dict, r: Result) -> None:
             r.count("compared")
             if not _close(a, b, 1e-9, 0.011):
                 off.append(f"{venue} CC/{p.get('token')} {money(a, True)} against {money(b, True)}")
+    # a pool of two other tokens: the same figure in each token's row and in lp.json (11 Dec 2026)
+    other_rows = {(x.get("venue"), x.get("pair")): x for x in lp.get("other_pools") or []}
+    for t in tokens.get("tokens") or []:
+        for x in t.get("other_pools") or []:
+            a, b = x.get("liquidity_usd"), (other_rows.get((x.get("venue"), x.get("pair"))) or {}).get("tvl_usd")
+            if a is None or b is None:
+                continue
+            r.count("compared")
+            if not _close(a, b, 1e-9, 0.011):
+                off.append(f"{x.get('venue')} {x.get('pair')} ({t.get('symbol')}) {money(a, True)} against {money(b, True)}")
     if off:
         r.add("totals:liquidity:tokens_lp", "Pool liquidity in the tokens table against the pools table",
               "; ".join(off[:4]) + (" and more" if len(off) > 4 else ""), "the same figure in both",

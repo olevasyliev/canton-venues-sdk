@@ -286,6 +286,13 @@ def token(symbol: Symbol) -> dict:
     p = _premium_row(symbol)
     pair = m.key("CC/USDCx") if t["key"] == m.CC else m.key(f"CC/{t['symbol']}")
     pools = [x for x in load("lp")["pools"] if m.key(x["pair"]) == pair]
+    # its pools against a token other than CC (11 Dec 2026), in the shape of the CC pools above plus the
+    # token's price and depth in each: they count in its price, depth and liquidity
+    pools += [{"venue": x["venue"], "pair": x["pair"], "tvl_usd": x["liquidity_usd"],
+               "volume_24h_usd": x["volume_24h_usd"], "price_usd": x["price_usd"],
+               "depth_1pct_usd": x["depth_1pct_usd"],
+               **({"not_trading_since": x["not_trading_since"]} if x.get("not_trading_since") else {})}
+              for x in t.get("other_pools") or []]
     return {
         "symbol": t["symbol"], "price_usd": t["price_usd"], "change_24h": t["change_24h"],
         "change_7d": t["change_7d"], "liquidity_usd": t["liquidity_usd"], "volume_24h_usd": t["volume_24h_usd"],

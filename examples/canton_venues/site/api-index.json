@@ -12,7 +12,7 @@
     {
       "name": "tokens",
       "url": "https://cantonvenues.com/api/v1/tokens.json",
-      "about": "every token: price, liquidity, 24h volume, 24h change (none for a token that traded under $1K in 24h), 7d change, the venues it trades on, 7-day hourly sparkline"
+      "about": "every token: price, liquidity, 24h volume, 24h change (none for a token that traded under $1K in 24h), 7d change, the venues it trades on, its pools against tokens other than CC (other_pools, in its price, depth and liquidity), 7-day hourly sparkline"
     },
     {
       "name": "execution",

@@ -165,7 +165,12 @@ def amm_depth_usd(pool: VenuePool, cc_in_usd: Decimal, band: Decimal = DEPTH_BAN
 
     Moving an x*y=k price by ``band`` takes about R*(sqrt(1+band)-1) of a side worth R, each way.
     """
-    side_usd = pool.cc_reserve * cc_in_usd
+    return cp_depth_usd(pool.cc_reserve * cc_in_usd, band)
+
+
+def cp_depth_usd(side_usd: Decimal, band: Decimal = DEPTH_BAND) -> Decimal:
+    """What a constant-product pool with one side worth ``side_usd`` trades within ``band`` of its mid,
+    both ways: any pool, with CC or without (``amm_depth_usd`` is it for a CC pool)."""
     return 2 * side_usd * (Decimal(str(math.sqrt(1 + float(band)))) - 1)
 
 

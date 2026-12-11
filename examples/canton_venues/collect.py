@@ -159,6 +159,12 @@ STEPS = [
     {"id": "rocky-cc-book", "keys": ["CC"], "premium": True,
      "what": "Rocky's CC-USDCX order book joins the CC price by its depth and every CC/USDCx comparison, as "
              "Temple's and Kora's do (15 levels a side, about $1.8K a side, when added)."},
+    # ``drops_keys``: the keys' samples from before the step are dropped (``_mark_steps``), so no chart,
+    # 24h change or hourly move alert reads the step as a market move
+    {"id": "pools-without-cc", "keys": ["CBNB", "TF-USDT"], "premium": True, "drops_keys": True,
+     "what": "A token's pools of two other tokens join its price, depth, reserves, venues and volume, each "
+             "pool weighed by the thinner leg of its path; cBNB's price moved from three CC pools holding "
+             "$1.4K to Tradecraft's cBNB/USDXLR pool holding $51K."},
 ]
 # Alerts our own method made, taken out of the site's feed (founder 2026-10-15): (time, key). Between the
 # CC price step and the per-venue valuation fix on 14.10, pool tokens were valued at the market CC price
@@ -1428,20 +1434,48 @@ class Collector:
         rows += [{"venue": o["venue"], **o["still"]} for o in self.other_pools if o.get("still")]
         return sorted(rows, key=lambda x: (x["venue"], x["pair"]))
 
+    def _direct_quotes(self, sym, books, cc_usd, ob) -> list[tuple[Decimal, Decimal]]:
+        """(price, depth within 1%) of token ``sym`` on each of its CC pools not marked not trading and
+        each of its order books: the markets that price it in CC or in dollars directly."""
+        quotes = [(self._venue_usd(v, p, cc_usd), m.amm_depth_usd(p, cc_usd)) for v, p in books.get(sym, {}).items()
+                  if (v, sym) not in self.still]
+        quotes += [(Decimal(str(i["price_usd"])), Decimal(str(i["depth_usd"]))) for i in ob.get(sym, {}).values()]
+        return quotes
+
     def _prices(self, books, cc_usd, ob) -> dict[str, Decimal]:
         """Each token's Canton price across every venue that prices it, weighted by depth; a pool marked
-        not trading weighs nothing (unless nothing else prices the token)."""
+        not trading weighs nothing (unless nothing else prices the token). Its CC pools and books only:
+        ``_with_other_pools`` adds its pools of two other tokens."""
         out = {}
         for sym, pools in books.items():
-            quotes = [(self._venue_usd(v, p, cc_usd), m.amm_depth_usd(p, cc_usd)) for v, p in pools.items()
-                      if (v, sym) not in self.still]
-            for info in ob.get(sym, {}).values():
-                quotes.append((Decimal(str(info["price_usd"])), Decimal(str(info["depth_usd"]))))
-            out[sym] = m.weighted_usd(quotes) or m.token_usd(list(pools.values()), cc_usd)
+            out[sym] = m.weighted_usd(self._direct_quotes(sym, books, cc_usd, ob)) or m.token_usd(list(pools.values()), cc_usd)
         for sym in book_only(books, ob):  # its books alone, the mid when none holds depth within 1%
             infos = list(ob[sym].values())
-            out[sym] = (m.weighted_usd([(Decimal(str(i["price_usd"])), Decimal(str(i["depth_usd"]))) for i in infos])
-                        or Decimal(str(infos[0]["price_usd"])))
+            out[sym] = m.weighted_usd(self._direct_quotes(sym, books, cc_usd, ob)) or Decimal(str(infos[0]["price_usd"]))
+        return out
+
+    def _with_other_pools(self, base, books, cc_usd, ob) -> dict[str, Decimal]:
+        """Each token's price with its pools of two other tokens among its markets (11 Dec 2026). Such a
+        pool prices the token at the other token's price (``base``: CC pools and books) times the pool's
+        ratio, and weighs what the thinner leg of that path trades within 1%: the pool itself, or the
+        other token on its own CC pools and books. Tradecraft's cBNB/USDXLR pool held $51K and 55 of the
+        57 cBNB in existence while cBNB's price came from three CC pools holding $1.4K ($445 to $856, read
+        $487); the pool said $447. USDCx is the dollar every price is read in: no pool moves it. A pool
+        marked not trading is no market (``_still_others`` judges by ``base``)."""
+        depth = {sym: sum(d for _, d in self._direct_quotes(sym, books, cc_usd, ob)) for sym in base}
+        out = dict(base)
+        for sym in base:
+            if sym == USDCX:
+                continue
+            cross = []
+            for o, (mine, other, theirs) in self._token_others(sym):
+                if o.get("still") or not base.get(other):
+                    continue
+                weight = min(m.cp_depth_usd(theirs * base[other]), depth.get(other, Decimal(0)))
+                if weight > 0:
+                    cross.append((base[other] * theirs / mine, weight))
+            if cross:
+                out[sym] = m.weighted_usd(self._direct_quotes(sym, books, cc_usd, ob) + cross) or base[sym]
         return out
 
     def _fresh(self, source: str, now: int, limit: int = VOLUME_MAX_AGE_S) -> bool:
@@ -1616,7 +1650,7 @@ class Collector:
                     a, b = (symbol_of.get(i) or names.get((i.admin, i.id), s)
                             for i, s in zip(tc_inst[st.amm_id], (st.token_a, st.token_b)))
                     self._other("tradecraft", a, b, st.reserve_a, st.reserve_b, _tc_swap(st),
-                                formula="tradecraft", fee=st.total_fee)
+                                formula="tradecraft", fee=st.total_fee, pool_id=st.amm_id)
                 continue
             tok_sym = st.token_b if st.token_a == CC else st.token_a
             cc_res, tok_res = st.reserves_for(CC, tok_sym)
@@ -1744,12 +1778,35 @@ class Collector:
         return by_key, total
 
     def _other(self, venue: str, a: str, b: str, ra, rb, swap, named: bool = True, formula: str = "",
-               fee=Decimal(0)) -> None:
+               fee=Decimal(0), pool_id: str = "") -> None:
         """A pool of two tokens other than CC: a market for the routes inside its venue (when both
-        tokens are named) and liquidity on its venue (``_other_json``). ``formula`` and ``fee`` rebuild
-        its pricing from pools.json (``m.FORMULAS``, ``m.venue_hops``)."""
+        tokens are named), liquidity on its venue (``_other_json``) and, since 11 Dec 2026, a market of
+        each of its tokens (``_with_other_pools``, ``_other_rows``). ``formula`` and ``fee`` rebuild its
+        pricing from pools.json (``m.FORMULAS``, ``m.venue_hops``); ``pool_id`` is the venue's own name
+        for it, what its 24h volume is read by (Tradecraft's)."""
         self.other_pools.append({"venue": venue, "a": a, "b": b, "ra": ra, "rb": rb, "formula": formula, "fee": fee,
+                                 "pool_id": pool_id,
                                  "hop": m.Hop(venue, m.key(a), m.key(b), rb / ra, swap) if named else None})
+
+    @staticmethod
+    def _sides(o: dict, sym: str) -> tuple | None:
+        """(its reserve, the other token's key, that token's reserve) for token ``sym`` in a pool of two
+        other tokens, or None when ``sym`` is not one of them."""
+        a, b = m.key(o["a"]), m.key(o["b"])
+        if sym == a and sym != b:
+            return o["ra"], b, o["rb"]
+        if sym == b and sym != a:
+            return o["rb"], a, o["ra"]
+        return None
+
+    def _token_others(self, sym: str) -> list[tuple[dict, tuple]]:
+        """Token ``sym``'s pools of two other tokens with both tokens named (an unnamed side matches no
+        token for sure), each with its ``_sides``; one marked not trading among them."""
+        out = []
+        for o in self.other_pools:
+            if o["hop"] is not None and (s := self._sides(o, sym)) is not None and s[0] > 0 and s[2] > 0:
+                out.append((o, s))
+        return out
 
     @staticmethod
     def _other_tvl(p, prices) -> Decimal | None:
@@ -1961,8 +2018,9 @@ class Collector:
         # the comparisons leave out every pool marked not trading (its rows still list it)
         cmp_books = {k: {v: p for v, p in pools.items() if (v, k) not in self.still}
                      for k, pools in {**books, USDCX: cc_markets}.items()}
-        prices = self._prices(books, cc_usd, ob)
-        self._still_others(candidates, prices, now)
+        base = self._prices(books, cc_usd, ob)
+        self._still_others(candidates, base, now)
+        prices = self._with_other_pools(base, books, cc_usd, ob)
         hops = self._hops(books, cc_markets, ob_books, prices)
 
         try:  # without it each token's history falls back to our own samples
@@ -2324,6 +2382,11 @@ class Collector:
                     for k, col in series.items():
                         if k != CC:
                             series[k] = [None if t >= since else v for t, v in zip(h["t"], col)] + col[len(h["t"]):]
+            if s.get("drops_keys"):  # this step's keys start afresh: every sample of theirs so far is dropped
+                for series in (h["usd"], h["premium"]):
+                    for k in s["keys"]:
+                        if k in series:
+                            series[k] = [None] * len(series[k])
             steps.append({**s, "t": now})
 
     def _record(self, now: int, cc_usd: Decimal, prices) -> None:
@@ -2405,13 +2468,19 @@ class Collector:
             vol += sum(v for k, v in tc_vol.items()
                        if k.upper().replace("TC ", "").replace(" LP", "") in
                        (f"CC/{sym}", f"{sym}/CC"))
+        # its pools of two other tokens (11 Dec 2026): markets of it like its CC pools, in its price,
+        # depth, reserves, venues and volume; one marked not trading is listed and counts in none
+        others = self._other_rows(sym, prices, tc_vol, tc_live)
+        vol += sum(x["volume_24h_usd"] or 0 for x in others)
         # Cantex's candles speak for a token only where Cantex is a real part of its market. On 7 Dec 2026
         # its pool held 1% or less of the depth of SBC, CBTC, cSOL, eXAU, BETH, cETH and CHYPE, yet their
         # 24h change and chart were that pool's: CHYPE read -2.71% and drew $62 under a $58.33 price that
         # had moved -6.72% (the pool stood 5.2% over the market), cSOL -1.81% against -3.54%. Elsewhere,
         # and for a token we have sampled ourselves, the series is our own five-minute Canton price
         cx = venues.get("cantex")
-        depth = sum(x["depth_1pct_usd"] or 0 for x in venues.values() if "not_trading_since" not in x)
+        live_others = [x for x in others if "not_trading_since" not in x]
+        depth = (sum(x["depth_1pct_usd"] or 0 for x in venues.values() if "not_trading_since" not in x)
+                 + sum(x["depth_1pct_usd"] or 0 for x in live_others))
         by_cantex = (cx is not None and "not_trading_since" not in cx
                      and (cx["depth_1pct_usd"] or 0) >= CANDLES_MIN_SHARE * depth)
         candles = series.get(sym) if by_cantex or not own.get(sym) else None
@@ -2427,7 +2496,8 @@ class Collector:
         unknown = ("oneswap" in venues or ("tradecraft" in venues and not tc_live)
                    or ("temple" in venues and not temple_live)
                    or ("kora" in venues and not KORA_VOLUME_PUBLISHED)
-                   or ("poolparty" in venues and sym not in pp_vol))
+                   or ("poolparty" in venues and sym not in pp_vol)
+                   or any(x["volume_24h_usd"] is None for x in live_others))
         traded = None if vol == 0 and unknown else vol > 0
         # under $1K traded in 24h its price is CC's times a frozen pool ratio: a 24h "move" would be
         # CC's (USDM1 -6.6%, six $20 pools -7.1% on 2026-10-15, CC -12.5%), so none is published
@@ -2445,10 +2515,13 @@ class Collector:
             # asks together, on every venue that trades it (a pool's from its reserves, a book's from its
             # levels); and the whole reserves of its pools. ``liquidity_usd`` is the old sum of the two
             # (books within 1% plus whole pools), kept for the API's readers and documented as such
-            "depth_1pct_usd": r(sum(x["depth_1pct_usd"] or 0 for x in live.values()), 2),
-            "reserves_usd": r(sum(x["liquidity_usd"] for v, x in live.items() if "market" not in x), 2),
-            "venues_trading": sorted(live),
-            "liquidity_usd": r(sum(x["liquidity_usd"] for x in live.values()), 2),
+            "depth_1pct_usd": r(sum(x["depth_1pct_usd"] or 0 for x in live.values())
+                                + sum(x["depth_1pct_usd"] or 0 for x in live_others), 2),
+            "reserves_usd": r(sum(x["liquidity_usd"] for v, x in live.items() if "market" not in x)
+                              + sum(x["liquidity_usd"] or 0 for x in live_others), 2),
+            "venues_trading": sorted(set(live) | {x["venue"] for x in live_others}),
+            "liquidity_usd": r(sum(x["liquidity_usd"] for x in live.values())
+                               + sum(x["liquidity_usd"] or 0 for x in live_others), 2),
             "volume_24h_usd": r(vol, 2),
             # False when it traded nowhere in 24h (OneSwap publishes no volume, so a token there is
             # unknown): its price is then CC's times a frozen ratio, and alerts and the pegs post
@@ -2463,8 +2536,30 @@ class Collector:
                             (self.supply.get("read") or {}).get(sym, self.supply.get("t") or 0), price and float(price),
                             vol if traded is not None else None, traded, now_ms // 1000),
             "venues": venues,
+            # its pools of two other tokens, one row each: the venue's pair, its price there (the other
+            # token's price times the pool's ratio), depth within 1%, whole reserves and 24h volume
+            # (Tradecraft's own; null where the venue publishes none)
+            "other_pools": others,
             "spark_7d": spark,
         }
+
+    def _other_rows(self, sym, prices, tc_vol, tc_live) -> list[dict]:
+        """Token ``sym``'s pools of two other tokens as rows of its own: ``pair`` as lp.json names it,
+        ``price_usd`` the token's price in the pool (None when the other token has no price),
+        ``depth_1pct_usd`` and ``liquidity_usd`` (both sides at our prices, as lp.json's ``tvl_usd``)
+        and ``volume_24h_usd``; deepest first."""
+        rows = []
+        for o, (mine, other, theirs) in self._token_others(sym):
+            px = prices[other] * theirs / mine if prices.get(other) else None
+            side = theirs * prices[other] if prices.get(other) else mine * prices[sym]
+            vol = tc_vol.get(o["pool_id"]) if o["venue"] == "tradecraft" and tc_live else None
+            rows.append({"venue": o["venue"], "pair": f"{o['a']}/{o['b']}", "vs": other,
+                         "price_usd": r(px, 8) if px is not None else None,
+                         "depth_1pct_usd": r(m.cp_depth_usd(side), 2),
+                         "liquidity_usd": r(self._other_tvl(o, prices), 2),
+                         "volume_24h_usd": r(vol, 2) if vol is not None else None,
+                         **({"not_trading_since": o["still"]["since"]} if o.get("still") else {})})
+        return sorted(rows, key=lambda x: -(x["depth_1pct_usd"] or 0))
 
     def _premium(self, books, cc_usd, gecko, ob, prices, now: int | None = None,
                  quiet: set[str] = frozenset()) -> list[dict]:
