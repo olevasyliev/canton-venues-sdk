@@ -1749,7 +1749,7 @@ def _shell(title: str, desc: str, canonical: str, image: str | None, body: str, 
 <main class="wrap">
 {body}
   <footer class="foot">
-    <div><h4>Canton Venues</h4><p>Built by <a href="https://github.com/olevasyliev">Oleksii</a> on <a href="https://github.com/olevasyliev/canton-venues-sdk">Canton Venues SDK</a>, open source. Read-only: nothing here is signed or executed.</p><p><a href="https://t.me/cantonvenues">Telegram channel</a>, <a href="https://x.com/cantonvenues">X</a>, <a href="/#contact">contact</a>, <a href="/privacy/">privacy</a>, <a href="/terms/">terms</a></p><p>Updated {e(stamp(t))}.</p></div>
+    <div><h4>Canton Venues</h4><p><a href="/about/">What is Canton Venues</a>. Built on <a href="https://github.com/olevasyliev/canton-venues-sdk">Canton Venues SDK</a>, open source. Read-only: nothing here is signed or executed.</p><p><a href="https://t.me/cantonvenues">Telegram channel</a>, <a href="https://x.com/cantonvenues">X</a>, <a href="/#contact">contact</a>, <a href="/privacy/">privacy</a>, <a href="/terms/">terms</a></p><p>Updated {e(stamp(t))}.</p></div>
     <div><h4>Method</h4><p>Pools are priced from live reserves with each venue's own formula, order books from their books. Best execution compares what each venue returns for the same amount, pool fees, price impact and each venue's network fee included. What the trader's own wallet charges is not: it depends on the wallet (in our own trades, up to 1 CC per transfer sent), and on an order book the wallet pays only to deposit and withdraw. Volumes are each venue's 24h figures; where a venue reports token amounts rather than dollars we convert them, and each venue's page says how.</p></div>
     <div><h4>Data</h4><p>Every number on this page is in the open JSON API: <a href="/api/v1/venues.json">venues</a>, <a href="/api/v1/execution.json">execution</a>, <a href="/api/v1/tokens.json">tokens</a>, <a href="/api/v1/lp.json">pools</a>, <a href="/api/v1/perps.json">perps</a>, <a href="/api/v1/venue_history.json">venue history</a>.</p></div>
   </footer>
@@ -2317,11 +2317,11 @@ def _write(path: Path, text: str) -> None:
 
 
 def sitemap(all_facts: dict, t: int) -> str:
-    """The dashboard, the venues index, a page per live venue, the weekly card, the build page and the
-    pricing page, for crawlers."""
+    """The dashboard, the venues index, a page per live venue, the weekly card, the build page, the
+    pricing page and the about page, for crawlers."""
     day = datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d")
     urls = ([f"{SITE}/", f"{SITE}/venues/"] + [f"{SITE}/venues/{s}/" for s in all_facts]
-            + [f"{SITE}/weekly/", f"{SITE}/build/", f"{SITE}/pricing/"])
+            + [f"{SITE}/weekly/", f"{SITE}/build/", f"{SITE}/pricing/", f"{SITE}/about/"])
     rows = "".join(f"  <url><loc>{u}</loc><lastmod>{day}</lastmod></url>\n" for u in urls)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{rows}</urlset>\n'
 

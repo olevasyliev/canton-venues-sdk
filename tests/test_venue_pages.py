@@ -1210,8 +1210,8 @@ def test_sitemap_lists_the_dashboard_and_every_live_venue_page(tmp_path):
     locs = re.findall(r"<loc>(.+?)</loc>", xml)
     pages = {p.parent.name for p in (tmp_path / "venues").glob("*/index.html")}
     assert locs[:2] == [f"{vp.SITE}/", f"{vp.SITE}/venues/"]
-    assert locs[-3:] == [f"{vp.SITE}/weekly/", f"{vp.SITE}/build/", f"{vp.SITE}/pricing/"]
-    assert {u.rsplit("/", 2)[1] for u in locs[2:-3]} == pages
+    assert locs[-4:] == [f"{vp.SITE}/weekly/", f"{vp.SITE}/build/", f"{vp.SITE}/pricing/", f"{vp.SITE}/about/"]
+    assert {u.rsplit("/", 2)[1] for u in locs[2:-4]} == pages
 
 
 def test_agent_guide_and_api_index_list_the_same_endpoints():
