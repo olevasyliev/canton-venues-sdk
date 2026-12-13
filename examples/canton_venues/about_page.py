@@ -174,11 +174,30 @@ def page(t: int) -> str:
     return html.replace("</style>", PAGE_CSS + "</style>", 1)
 
 
+# the footer line every page carried until 13 Dec 2026, and what stands in its place now (venue_pages._shell)
+OLD_BYLINE = '<p>Built by <a href="https://github.com/olevasyliev">Oleksii</a> on <a '
+NEW_BYLINE = '<p><a href="/about/">What is Canton Venues</a>. Built on <a '
+
+
+def renew_footers(out: Path) -> int:
+    """The weekly permalinks are written once and kept, so each still carries the footer of its day: the
+    old byline in them is replaced, everything else on the page stays as it was published."""
+    n = 0
+    for path in sorted((out / "weekly").glob("**/index.html")):
+        html = path.read_text()
+        if OLD_BYLINE in html:
+            _write(path, html.replace(OLD_BYLINE, NEW_BYLINE))
+            n += 1
+    return n
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", type=Path, required=True, help="the web root; writes <out>/about/index.html")
     args = ap.parse_args()
     _write(args.out / "about" / "index.html", page(int(datetime.now(UTC).timestamp())))
+    if n := renew_footers(args.out):
+        print(f"footer renewed on {n} weekly pages")
 
 
 if __name__ == "__main__":
