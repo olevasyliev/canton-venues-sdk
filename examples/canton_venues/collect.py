@@ -75,6 +75,12 @@ USDCX_GECKO = "xreserve-bridged-usdc-canton"
 SLOW_EVERY = 3
 # read every tick; one that does not answer is left out of that tick, the rest is published
 CORE = ("cantex", "tradecraft")
+# a core venue unread this long is an outage the rest goes on without: alerts, the channel's and X's posts of
+# the day, new pools, the paper desk and the execution record wait this long, then run on the venues read.
+# On 13 Dec 2026 Tradecraft stopped answering at 19:13 UTC and every venue's alerts stopped with it for 16
+# hours. Once it is back from such an outage the alerts wait as long again: the prices of an hour before were
+# made without it, and the step would read as a move (founder, 14 Dec 2026)
+OUTAGE_S = 3600
 # while Cantex does not answer, its last 24h volume and tickers stand in for this long
 CX_STATS_MAX_AGE_S = 3600
 # a slow cache past its limit is dropped, not shown as current (summary.json ``sources`` keeps each
@@ -167,6 +173,11 @@ STEPS = [
      "what": "A token's pools of two other tokens join its price, depth, reserves, venues and volume, each "
              "pool weighed by the thinner leg of its path; cBNB's price moved from three CC pools holding "
              "$1.4K to Tradecraft's cBNB/USDXLR pool holding $51K."},
+    # ``drops_after``: the keys' samples from that time to the step are dropped, the older ones stay
+    {"id": "no-market-no-sample", "keys": ["CBNB"], "premium": False, "drops_after": 1797189222,
+     "what": "A token none of whose markets holds $1K (pools of $1K, or an order book) gets no price sample and "
+             "no 24h or 7d change: with Tradecraft not answering from 13 Dec 2026, 19:13 UTC, cBNB was priced by "
+             "two pools holding $1.4K and read +36.7%; its samples from then to this step are dropped."},
 ]
 # Alerts our own method made, taken out of the site's feed (founder 2026-10-15): (time, key). Between the
 # CC price step and the per-venue valuation fix on 14.10, pool tokens were valued at the market CC price
@@ -429,11 +440,10 @@ class Collector:
                          "poolparty": PoolPartyPublicData(), "temple": TempleAdapter(),
                          "canborsa": CanborsaPublicData()}
         self.live: set[str] = set()
-        # core venue -> unix time of the first failed read in a row; empty when both answered
-        self.down: dict[str, int] = {}
         self.cc_inst = None  # CC's instrument, from Cantex's pools; kept while Cantex is down
         self.cx_stats: dict = {}  # Cantex's last 24h volume and tickers, with the time they were read
         self.cc_usd_last = Decimal(0)
+        self.marketless: set[str] = set()  # tokens with no market left this tick (``_marketless``)
         self.temple_priced = False
         self.rocky_books: dict[str, float] = {}  # each Rocky spot book's 24h turnover in dollars, this tick
         self.canborsa_30d: float | None = None  # Canborsa's own 30-day perp volume, every market, this tick
@@ -446,6 +456,14 @@ class Collector:
         self.sources: dict[str, int] = {
             k: v for k, v in (last_summary.get("sources") or {}).items()
             if isinstance(v, int) and k != "llama"}
+        # core venue -> unix time of the first failed read in a row; empty when both answered. Carried over
+        # from the last summary: a deploy during an outage started it again, and the watchdog, which tells a
+        # core venue out only after 30 min, would have sent "whole again" while it was still out
+        self.down: dict[str, int] = {
+            k: v for k, v in (last_summary.get("down_since") or {}).items() if k in CORE and isinstance(v, int)}
+        # core venue -> {"since", "back"}: its outage, kept until ``OUTAGE_S`` after it is back (``_core_up``)
+        self.core_out: dict[str, dict] = load_json(
+            self.state / "core_out.json", {v: {"since": t} for v, t in self.down.items()})
         # each optional venue left out at the last summary, since when: carried over the same way, so a
         # restart does not make it "back" (Pool Party, unread since 28 Oct 11:22 UTC, counted from each
         # deploy on 30 Oct and the watchdog told "whole again" while it was still out)
@@ -530,8 +548,15 @@ class Collector:
         self.connect_failed: set[str] = set()  # optional venues whose connect failed this tick (``_venue``)
 
     async def start(self) -> None:
-        await self.cantex.connect()
-        await self.tradecraft.connect()
+        """Open each core venue's client. One that does not answer does not keep the collector from starting:
+        Tradecraft's connect asks its health, so a restart during its outage (found 14 Dec 2026, before a
+        deploy) would have raised here every 30 s and refreshed nothing. Its client is open by then, and the
+        tick leaves the venue out and reads it again once it answers."""
+        for name, venue in (("cantex", self.cantex), ("tradecraft", self.tradecraft)):
+            try:
+                await _within(venue.connect(), CORE_READ_S, name)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("%s: connect: %r, the collector starts without it", name, exc)
 
     async def stop(self) -> None:
         await self.cantex.close()
@@ -713,6 +738,31 @@ class Collector:
     def _core_down(self, venue: str, now: int, exc: Exception) -> None:
         log.warning("%s: not read, left out of this tick: %r", venue, exc)
         self.down.setdefault(venue, now)
+        # back for under ``OUTAGE_S`` and out again is the same outage: a venue that answers once an hour
+        # would otherwise start the wait over each time
+        out = self.core_out.setdefault(venue, {"since": self.down[venue]})
+        out.pop("back", None)
+
+    def _core_up(self, venue: str, now: int) -> None:
+        self.down.pop(venue, None)
+        out = self.core_out.get(venue)
+        if out is None:
+            return
+        if "back" not in out and now - out["since"] >= OUTAGE_S:
+            out["back"] = now  # the rest ran without it: ``_alerts_wait`` holds the alerts for an hour
+        elif "back" not in out or now - out["back"] >= OUTAGE_S:
+            del self.core_out[venue]
+
+    def _posts_wait(self, now: int) -> bool:
+        """A core venue left out for less than ``OUTAGE_S``: what needs a full view of the venues waits."""
+        return any(now - self.core_out.get(v, {"since": t})["since"] < OUTAGE_S for v, t in self.down.items())
+
+    def _alerts_wait(self, now: int) -> bool:
+        return self._posts_wait(now) or any("back" in x for x in self.core_out.values())
+
+    def _checked(self, now: float) -> set[str]:
+        """The venues a price claim may name now; a core venue not read is in no price, so none waits for it."""
+        return channel.checked_venues(load_json(self.api / "quotecheck.json", None), now, down=set(self.down))
 
     def _cc_instrument(self, cx_states):
         """CC's instrument, which every venue's tokens are matched against: from Cantex's pools,
@@ -1932,7 +1982,7 @@ class Collector:
             cx_states, cx_volume, tickers = await _within(read_cantex(), CORE_READ_S, "cantex")
             self.cx_stats = {"t": now, "volume": cx_volume, "tickers": tickers}
             self.fresh["cantex"] = now
-            self.down.pop("cantex", None)
+            self._core_up("cantex", now)
         except Exception as exc:  # noqa: BLE001
             self._core_down("cantex", now, exc)
             cx_states = []
@@ -1943,10 +1993,11 @@ class Collector:
             async def read_tradecraft() -> tuple:
                 return await self.tradecraft.pool_states(), await self.tradecraft.pools()
             tc_states, tc_pools = await _within(read_tradecraft(), CORE_READ_S, "tradecraft")
-            self.down.pop("tradecraft", None)
+            self._core_up("tradecraft", now)
         except Exception as exc:  # noqa: BLE001
             self._core_down("tradecraft", now, exc)
             tc_states, tc_pools = [], []
+        write_json(self.state / "core_out.json", self.core_out)
         self.unpriced = []
         slow = self.tick_no % SLOW_EVERY == 0 or not self.slow
         if slow:
@@ -2031,6 +2082,7 @@ class Collector:
             self._section_failed("candle_series")
             series = {}
         self._mark_steps(now)
+        self.marketless = self._marketless(books, ob, cc_usd, prices)
         self._record(now, cc_usd, prices)
         own = self._own_series()
 
@@ -2055,7 +2107,7 @@ class Collector:
             except Exception:  # noqa: BLE001
                 self._section_failed(f"scan:{k}:USD")
         scan.sort(key=lambda x: -x["net_usd"])
-        if not self.down:  # the paper desk trades only on a full view of the venues
+        if not self._posts_wait(now):  # the paper desk trades on a full view of the venues that answer
             saved = copy.deepcopy(self.desk)  # a desk that fails halfway is put back as it was
             try:
                 self._paper(cmp_books, cc_usd, cc_usd / prices[USDCX], scan, now)
@@ -2098,10 +2150,11 @@ class Collector:
                                                   "pairs_failed": self.pairs_failed,
                                                   "off_reference_limit": m.OFF_REFERENCE})
         try:
-            # an hour without a core venue is left unrecorded: it would credit its rivals with that hour.
+            # an hour a core venue just dropped out of is left unrecorded: it would credit its rivals with it.
+            # In an outage (``OUTAGE_S``) the hours are recorded without it, and ``read`` says so.
             # ``read``: the venues read this tick, so a reader can drop an hour that compared a venue
             # whose books were not read (Temple counted only when its keyed books were)
-            if not self.down:
+            if not self._posts_wait(now):
                 read = ({v for v in self.live if v != "temple"} | {v for v in CORE if v not in self.down}
                         | ({"temple"} if self.temple_priced or self.temple_cc_book else set()))
                 exec_history.record(self.state / "exec", now, execution, m.fee_table_json(), read=sorted(read))
@@ -2203,13 +2256,17 @@ class Collector:
                                   fresh=self.fresh, failed=self.sections_failed)
             except Exception:  # noqa: BLE001  (one bad page must not fail the tick)
                 self._section_failed("venue_pages")
-        if not self.down:  # alerts and the channel's post of the day wait for a tick with every core venue
+        # alerts and the channel's post of the day wait for a tick with every core venue, or for an outage
+        # to last ``OUTAGE_S``: then they run on the venues that answer
+        if not self._posts_wait(now):
             # Each is caught: they run after every data file is written, and an exception here failed
             # the tick, so summary.json (the heartbeat) was not refreshed although the data was fresh
             for name, step in (("alerts", lambda: self._alerts(tokens, premium, scan, now)),
                                ("channel_post", lambda: self._morning(tokens)),
                                ("x_post", lambda: self._x_morning(tokens)),
                                ("new_pools", lambda: self._new_pools(lp_doc, tokens, now))):
+                if name == "alerts" and self._alerts_wait(now):
+                    continue
                 try:
                     await step()
                 except Exception:  # noqa: BLE001
@@ -2261,7 +2318,7 @@ class Collector:
             state["channel"] = {"active": sorted(a.key for a in current if a.loud)}
         # every loud alert is a price claim: none in the channel without a passing quote check, and a
         # spread only between two venues whose prices are checked (channel.checked_venues)
-        checked = channel.checked_venues(load_json(self.api / "quotecheck.json", None), now)
+        checked = self._checked(now)
         allowed = {f"route:{r['token']}:{r['buy_on']}" for r in scan
                    if r.get("clears") and {r["buy_on"], r["sell_on"]} <= checked}
         loud = al.channel(state.setdefault("channel", {}),
@@ -2278,7 +2335,7 @@ class Collector:
         if not state:  # first run: start with tomorrow's post, not one at whatever hour this deploys
             write_json(path, {"date": now.date().isoformat(), "posts": []})
             return
-        checked = channel.checked_venues(load_json(self.api / "quotecheck.json", None), now.timestamp())
+        checked = self._checked(now.timestamp())
         kind = channel.due(state, now, checked)
         if kind is None:
             return
@@ -2345,7 +2402,7 @@ class Collector:
         if not xpost.due(state, now):
             return
         t = int(now.timestamp())
-        checked = channel.checked_venues(load_json(self.api / "quotecheck.json", None), t)
+        checked = self._checked(t)
         kind = xpost.SCHEDULE[now.weekday()]
         post = None
         try:
@@ -2404,6 +2461,11 @@ class Collector:
                     for k, col in series.items():
                         if k != CC:
                             series[k] = [None if t >= since else v for t, v in zip(h["t"], col)] + col[len(h["t"]):]
+            if (after := s.get("drops_after")) is not None:
+                for series in (h["usd"], h["premium"]):
+                    for k in s["keys"]:
+                        if k in series:
+                            series[k] = [None if t >= after else v for t, v in zip(h["t"], series[k])]
             if s.get("drops_keys"):  # this step's keys start afresh: every sample of theirs so far is dropped
                 for series in (h["usd"], h["premium"]):
                     for k in s["keys"]:
@@ -2411,13 +2473,29 @@ class Collector:
                             series[k] = [None] * len(series[k])
             steps.append({**s, "t": now})
 
+    def _marketless(self, books, ob, cc_usd, prices) -> set[str]:
+        """The tokens with no market left: no order book and no pool of ``MIN_MARKET_USD`` that trades. Their
+        price is the ratio of a few hundred dollars (cBNB on 14 Dec 2026, its $51K pool on Tradecraft not
+        answering: $7 of depth, "+36.7%"), shown as a price and never as a move: no sample, no change."""
+        out = set()
+        for sym in prices:
+            if ob.get(sym) or any(2 * p.cc_reserve * cc_usd >= MIN_MARKET_USD
+                                  for v, p in books.get(sym, {}).items() if (v, sym) not in self.still):
+                continue
+            if any(not o.get("still") and (self._other_tvl(o, prices) or 0) >= MIN_MARKET_USD
+                   for o, _ in self._token_others(sym)):
+                continue
+            out.add(sym)
+        return out
+
     def _record(self, now: int, cc_usd: Decimal, prices) -> None:
         h = self.history
         h["t"].append(now)
         n = len(h["t"])
         usd = {CC: float(cc_usd)}
         for sym, price in prices.items():
-            usd[sym] = float(price)
+            if sym not in self.marketless:
+                usd[sym] = float(price)
         for sym in set(h["usd"]) | set(usd):
             col = h["usd"].setdefault(sym, [None] * (n - 1))
             col.append(r(usd.get(sym), 8))
@@ -2523,7 +2601,7 @@ class Collector:
         traded = None if vol == 0 and unknown else vol > 0
         # under $1K traded in 24h its price is CC's times a frozen pool ratio: a 24h "move" would be
         # CC's (USDM1 -6.6%, six $20 pools -7.1% on 2026-10-15, CC -12.5%), so none is published
-        quiet = traded is False or (traded and vol < m.MIN_TRADED_USD)
+        quiet = traded is False or (traded and vol < m.MIN_TRADED_USD) or sym in self.marketless
         # a pool marked not trading is out of every token figure, as it is out of the price: its reserves
         # sit at a price the market left, so they are neither depth anyone gets nor a venue that trades it
         # (OneSwap's CBTC pool counted in CBTC's liquidity and its "6 venues" on 1 Dec 2026)
@@ -2550,7 +2628,7 @@ class Collector:
             # skip it (USDM1's pool did not trade for 8 days while CC walked it "off its peg")
             "traded_24h": traded,
             "change_24h": None if quiet else r(m.change(src, now_ms, 86400_000)),
-            "change_7d": r(m.change(src, now_ms, 7 * 86400_000)),
+            "change_7d": None if sym in self.marketless else r(m.change(src, now_ms, 7 * 86400_000)),
             "history_source": "cantex candles" if candles else "own samples",
             # how much of it exists by its own registry, that amount's value at our price, and the 24h volume
             # as a share of that value (supply.issued; added 4 Dec 2026)

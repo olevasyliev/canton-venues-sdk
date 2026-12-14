@@ -41,6 +41,8 @@ SCHEDULE = {0: "weekly", 1: "venue", 2: "execution", 3: "venue", 4: "pegs"}
 # with our SDK key) and the order books (Temple, Rocky, Kora: the book is the venue's own data). Pool Party
 # publishes no quote to check against, so no claim names it. Without a passing check the channel says only what a venue's API confirms (volume,
 # liquidity, depth, counts): no execution or pegs post, no price-headline card, no loud alert.
+# F 2026-12-14: a core venue that does not answer is in none of our prices, so its check is not waited for
+# (Tradecraft's outage of 13 Dec kept every price claim back); a check that finds a gap still stops them all.
 CHECK_MAX_AGE_S = 3 * 3600
 BOOK_VENUES = {"temple", "rocky", "kora"}
 PRICE_KINDS = {"execution", "pegs"}
@@ -96,14 +98,15 @@ class Post:
     photo: str | None = None  # an image URL Telegram fetches itself
 
 
-def checked_venues(check: dict | None, now: float) -> set[str]:
+def checked_venues(check: dict | None, now: float, down: set[str] | frozenset = frozenset()) -> set[str]:
     """The venues a price claim may name now: the order books, and the AMMs whose quotes our math
     matched in a quote check under ``CHECK_MAX_AGE_S`` old. Empty when Tradecraft's or Cantex's check
-    did not pass: then no price claim at all."""
+    did not pass: then no price claim at all. ``down``: the core venues not read now. Such a venue is in
+    none of our prices, so the claims do not wait for its check, and none names it (founder, 14 Dec 2026)."""
     if not check or now - check.get("t", 0) > CHECK_MAX_AGE_S:
         return set()
     ok = {v for v, s in (check.get("venues") or {}).items() if s.get("status") == "ok"}
-    return (ok | BOOK_VENUES) if {"tradecraft", "cantex"} <= ok else set()
+    return (ok | BOOK_VENUES) - set(down) if {"tradecraft", "cantex"} - set(down) <= ok else set()
 
 
 def due(state: dict, now: datetime, checked: set[str] | None = None) -> str | None:
