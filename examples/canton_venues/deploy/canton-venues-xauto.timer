@@ -1,0 +1,15 @@
+[Unit]
+Description=Run the Canton Venues X posts at 10:00 and 15:30 Barcelona time, each with two later tries
+
+[Timer]
+# The tries after the first do nothing once the slot has its post. Every day, weekends too: a run with
+# nothing due still writes its sign of life, which keeps the collector's older draft quiet (xauto.on)
+OnCalendar=*-*-* 10:01,17,36:00 Europe/Madrid
+OnCalendar=*-*-* 15:31,47:00 Europe/Madrid
+OnCalendar=*-*-* 16:06:00 Europe/Madrid
+AccuracySec=10s
+Persistent=false
+Unit=canton-venues-xauto.service
+
+[Install]
+WantedBy=timers.target

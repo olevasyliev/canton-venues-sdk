@@ -294,7 +294,8 @@ RW = {"canton-venues.service": {WEB, STATE},
       "canton-venues-arkiv.service": {WEB + "/api/v1"},
       "canton-venues-crosscheck.service": {STATE},
       "canton-venues-watchdog.service": {WEB + "/api/v1", STATE},  # alive.json since 2 Dec 2026
-      "canton-venues-selfcheck.service": {STATE}}
+      "canton-venues-selfcheck.service": {STATE},
+      "canton-venues-xauto.service": {STATE, "/opt/canton-venues/x"}}  # 14 Dec 2026
 
 
 def _writes(unit: dict[str, list[str]]) -> set[str]:
@@ -321,6 +322,8 @@ def _writes(unit: dict[str, list[str]]) -> set[str]:
         return {opt["--state"] + "/selfcheck.json", opt["--state"] + "/selfcheck.tmp"}
     if script == "contact.py":
         return {opt["--log"]}
+    if script == "xauto.py":  # the ledger and the icons, and the X sign-in it renews
+        return {opt["--state"] + "/xauto.json", opt["--state"] + "/x-icons/CC.img", opt["--keys"] + "/token.json.new"}
     raise AssertionError(f"what does {script} write?")
 
 

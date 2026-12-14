@@ -39,6 +39,7 @@ from pathlib import Path
 
 import alerts as al
 import channel
+import xauto
 import xpost
 import exec_history
 import exit_cost
@@ -2339,6 +2340,8 @@ class Collector:
         path = self.state / "x.json"
         state = load_json(path, {})
         now = datetime.now(UTC)
+        if xauto.on(self.state, now):  # the newer posts run (canton-venues-xauto): one set of drafts, not two
+            return
         if not xpost.due(state, now):
             return
         t = int(now.timestamp())

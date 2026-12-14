@@ -1,0 +1,36 @@
+[Unit]
+Description=Canton Venues X posts: the slot's card and text made from the published data, every figure read twice; a draft to the owner's chat or, once switched to live, the post itself
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/canton-venues/current/examples/canton_venues
+Environment=PYTHONUNBUFFERED=1
+# TELEGRAM_BOT_TOKEN and CONTACT_CHAT_ID (the owner's chat with @cantonvenuesbot), as the watchdog's
+# (chmod 600). There too: XAUTO=dry (the default), live or off, and XAUTO_MONTH_CAP. The quick stop is a
+# file: touch /opt/canton-venues/x/STOP
+EnvironmentFile=-/opt/canton-venues/.env
+ExecStart=/opt/canton-venues/.venv/bin/python xauto.py --api /var/www/canton-venues/api/v1 --state /var/www/canton-venues-state --keys /opt/canton-venues/x
+# 14 Dec 2026: the longest is the month by month post, some 75 daily windows asked of Temple (under two
+# minutes), asked again after a minute when something is missing, up to three times; then the video's
+# encoding (9 s on a laptop) and X's own processing of it (up to three minutes)
+TimeoutStartSec=1200
+# a card is drawn at 2400x2400 (17 MB a copy), ffmpeg holds its look-ahead frames
+MemoryMax=700M
+CPUQuota=80%
+Nice=10
+# Hardening as the other timers' (30 Nov 2026, audit C-4); see canton-venues.service. It reads the web
+# root, writes xauto.json and x-icons in the state directory, and renews token.json in its own (0700).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/www/canton-venues-state -/opt/canton-venues/x
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=~@mount

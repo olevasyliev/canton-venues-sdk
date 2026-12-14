@@ -20,7 +20,7 @@ ssh "$SERVER" "
   set -e
   cd /opt/canton-venues
   test -d .venv || python3 -m venv .venv
-  .venv/bin/pip install -q --upgrade \"./releases/$SHA[venues]\"
+  .venv/bin/pip install -q --upgrade \"./releases/$SHA[venues,video]\"
   ln -sfn releases/$SHA current
   install -m 644 current/examples/canton_venues/site/index.html current/examples/canton_venues/site/*.png \
     current/examples/canton_venues/site/llms.txt current/examples/canton_venues/site/robots.txt /var/www/canton-venues/
@@ -43,10 +43,12 @@ ssh "$SERVER" "
     current/examples/canton_venues/deploy/canton-venues-watchdog.service current/examples/canton_venues/deploy/canton-venues-watchdog.timer \
     current/examples/canton_venues/deploy/canton-venues-quotecheck.service current/examples/canton_venues/deploy/canton-venues-quotecheck.timer \
     current/examples/canton_venues/deploy/canton-venues-arkiv.service current/examples/canton_venues/deploy/canton-venues-arkiv.timer \
-    current/examples/canton_venues/deploy/canton-venues-selfcheck.service current/examples/canton_venues/deploy/canton-venues-selfcheck.timer /etc/systemd/system/
+    current/examples/canton_venues/deploy/canton-venues-selfcheck.service current/examples/canton_venues/deploy/canton-venues-selfcheck.timer \
+    current/examples/canton_venues/deploy/canton-venues-xauto.service current/examples/canton_venues/deploy/canton-venues-xauto.timer /etc/systemd/system/
   # the units' ReadWritePaths (30 Nov 2026) name these: a hardened service cannot create them itself,
   # so they are made here when missing (never truncated, never re-owned)
   mkdir -p /var/www/canton-venues-state
+  mkdir -p -m 700 /opt/canton-venues/x
   test -e /opt/canton-venues/contact.jsonl || install -m 600 /dev/null /opt/canton-venues/contact.jsonl
   # the release is read-only to the hardened services, so Python could not cache its bytecode there and
   # would compile collect.py and the rest on every start and every timer run: compiled once here
@@ -72,6 +74,10 @@ ssh "$SERVER" "
   systemctl is-enabled canton-venues-arkiv.timer >/dev/null 2>&1 || systemctl enable --now canton-venues-arkiv.timer
   # the self-check's timer, hourly at :40: are the published figures whole and do they add up (selfcheck.py)
   systemctl is-enabled canton-venues-selfcheck.timer >/dev/null 2>&1 || systemctl enable --now canton-venues-selfcheck.timer
+  # the X posts' timer, 10:00 and 15:30 Barcelona time (xauto.py). Enabling it changes who drafts, not who posts: without
+  # XAUTO=live in .env it only sends drafts to the owner. The first start by hand writes its sign of life, which
+  # is what keeps the collector's older daily draft quiet
+  systemctl is-enabled canton-venues-xauto.timer >/dev/null 2>&1 || { systemctl enable --now canton-venues-xauto.timer; systemctl start canton-venues-xauto.service || true; }
   systemctl restart canton-venues canton-venues-mcp canton-venues-contact
   sleep 3
   systemctl is-active canton-venues canton-venues-mcp canton-venues-contact

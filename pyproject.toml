@@ -31,6 +31,11 @@ venues = [
     "mcp>=2.2,<3",
     "pillow>=10",
 ]
+# ffmpeg for the one X post that moves (examples/canton_venues/xauto.py): a 29.5 MB wheel with the binary in
+# it (0.7.0, Linux x86_64). Without it, or a system ffmpeg, the same post goes out as a still
+video = [
+    "imageio-ffmpeg>=0.6,<1",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cantonvenues"]
