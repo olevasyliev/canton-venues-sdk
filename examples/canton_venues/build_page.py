@@ -196,7 +196,8 @@ def page(t: int) -> str:
         <p class="who">An AI agent</p>
         <h3>The same data over MCP</h3>
         <p class="sub"><b>In ChatGPT:</b> <a href="https://chatgpt.com/plugins/plugin_asdk_app_6b06bb2b66f48191a31e0f30e12428c8">install the Canton Venues plugin</a> from ChatGPT's plugin directory.</p>
-        <p class="sub">Add it in Claude as a custom connector, or in any MCP client as a streamable HTTP server. Read-only, no key. Tools: market_overview, list_tokens, token, quote, premiums, spreads, alerts, pools, venues, perps, exit_cost, check_trade.</p>
+        <p class="sub"><b>In Claude:</b> <a href="https://claude.ai/directory/68ef3a65-b8dd-414c-ba86-96199294f43e">add the Canton Venues connector</a> from Claude's connector directory.</p>
+        <p class="sub">Any other MCP client: add it as a streamable HTTP server. Read-only, no key. Tools: market_overview, list_tokens, token, quote, premiums, spreads, alerts, pools, venues, perps, exit_cost, check_trade.</p>
         <pre class="curl">https://cantonvenues.com/mcp</pre>
       </div>
       <div class="panel" id="venue">

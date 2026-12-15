@@ -37,9 +37,10 @@ Example: `curl -s https://cantonvenues.com/api/v1/premium.json | jq '.assets[] |
 
 ## MCP
 
-Streamable HTTP server at https://cantonvenues.com/mcp, read-only, no key. Add it in Claude as a custom connector, or in any MCP client as a streamable HTTP server.
+Streamable HTTP server at https://cantonvenues.com/mcp, read-only, no key. Add it in any MCP client as a streamable HTTP server.
 
 In ChatGPT: the Canton Venues plugin in ChatGPT's plugin directory, https://chatgpt.com/plugins/plugin_asdk_app_6b06bb2b66f48191a31e0f30e12428c8
+In Claude: the Canton Venues connector in Claude's connector directory, https://claude.ai/directory/68ef3a65-b8dd-414c-ba86-96199294f43e
 
 Tools (every answer with `as_of` also carries `age_s` and `stale`, as the quote endpoint above):
 - market_overview(): Canton Coin price and its 24h volume on each DEX, spot volume by venue (our own reading), Canton TVL with its day, top movers, largest premiums, latest alerts
