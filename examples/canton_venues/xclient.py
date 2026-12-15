@@ -196,9 +196,12 @@ class XClient:
             info = self._ok("upload", "GET", f"/2/media/upload?command=STATUS&media_id={mid}").get("processing_info")
         return mid
 
-    def post(self, text: str, media: str | None = None, poll: list[str] | None = None, minutes: int = 1440) -> str:
-        """The new post's id. ``Refused``: it is not up. ``Unsure``: it may be."""
+    def post(self, text: str, media: str | None = None, poll: list[str] | None = None, minutes: int = 1440,
+             reply_to: str | None = None) -> str:
+        """The new post's id. ``Refused``: it is not up. ``Unsure``: it may be. ``reply_to``: the post it answers."""
         doc: dict = {"text": text}
+        if reply_to:
+            doc["reply"] = {"in_reply_to_tweet_id": reply_to}
         if media:
             doc["media"] = {"media_ids": [media]}
         if poll:

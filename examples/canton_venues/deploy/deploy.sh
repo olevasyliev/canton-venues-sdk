@@ -27,6 +27,8 @@ ssh "$SERVER" "
   install -m 644 current/examples/canton_venues/site/api-index.json /var/www/canton-venues/api/v1/index.json
   # the ChatGPT plugin review's demo recording (chatgpt-plugin/plugin.json review.demo_recording_url)
   install -D -m 644 current/examples/canton_venues/site/demo/chatgpt.mp4 /var/www/canton-venues/demo/chatgpt.mp4
+  # the 13.5 s film "now in ChatGPT and Claude" (15 Dec 2026), posted on X by xone.py from a one-off timer
+  install -D -m 644 current/examples/canton_venues/site/demo/canton-venues-chatgpt-claude.mp4 /var/www/canton-venues/demo/canton-venues-chatgpt-claude.mp4
   # the MCP registry's proof that we hold cantonvenues.com (public key only; the private half is not on the box)
   install -D -m 644 current/examples/canton_venues/site/.well-known/mcp-registry-auth /var/www/canton-venues/.well-known/mcp-registry-auth
   # OpenAI's domain check for the ChatGPT plugin (a public token, not a secret)
