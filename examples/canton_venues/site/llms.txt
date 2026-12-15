@@ -2,7 +2,7 @@
 
 > Live, read-only market data for the trading venues on the Canton Network: the same trade compared across venues at nine sizes, $100 to $2M, after each venue's network fee, Canton prices against outside markets, cross-venue spreads, pools and perps. Open JSON API and an MCP server, no key, no sign-up, cross-origin enabled.
 
-Venues read: Temple, Cantex, Tradecraft, OneSwap, Rocky (spot and perps), Kora, Ekiden (perps), Canborsa (perps), and Pool Party while its public feed moves (it has stood still since 2 Nov 2026). Known, with no public market data yet: Trade.Fast, Swap.Monster, Kairo, Silvana; on testnet: Ibex, Titan. venues.json lists them all. Snapshots refresh every five minutes. Nothing is signed or executed. Source: https://github.com/olevasyliev/canton-venues-sdk (open source).
+Venues read: Temple, Cantex, Tradecraft, OneSwap, Rocky (spot and perps), Kora, Edel, Ekiden (perps), Canborsa (perps), and Pool Party while its public feed moves (it has stood still since 2 Nov 2026). Known, with no public market data yet: Trade.Fast, Swap.Monster, Kairo, Silvana; on testnet: Ibex, Titan. venues.json lists them all. Snapshots refresh every five minutes. Nothing is signed or executed. Source: https://github.com/olevasyliev/canton-venues-sdk (open source).
 
 ## JSON API
 

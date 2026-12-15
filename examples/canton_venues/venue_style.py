@@ -83,6 +83,18 @@ STYLES = {
         "head": "Inter-Bold", "label": "Inter-SemiBold", "num": "Inter-Bold", "body": "Inter-Regular",
         "head_case": None, "label_case": "upper", "track": 0.06, "radius": 12, "border": 1,
     },
+    "edel": {
+        "source": "https://markets.edel.finance (CSS, dark theme, its default: --bg #010605, panels rgb(4, 25, 20) "
+                  "#041914 = its theme-color, --text #f5fbf8, --muted #9aa8a2, --muted-2 #64736d, --accent #8bfbd5 "
+                  "(its mint: buttons, sliders), --brand-500 #3cc9a8; borders are its ink at 7.5%; read 2026-12-15; "
+                  "its face is Alcyone, Inter stands in)",
+        "bg": "#010605", "bg2": "#041914", "ink": "#f5fbf8", "muted": "#9aa8a2", "accent": "#8bfbd5",
+        "rule": "#132420",
+        "tile": "#041914", "tile_edge": "#132420", "tile_label": "#9aa8a2", "tile_ink": "#f5fbf8",
+        "tile_note": "#9aa8a2", "up": "#8bfbd5",
+        "head": "Inter-Bold", "label": "Inter-SemiBold", "num": "Inter-Bold", "body": "Inter-Regular",
+        "head_case": None, "label_case": "upper", "track": 0.06, "radius": 12, "border": 1,
+    },
     "tradecraft": {
         "source": "https://tradecraft.fi (computed colours: page #040404, panels #0d0d0d, text #84879a, "
                   "buttons #ff5050; Inter)",

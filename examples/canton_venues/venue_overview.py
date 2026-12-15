@@ -71,7 +71,7 @@ COST_CHEAP_BPS = 50
 COST_DEAR_BPS = 150
 # venues whose per-market day record is kept (weekly/days.json for Temple and Rocky, venue_history.json
 # ``market_days`` for the rest): the others say their split by market is not kept
-MARKET_RECORD = {"temple", "rocky", "kora", "tradecraft", "cantex"}
+MARKET_RECORD = {"temple", "rocky", "kora", "edel", "tradecraft", "cantex"}
 LIVE = ("priced", "volume")
 # the venue's own day record under its daily chart, in a few words (volume_ledger.OWN_SOURCE has the
 # ledger's longer version)
@@ -1201,7 +1201,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                              "shown": printed}
         else:
             out.append(f'<div class="panel pempty"><div class="phead"><h3>By token</h3></div>'
-                       f'<p class="sub">No {"book" if rid in ("temple", "rocky", "kora") else "pool"} of {e(name)} was '
+                       f'<p class="sub">No {"book" if rid in ("temple", "rocky", "kora", "edel") else "pool"} of {e(name)} was '
                        "read this tick, so what rests on it is unknown right now.</p></div>")
 
         # daily volume

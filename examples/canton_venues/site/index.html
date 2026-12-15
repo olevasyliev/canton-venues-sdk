@@ -45,6 +45,7 @@
   --temple: #a07b3c;
   --canborsa: #b5651d;
   --kora: #7c6be0;
+  --edel: #2f9e44;
   --hm-up: #16c784;
   --hm-down: #ea3943;
   --hm-flat: #c5ccd6;
@@ -72,6 +73,7 @@
   --temple: #c9a25e;
   --canborsa: #d9823b;
   --kora: #ab9ff2;
+  --edel: #5bd26f;
   --hm-up: #16c784;
   --hm-down: #ea3943;
   --hm-flat: #323546;
@@ -425,7 +427,7 @@ body:not(.tv) #tokenview { display: none; }
       Canton Venues
     </a>
     <nav class="nav" id="nav" aria-label="Sections">
-      <a href="#tokens">Tokens</a><a href="#execution">Best execution</a><div class="dd" id="ddvenues"><button class="ddb" type="button" aria-expanded="false" aria-controls="ddmenu">Venues<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="ddm" id="ddmenu"><a class="all" href="/venues/">All venues</a><a href="/venues/temple/">Temple</a><a href="/venues/cantex/">Cantex</a><a href="/venues/rocky/">Rocky</a><a href="/venues/kora/">Kora</a><a href="/venues/tradecraft/">Tradecraft</a><a href="/venues/ekiden/">Ekiden</a><a href="/venues/oneswap/">OneSwap</a><a href="/venues/pool-party/">Pool Party</a><a href="/venues/canborsa/">Canborsa</a></div></div><div class="dd" id="ddmarkets"><button class="ddb" type="button" aria-expanded="false" aria-controls="ddmarketsmenu">Markets<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="ddm" id="ddmarketsmenu"><a href="#premium">Premium</a><a href="#heatmap">Heatmap</a><a href="#perps">Perps</a><a href="#yields">Pools</a><a href="#study">Spreads</a><a href="#desk">Paper desk</a><a href="#alerts">Alerts</a></div></div><a href="/weekly/">This week</a><a href="#api">API &amp; MCP</a><a href="/build/">Build</a><a href="/pricing/">Pricing</a><a href="#contact">Contact</a>
+      <a href="#tokens">Tokens</a><a href="#execution">Best execution</a><div class="dd" id="ddvenues"><button class="ddb" type="button" aria-expanded="false" aria-controls="ddmenu">Venues<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="ddm" id="ddmenu"><a class="all" href="/venues/">All venues</a><a href="/venues/temple/">Temple</a><a href="/venues/cantex/">Cantex</a><a href="/venues/rocky/">Rocky</a><a href="/venues/kora/">Kora</a><a href="/venues/edel/">Edel</a><a href="/venues/tradecraft/">Tradecraft</a><a href="/venues/ekiden/">Ekiden</a><a href="/venues/oneswap/">OneSwap</a><a href="/venues/pool-party/">Pool Party</a><a href="/venues/canborsa/">Canborsa</a></div></div><div class="dd" id="ddmarkets"><button class="ddb" type="button" aria-expanded="false" aria-controls="ddmarketsmenu">Markets<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="ddm" id="ddmarketsmenu"><a href="#premium">Premium</a><a href="#heatmap">Heatmap</a><a href="#perps">Perps</a><a href="#yields">Pools</a><a href="#study">Spreads</a><a href="#desk">Paper desk</a><a href="#alerts">Alerts</a></div></div><a href="/weekly/">This week</a><a href="#api">API &amp; MCP</a><a href="/build/">Build</a><a href="/pricing/">Pricing</a><a href="#contact">Contact</a>
     </nav>
     <div class="hicons">
       <a class="tg" href="https://t.me/cantonvenues" target="_blank" rel="noopener" aria-label="Telegram channel"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.7.8l-4.8-3.5-2.3 2.2c-.3.3-.5.5-1 .5l.3-4.9 8.9-8c.4-.3-.1-.5-.6-.2L6.5 13.2 1.8 11.7c-1-.3-1-1 .2-1.5L20.5 3c.9-.3 1.6.2 1.4 1.3z"/></svg><span>Telegram</span></a>
@@ -559,17 +561,17 @@ body:not(.tv) #tokenview { display: none; }
   <footer class="foot">
     <div><h4>Canton Venues</h4><p><a href="/about/">What is Canton Venues</a>. Built on <a href="https://github.com/olevasyliev/canton-venues-sdk">Canton Venues SDK</a>, open source. Read-only: nothing here is signed or executed.</p><p><a href="https://t.me/cantonvenues">Telegram channel</a> · <a href="https://x.com/cantonvenues">X</a> · <a href="#contact">Contact</a> · <a href="/privacy/">Privacy</a> · <a href="/terms/">Terms</a></p><p id="updated"></p></div>
     <div><h4>Method</h4><p>Tokens are matched by Canton instrument (issuer party and id); Pool Party publishes no issuer, so its tokens match by instrument id. Cantex and Tradecraft are priced from live reserves with each venue's own formula, OneSwap and Pool Party from reserves as constant-product pools (their fee and curve as documented or, for Pool Party, as CCTools reports), Temple, Rocky and Kora from their order books. A token's Canton price weighs each venue by the dollars it can trade within 1% of its own mid, and so does Canton Coin's, across every CC/USDCx pool and the CC/USDCx order books of Temple (since 14 Oct 2026; before, the pools alone) and Kora (since 23 Nov 2026). A pool of a token against a token other than CC prices it at that token's price times the pool's ratio and weighs what the thinner of the two trades within 1%: the pool, or that token on its own markets (since 11 Dec 2026; before, such pools were in no token's price, depth or reserves). Depth within 1% is the dollars that trade within 1% of the market price, bids and asks added together: for an order book what rests on it, for a pool what its reserves take before its price moves 1% either way. Pool reserves are a pool's whole holdings at our prices; we never add the two. A pool marked not trading (its reserves still for two hours while its price sat 1% or more off the market) is left out of every price, depth figure, venue count and comparison. A 24h or 7d change needs a price from the last two hours; a market that stopped trading shows none.</p></div>
-    <div><h4>Data</h4><p>Temple's API (account key), the Cantex, Tradecraft, OneSwap, Pool Party, Rocky, Kora and Ekiden public APIs, Canborsa's web app's public routes, DefiLlama for Canton's TVL, CoinGecko for outside prices and logos, Ekiden's index for gold and silver spot. Temple's volume comes from its own public settled-volume route.</p></div>
+    <div><h4>Data</h4><p>Temple's API (account key), the Cantex, Tradecraft, OneSwap, Pool Party, Rocky, Kora, Edel and Ekiden public APIs, Canborsa's web app's public routes, DefiLlama for Canton's TVL, CoinGecko for outside prices and logos, Ekiden's index for gold and silver spot. Temple's volume comes from its own public settled-volume route.</p></div>
   </footer>
 </main>
 
 <script>
 const API = "api/v1/";
-const V = { cantex: "Cantex", tradecraft: "Tradecraft", rocky: "Rocky", rocky_perp: "Rocky perps", ekiden: "Ekiden", oneswap: "OneSwap", poolparty: "Pool Party", temple: "Temple", canborsa: "Canborsa", kora: "Kora" };
+const V = { cantex: "Cantex", tradecraft: "Tradecraft", rocky: "Rocky", rocky_perp: "Rocky perps", ekiden: "Ekiden", oneswap: "OneSwap", poolparty: "Pool Party", temple: "Temple", canborsa: "Canborsa", kora: "Kora", edel: "Edel" };
 // each venue's own site, the same as on its venue page (venue_pages.py VENUES "site"): the "Trade here" link
 // in best execution goes there, the same plain link for every venue, nothing routed, no fee, no referral code
-const VURL = { temple: "https://templedigitalgroup.com", cantex: "https://www.cantex.io", rocky: "https://rocky.exchange", tradecraft: "https://tradecraft.fi", ekiden: "https://ekiden.fi", oneswap: "https://www.oneswap.cc", poolparty: "https://poolparty.fun", canborsa: "https://canborsa.com", kora: "https://kora.trade" };
-const VC = { cantex: "var(--cantex)", tradecraft: "var(--trade)", rocky: "var(--rocky)", rocky_perp: "var(--rocky)", ekiden: "var(--ekiden)", oneswap: "var(--oneswap)", poolparty: "var(--poolparty)", temple: "var(--temple)", canborsa: "var(--canborsa)", kora: "var(--kora)" };
+const VURL = { temple: "https://templedigitalgroup.com", cantex: "https://www.cantex.io", rocky: "https://rocky.exchange", tradecraft: "https://tradecraft.fi", ekiden: "https://ekiden.fi", oneswap: "https://www.oneswap.cc", poolparty: "https://poolparty.fun", canborsa: "https://canborsa.com", kora: "https://kora.trade", edel: "https://www.edel.finance" };
+const VC = { cantex: "var(--cantex)", tradecraft: "var(--trade)", rocky: "var(--rocky)", rocky_perp: "var(--rocky)", ekiden: "var(--ekiden)", oneswap: "var(--oneswap)", poolparty: "var(--poolparty)", temple: "var(--temple)", canborsa: "var(--canborsa)", kora: "var(--kora)", edel: "var(--edel)" };
 const S = { size: "liq", color: "change_24h", pair: "USDCX", side: "sell", sort: "depth_1pct_usd", dir: "desc", lpSort: "tvl_usd", lpAll: false };
 try { Object.assign(S, JSON.parse(localStorage.getItem("venues-view2") || "{}")); } catch (e) {}
 if (S.sort === "liquidity_usd") S.sort = "depth_1pct_usd";  // the old column added pools whole to books within 1%
@@ -858,7 +860,7 @@ function bindPremTip() {
 
 /* ---------- venues ---------- */
 // venues with their own page (venue_pages.py); Rocky's perp row opens Rocky's page
-const VP = { temple: "temple", cantex: "cantex", tradecraft: "tradecraft", rocky: "rocky", rocky_perp: "rocky", ekiden: "ekiden", oneswap: "oneswap", poolparty: "pool-party", canborsa: "canborsa", kora: "kora" };
+const VP = { temple: "temple", cantex: "cantex", tradecraft: "tradecraft", rocky: "rocky", rocky_perp: "rocky", ekiden: "ekiden", oneswap: "oneswap", poolparty: "pool-party", canborsa: "canborsa", kora: "kora", edel: "edel" };
 const VST = { priced: "Priced", volume: "Volume only", next: "Next", waiting: "Waiting on API", closed: "Closed data", testnet: "Testnet", down: "Unreachable" };
 // why a venue is not read, from the collector's own record: a feed that stands still (its own as-of time)
 // or a venue that stopped answering, each with since when
@@ -988,7 +990,7 @@ function renderCC(view) {
   view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a>
     <div class="tvhead">${icon({ symbol: "CC", image: s.cc_image }, 36)}<h1>CC</h1><span class="vchip">Canton Coin</span></div>
     <div class="tvprice"><span class="big num">${price(s.cc_usd)}</span>${chg(s.cc_change_24h)}<span class="muted">24h</span></div>
-    <p class="sub" style="margin:4px 0 0">On Canton DEXes: every CC/USDCx pool and the CC/USDCx order books of Temple and Kora, weighted by what each can trade within 1% of its own price. Global markets: ${price(s.cc_global_usd)}.</p>
+    <p class="sub" style="margin:4px 0 0">On Canton DEXes: every CC/USDCx pool and the CC/USDCx order books of Temple, Kora, Rocky and Edel, weighted by what each can trade within 1% of its own price. Global markets: ${price(s.cc_global_usd)}.</p>
     <div class="stats six">
       <div class="stat"><div class="k">7d change</div><div class="v">${ch7 == null ? `<span class="muted" title="no price 7 days ago">–</span>` : chg(ch7)}</div></div>
       <div class="stat" title="Dollars that trade within 1% of the price on every CC/USDCx market, bids and asks together"><div class="k">Depth ±1%</div><div class="v num">${s.cc_depth_1pct_usd == null ? "–" : money(s.cc_depth_1pct_usd)}</div></div>
@@ -1039,12 +1041,12 @@ function renderToken() {
   view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a>
     <div class="tvhead">${icon(t, 36)}<h1>${esc(t.symbol)}</h1><span class="venuechips">${chips(t)}</span></div>
     <div class="tvprice"><span class="big num">${price(t.price_usd)}</span>${t.change_24h == null ? `<span class="muted" title="${esc(noChange(t))}">–</span>` : chg(t.change_24h)}<span class="muted">24h${t.change_24h == null ? `, ${esc(noChange(t))}` : ""}</span></div>
-    <p class="sub" style="margin:4px 0 0">Canton price: every venue that trades it, weighted by what each can trade within 1% of its own price; a pool against a token other than CC counts at that token's price, weighted by the thinner of the two markets.${key === "USDCX" ? " USDCx is the dollar side of every CC/USDCx market: the CC/USDCx order books of Temple and Kora are compared in Execution, not listed here." : ""}</p>
+    <p class="sub" style="margin:4px 0 0">Canton price: every venue that trades it, weighted by what each can trade within 1% of its own price; a pool against a token other than CC counts at that token's price, weighted by the thinner of the two markets.${key === "USDCX" ? " USDCx is the dollar side of every CC/USDCx market: the CC/USDCx order books of Temple, Kora, Rocky and Edel are compared in Execution, not listed here." : ""}</p>
     <div class="stats${hasPools ? " six" : ""}">
       <div class="stat"><div class="k">7d change</div><div class="v">${t.change_7d == null ? `<span class="muted" title="no price 7 days ago">–</span>` : chg(t.change_7d)}</div></div>
       <div class="stat" title="Dollars that trade within 1% of the market price, bids and asks together, on every venue that trades it"><div class="k">Depth ±1%</div><div class="v num">${money(t.depth_1pct_usd ?? t.liquidity_usd)}</div></div>
       ${hasPools ? `<div class="stat" title="The whole holdings of its pools at our prices: not what trades near the price"><div class="k">Pool reserves</div><div class="v num">${money(t.reserves_usd ?? 0)}</div></div>` : ""}
-      <div class="stat" title="Each venue's own 24h figure (Temple, Kora and Rocky report theirs; pools from their own records; OneSwap publishes none)"><div class="k">Volume (24h)</div><div class="v num">${money(t.volume_24h_usd)}</div></div>
+      <div class="stat" title="Each venue's own 24h figure (Temple, Kora, Edel and Rocky report theirs; pools from their own records; OneSwap publishes none)"><div class="k">Volume (24h)</div><div class="v num">${money(t.volume_24h_usd)}</div></div>
       <div class="stat"><div class="k">${prem ? (prem.kind === "peg" ? "vs $1.00" : "vs " + esc(prem.reference)) : "Outside reference"}</div><div class="v ${prem ? tone(prem.premium) : "flat"}">${prem ? pct(prem.premium) : `<span class="muted" style="font-size:14px">${esc(refWhy(key))}</span>`}</div></div>
       <div class="stat" title="Venues that trade it now; a pool marked not trading does not count"><div class="k">Venues</div><div class="v">${nLive}</div></div>
     </div>
@@ -1423,7 +1425,7 @@ function renderDesk() {
   }
   const routes = (D.scan?.routes || []).slice(0, 5), trades = a.trades || [];
   const d24 = a.last_24h || {};
-  $("arb").innerHTML = `<h3>Spread desk</h3><p class="sub">Buys a token on one venue and sells it on the other at the size that pays most, after each venue's network fee (Cantex and OneSwap at their own quotes, read every hour; none per trade on Tradecraft, Temple, Kora and Rocky; Pool Party 1.5 CC, assumed), and only above $0.50. Each spread is booked once, when it opens.</p>
+  $("arb").innerHTML = `<h3>Spread desk</h3><p class="sub">Buys a token on one venue and sells it on the other at the size that pays most, after each venue's network fee (Cantex and OneSwap at their own quotes, read every hour; none per trade on Tradecraft, Temple, Kora and Rocky; Pool Party and Edel 1.5 CC, assumed), and only above $0.50. Each spread is booked once, when it opens.</p>
     <div class="kpi num">${d24.trips || 0}<small>${d24.trips === 1 ? "trip" : "trips"} in the last 24 hours${d24.median_net_usd != null ? `, median +$${d24.median_net_usd.toFixed(2)} a trip` : ""}</small></div>
     <p class="sub" style="margin:0 0 10px">Paper, and with no one competing for the spread.</p>
     ${trades.length ? `<div class="tablewrap"><table class="mini"><tbody>${trades.slice(-4).reverse().map((t) => `<tr><td class="l num muted">${hm(t.t)}</td><td class="l">${esc(symFor(t.token))}</td><td class="l">${V[t.buy_on]} → ${V[t.sell_on]}</td><td class="num up">+$${t.net_usd.toFixed(2)}</td></tr>`).join("")}</tbody></table></div>` : ""}
@@ -1445,7 +1447,7 @@ function renderStudy() {
   if (!runs.length) return;
   const s = runs[runs.length - 1], d = new Date(s.start * 1000);
   const when = d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) + ", from " + d.toISOString().slice(11, 16) + " UTC";
-  $("studylead").innerHTML = `Latest run, ${studyDur(s)} on ${when}: every pool and book on Cantex, Tradecraft, OneSwap, Rocky and Temple (Kora's books are not in the study yet), snapshotted every ${s.interval_s} seconds; pools marked not trading are left out. <b>${s.episodes} ${s.episodes === 1 ? "spread" : "spreads"}</b> cleared $0.50 after costs` +
+  $("studylead").innerHTML = `Latest run, ${studyDur(s)} on ${when}: every pool and book on Cantex, Tradecraft, OneSwap, Rocky and Temple (Kora's and Edel's books are not in the study yet), snapshotted every ${s.interval_s} seconds; pools marked not trading are left out. <b>${s.episodes} ${s.episodes === 1 ? "spread" : "spreads"}</b> cleared $0.50 after costs` +
     (s.episodes ? `; the median one lived <b>${s.median_life_s} seconds</b>, and in ${s.pools_changed} of ${s.episodes} the pools traded while it stood.` : ".");
   const max = Math.max(...s.hist.map((h) => h.n)), W = 100;
   $("studyhist").innerHTML = s.hist.map((h) => `<div class="hrow" tabindex="0" title="${h.n} ${h.n === 1 ? "spread" : "spreads"} lived ${h.label}"><span class="hl">${h.label}</span><span class="hb"><i style="width:${h.n / max * W}%"></i></span><span class="hn num">${h.n}</span></div>`).join("");

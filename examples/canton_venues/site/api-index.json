@@ -47,7 +47,7 @@
     {
       "name": "venue_history",
       "url": "https://cantonvenues.com/api/v1/venue_history.json",
-      "about": "per venue: daily volume and hourly readings, and each day's volume by market where it is kept (market_days: Tradecraft by pool from its hourly history, Kora by market and Cantex by pool from our reading just after midnight UTC; from 30 Nov 2026)"
+      "about": "per venue: daily volume and hourly readings, and each day's volume by market where it is kept (market_days: Tradecraft by pool from its hourly history, Kora and Edel by market and Cantex by pool from our reading just after midnight UTC; from 30 Nov 2026)"
     },
     {
       "name": "lp",

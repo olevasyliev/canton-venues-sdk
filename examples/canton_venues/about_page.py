@@ -79,7 +79,7 @@ PAGE_CSS = """
 
 JS = """
 (function () {
-  var NAMES = { temple: "Temple", kora: "Kora", rocky: "Rocky", cantex: "Cantex", tradecraft: "Tradecraft", oneswap: "OneSwap", poolparty: "Pool Party" };
+  var NAMES = { temple: "Temple", kora: "Kora", edel: "Edel", rocky: "Rocky", cantex: "Cantex", tradecraft: "Tradecraft", oneswap: "OneSwap", poolparty: "Pool Party" };
   var SLUG = { poolparty: "pool-party" };
   function get(f) { return fetch("/api/v1/" + f).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); }); }
   function clock(t) { return new Date(t * 1000).toISOString().slice(11, 16) + " UTC"; }

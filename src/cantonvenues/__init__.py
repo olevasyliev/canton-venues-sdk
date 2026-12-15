@@ -28,6 +28,7 @@ from .core.venue import (
 from .venues.canborsa import CanborsaPublicData
 from .venues.cantex import CantexAdapter
 from .venues.cantex_public import CantexPublicData
+from .venues.edel import EdelAdapter
 from .venues.ekiden import EkidenAdapter
 from .venues.kora import KoraAdapter
 from .venues.oneswap import OneSwapPublicData
@@ -74,6 +75,7 @@ __all__ = [
     "CanborsaPublicData",
     "CantexAdapter",
     "CantexPublicData",
+    "EdelAdapter",
     "EkidenAdapter",
     "KoraAdapter",
     "DexRefAdapter",

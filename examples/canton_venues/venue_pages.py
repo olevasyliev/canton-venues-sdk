@@ -59,6 +59,9 @@ VENUES = [
     # kora.trade links no X account (its app bundle, read 2026-11-23): none until it does or the founder
     # confirms one
     {"slug": "kora", "name": "Kora", "rows": ["kora"], "site": "https://kora.trade"},
+    # its trading app is markets.edel.finance; its site links the X account (read 2026-12-15)
+    {"slug": "edel", "name": "Edel", "rows": ["edel"], "site": "https://www.edel.finance",
+     "x": "edeldotfinance", "x_source": "https://www.edel.finance"},
     # "lead": False would draw the plain card (name, pools, tokens, volume) even when the venue leads
     # a ranking; its leads are still computed and logged. Tradecraft's lead (its CC/USDCx pool) is on
     # since 2026-10-07: the founder asked for every venue's real strength on its page.
@@ -87,7 +90,8 @@ KEYED_BOOKS = {"temple"}
 #   quote  turnover in each book's quote token, stablecoins counted at $1 and USDCx at its price
 #          (Rocky /ticker/24hr quoteVolume, Ekiden /market/tickers turnover_24h)
 VOLUME_BASIS = {"temple": "usd", "tradecraft": "usd", "cantex": "cc", "poolparty": "cc_leg",
-                "rocky": "quote", "rocky_perp": "quote", "ekiden": "quote", "canborsa": "quote", "kora": "usd"}
+                "rocky": "quote", "rocky_perp": "quote", "ekiden": "quote", "canborsa": "quote", "kora": "usd",
+                "edel": "quote"}
 
 # Venues that publish a 24h volume we do not count yet (collect.KORA_VOLUME_PUBLISHED): their pages say
 # "not counted yet", not "not published", which would be untrue of them.
@@ -119,6 +123,15 @@ CAVEATS = {
              "Its CC/USDCx book is in every CC/USDCx comparison and in the CC price (weighted by its depth), "
              "as Temple's is.",
              "Volume is Kora's own 24h figure in dollars per market, its two eXAU-quoted books included."],
+    "edel": ["Taker fee: the rate Edel's public API states for each market, read every tick (2.5 bps on seven "
+             "markets and 5 bps on EDELx on 15 Dec 2026).",
+             "Network fee per trade: our assumption, 1.5 CC, as for every venue whose fee we have not measured or "
+             "seen: Edel publishes none.",
+             "All its books are quoted in USDCx and all are read: CC and the tokenised stocks it issues. Its CC/USDCx "
+             "book is in every CC/USDCx comparison and in the CC price (weighted by its depth) whenever both of its "
+             "sides quote.",
+             "Volume is Edel's own 24h turnover per market in USDCx, as Edel reports it, converted at our USDCx "
+             "price."],
     "oneswap": ["Volume is not published, so OneSwap has no volume figure or volume rank.",
                 "Priced from reserves as a constant-product pool with a 0.30% fee.",
                 "Network fee per trade: OneSwap's own quote, taken from the amount sold, read every hour. "

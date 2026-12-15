@@ -536,6 +536,9 @@ NETWORK_FEE: dict[str, tuple[str, Decimal, Decimal, Decimal, str]] = {
     # and withdrawals are counted for no order book.
     "rocky": ("cc", Decimal("0"), Decimal("0"), Decimal("0"), "observed"),
     "kora": ("cc", Decimal("0"), Decimal("0"), Decimal("0"), "observed"),
+    # Edel (added 2026-12-15): who pays the network's traffic for its trades is not seen yet, so it
+    # takes the assumption every venue without a measured, documented or observed fee takes
+    "edel": ("cc", SWAP_COST_CC, SWAP_COST_CC, SWAP_COST_CC, "assumed"),
 }
 
 # Where each venue's network fee comes from, in a few words a reader can check: shown beside the fee
@@ -548,6 +551,7 @@ FEE_SOURCE: dict[str, str] = {
     "rocky": "none per trade: Rocky settles from your deposited balance in 5-second batches, by its docs; not confirmed by Rocky",
     "kora": "none per trade: Kora's own validator pays the network's traffic for its trades, seen on chain on 22-23 Nov 2026; not confirmed by Kora",
     "poolparty": "our assumption, 1.5 CC: Pool Party shows its fee only to a signed-in wallet",
+    "edel": "our assumption, 1.5 CC: Edel publishes no network fee per trade and we have not seen one on chain",
 }
 
 
@@ -664,7 +668,10 @@ BOOK_TAKER_FEE = {"rocky": Decimal("0.00025"),
                   "temple": Decimal("0.00025"),
                   # Kora: each market states its own (takerFeeBps 2.5 on all seven, 2026-11-23) and the
                   # collector takes that; this stands in only for a market that states none.
-                  "kora": Decimal("0.00025")}
+                  "kora": Decimal("0.00025"),
+                  # Edel: each market states its own (taker 0.00025, 0.0005 on EDELx/USDCx, 2026-12-15) and the
+                  # collector takes that; this stands in only for a market that states none.
+                  "edel": Decimal("0.00025")}
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ Sources, all public, no keys:
   Tradecraft  /v1 REST                               (TradecraftAdapter)
   Rocky       spot and perp order books              (RockyAdapter)
   Kora        spot order books and their taker fees  (KoraAdapter)
+  Edel        spot order books and their taker fees  (EdelAdapter)
   Ekiden      MainNet perpetuals                     (EkidenAdapter)
   OneSwap     pool reserves                          (OneSwapPublicData)
   Pool Party  pool reserves and volume               (PoolPartyPublicData)
@@ -58,6 +59,7 @@ from cantonvenues import (
     BookLevel,
     CanborsaPublicData,
     CantexPublicData,
+    EdelAdapter,
     EkidenAdapter,
     Instrument,
     KoraAdapter,
@@ -164,6 +166,10 @@ STEPS = [
     {"id": "kora-cc-book", "keys": ["CC"], "premium": True,
      "what": "Kora's CC/USDCx order book joins the CC price by its depth, as Temple's does (about 1% of "
              "Temple's depth when added); its USDCx books join every dollar comparison."},
+    {"id": "edel-books", "keys": ["CC", "NVDAE", "SPYE", "QQQE", "SPCXE", "EDELX"], "premium": True,
+     "what": "Edel's USDCx order books join each token's price by their depth and every dollar "
+             "comparison, as Kora's do; its CC/USDCx book joins the CC price once it quotes (empty on both "
+             "sides when added)."},
     {"id": "rocky-cc-book", "keys": ["CC"], "premium": True,
      "what": "Rocky's CC-USDCX order book joins the CC price by its depth and every CC/USDCx comparison, as "
              "Temple's and Kora's do (15 levels a side, about $1.8K a side, when added)."},
@@ -208,6 +214,25 @@ PEGGED_BOOK_GAP = Decimal("0.01")
 # Its prints on 2026-11-23 were small and fast (median $15 to $117 a trade, eXAU-USDCx about one a
 # second). Off, the figure is read every tick but counted nowhere; prices, books and fees are compared either way.
 KORA_VOLUME_PUBLISHED = True
+# Edel's own 24h volume (its tickers' ``quoteVolume``, in USDCx) counts the same way (founder, 15 Dec
+# 2026: add it; its figure is its own, as Kora's is). Its prints on 12-15 Dec 2026 were small ($0.1 to $50)
+# and came in bursts.
+EDEL_VOLUME_PUBLISHED = True
+# Order-book venues with a public API read by one reader (``_clob_spot``): their USDCx books are compared as
+# Temple's are, their CC/USDCx book joins the CC price, each book takes the taker fee its market states.
+CLOB = ("kora", "edel")
+
+
+def _volume_published(venue: str) -> bool:
+    """Whether a public order book's own 24h volume counts (read at call time: tests switch it)."""
+    return {"kora": KORA_VOLUME_PUBLISHED, "edel": EDEL_VOLUME_PUBLISHED}.get(venue, False)
+
+
+def _market_sides(symbol: str) -> tuple[str, str]:
+    """A book's base and quote from its market name, whichever way the venue writes it: Kora's
+    ``CC-USDCx``, Edel's ``CC/USDCx``."""
+    a, _, b = symbol.replace("/", "-").partition("-")
+    return a, b
 # Canborsa's perp markets in the perps table -> the base as the other perp venues name it: its USDCx
 # markets of the assets with an outside spot price for the basis (``PERP_SPOT``, gold and silver
 # against Ekiden's spot index). It lists about 87 assets against four dollar tokens; the rest are
@@ -230,6 +255,8 @@ VENUES = [
     {"id": "rocky_perp", "name": "Rocky perps", "kind": "Perpetuals", "status": "priced",
      "note": "Order books and 24h tickers from the public API."},
     {"id": "kora", "name": "Kora", "kind": "Spot order book", "status": "priced",
+     "note": "Order books, each market's taker fee and 24h volume per market from the public API."},
+    {"id": "edel", "name": "Edel", "kind": "Spot order book", "status": "priced",
      "note": "Order books, each market's taker fee and 24h volume per market from the public API."},
     {"id": "ekiden", "name": "Ekiden", "kind": "Perpetuals", "status": "priced",
      "note": "MainNet tickers, mark, index and funding from the public API."},
@@ -384,13 +411,13 @@ def _tc_pool_name(st) -> str:
 
 def _market_readings(venues: dict | None, lp_doc: dict | None) -> dict[str, dict[str, float]]:
     """Each venue's own 24-hour volume per market this tick, where it is read and was not kept before
-    (30 Nov 2026): Kora's per market (venues.json ``markets_24h_usd``, its total is their sum) and
+    (30 Nov 2026): Kora's and Edel's per market (venues.json ``markets_24h_usd``, a total is their sum) and
     Cantex's per pool (lp.json ``volume_24h_usd``). venue_history.record_market_readings keeps the first
     reading after midnight UTC for the day that closed."""
     out: dict[str, dict[str, float]] = {}
     for row in (venues or {}).get("venues") or []:
-        if row.get("id") == "kora" and row.get("status") in ("priced", "volume") and row.get("markets_24h_usd"):
-            out["kora"] = dict(row["markets_24h_usd"])
+        if row.get("id") in CLOB and row.get("status") in ("priced", "volume") and row.get("markets_24h_usd"):
+            out[row["id"]] = dict(row["markets_24h_usd"])
     cx = {p["pair"]: p["volume_24h_usd"] for p in (lp_doc or {}).get("pools") or []
           if p.get("venue") == "cantex" and p.get("volume_24h_usd") is not None}
     if cx:
@@ -436,7 +463,7 @@ class Collector:
         self.tradecraft = TradecraftAdapter()
         # order-book venues: optional, each fails alone and reconnects on a later tick
         self.optional = {"rocky": RockyAdapter(), "rocky_perp": RockyAdapter("perp"), "kora": KoraAdapter(),
-                         "ekiden": EkidenAdapter(), "oneswap": OneSwapPublicData(),
+                         "edel": EdelAdapter(), "ekiden": EkidenAdapter(), "oneswap": OneSwapPublicData(),
                          "poolparty": PoolPartyPublicData(), "temple": TempleAdapter(),
                          "canborsa": CanborsaPublicData()}
         self.live: set[str] = set()
@@ -525,12 +552,15 @@ class Collector:
         self.over: dict[tuple[str, str], dict] = {}
         # Rocky's 24h volume per market from its own hourly candles ({"t", "markets": {symbol: quote units}})
         self.rocky_candles: dict = {}
-        self.kora_cc_book = False  # Kora's CC/USDCx book read this tick (it joins the CC price and comparisons)
-        # Kora's own 24h dollar volume per market, this tick: published only under KORA_VOLUME_PUBLISHED
-        self.kora_volume: dict[str, float] = {}
-        # Kora's markets whose own volume figure was stale or missing this tick: left out of its total,
-        # which then says it is partial (venues.json ``volume_partial``)
-        self.kora_volume_missing: list[str] = []
+        # per public order book (``CLOB``), this tick: its CC/USDCx book read (it joins the CC price and
+        # comparisons); its own 24h dollar volume per market (counted only under its switch,
+        # ``_volume_published``); its markets whose own figure was stale or missing, left out of its total,
+        # which then says it is partial (venues.json ``volume_partial``); what its market list states about
+        # taking liquidity (Kora's taker delay and order caps)
+        self.clob_cc_book: dict[str, bool] = {v: False for v in CLOB}
+        self.clob_volume: dict[str, dict[str, float]] = {v: {} for v in CLOB}
+        self.clob_missing: dict[str, list[str]] = {v: [] for v in CLOB}
+        self.clob_rules: dict[str, dict] = {v: {} for v in CLOB}
         self.rocky_cc_book = False  # Rocky's CC-USDCX book read this tick (it joins the CC price and comparisons)
         # Rocky's spot markets with no volume figure this tick (no fresh candle, the ticker's 0 or none)
         self.rocky_unknown: list[str] = []
@@ -1139,45 +1169,47 @@ class Collector:
         self.temple_error = "; ".join(errors)[:200] or None
         return out, kept, cc, cc_book
 
-    async def _kora_spot(self, books, usdcx_usd) -> tuple[dict, dict, m.BookVenue | None]:
-        """Kora's USDCx books from its public API, in Temple's shape, plus its CC/USDCx book, which joins
-        every CC/USDCx comparison and the CC price as Temple's does (``m.CCBook``).
+    async def _clob_spot(self, name: str, books, usdcx_usd) -> tuple[dict, dict, m.BookVenue | None]:
+        """A public order book's USDCx books (Kora's, Edel's: ``CLOB``), in Temple's shape, plus its CC/USDCx
+        book, which joins every CC/USDCx comparison and the CC price as Temple's does (``m.CCBook``).
 
-        Each book takes the taker fee Kora states for that market (2.5 bps on all seven, 2026-11-23);
-        ``model.BOOK_TAKER_FEE["kora"]`` stands in only for a market that states none. Its books quoted in
-        eXAU (CBTC-eXAU, cETH-eXAU) are left out: no book quoted in anything but a dollar token enters our
-        routes, depth or prices yet. Kora's own 24h volume is read into ``self.kora_volume`` and counted
-        only under ``KORA_VOLUME_PUBLISHED``.
+        Each book takes the taker fee the venue states for that market (Kora: 2.5 bps on all seven,
+        2026-11-23; Edel: 2.5 bps, 5 on EDELx, 2026-12-15); ``model.BOOK_TAKER_FEE[name]`` stands in only
+        for a market that states none. Books quoted in anything but USDCx (Kora's CBTC-eXAU, cETH-eXAU) are
+        left out: no book quoted in anything but a dollar token enters our routes, depth or prices yet. The
+        venue's own 24h volume is read into ``self.clob_volume[name]`` and counted only under its switch
+        (``_volume_published``).
         """
-        self.kora_cc_book = False
-        self.kora_volume = {}
-        self.kora_volume_missing = []
-        self.kora_rules = {}
-        kora = await self._venue("kora")
-        if kora is None:
+        self.clob_cc_book[name] = False
+        self.clob_volume[name] = {}
+        self.clob_missing[name] = []
+        self.clob_rules[name] = {}
+        venue = await self._venue(name)
+        if venue is None:
             return {}, {}, None
         try:
-            return await _within(self._kora_read(kora, usdcx_usd), READ_S, "kora")
+            return await _within(self._clob_read(name, venue, usdcx_usd), READ_S, name)
         except Exception as exc:  # noqa: BLE001
-            self.kora_cc_book, self.kora_volume, self.kora_volume_missing = False, {}, []
-            self._drop("kora", exc)
+            self.clob_cc_book[name], self.clob_volume[name], self.clob_missing[name] = False, {}, []
+            self._drop(name, exc)
             return {}, {}, None
 
-    async def _kora_read(self, kora, usdcx_usd) -> tuple[dict, dict, m.BookVenue | None]:
-        markets = await kora.markets()
-        fees = await kora.taker_fees()
-        try:  # its taker delay and order caps, for its page (4 Dec 2026): unread, the books still count
-            self.kora_rules = await kora.order_rules()
-        except Exception as exc:  # noqa: BLE001
-            log.warning("kora: order rules not read: %r", exc)
+    async def _clob_read(self, name: str, venue, usdcx_usd) -> tuple[dict, dict, m.BookVenue | None]:
+        markets = await venue.markets()
+        fees = await venue.taker_fees()
+        if hasattr(venue, "order_rules"):
+            try:  # its taker delay and order caps, for its page (Kora, 4 Dec 2026): unread, the books still count
+                self.clob_rules[name] = await venue.order_rules()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("%s: order rules not read: %r", name, exc)
         out, kept, cc_book, errors, tried = {}, {}, None, [], 0
         for mk in markets:
             if not mk.is_trading or m.key(mk.quote) != USDCX:
                 continue
             k = m.key(mk.base)
             tried += 1
-            try:  # one book that fails is left out alone, not every Kora book
-                book = await kora.order_book(mk.symbol)
+            try:  # one book that fails is left out alone, not every book of the venue
+                book = await venue.order_book(mk.symbol)
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{mk.symbol}: {type(exc).__name__}: {exc}"[:120])
                 continue
@@ -1186,55 +1218,58 @@ class Collector:
             if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
                 errors.append(f"{mk.symbol}: crossed book")
                 continue
-            if self._stale_book("kora", mk.symbol, book):  # its asOf over 10 min old: a frozen book
+            if self._stale_book(name, mk.symbol, book):  # its stamp over 10 min old: a frozen book
                 errors.append(f"{mk.symbol}: book stamped over {BOOK_MAX_AGE_S // 60} min ago")
                 continue
-            fee = fees.get(mk.symbol, m.BOOK_TAKER_FEE["kora"])
-            depth = self._depth_backed("kora", mk.symbol, book, k, USDCX, book.mid_price, usdcx_usd)
+            fee = fees.get(mk.symbol, m.BOOK_TAKER_FEE[name])
+            depth = self._depth_backed(name, mk.symbol, book, k, USDCX, book.mid_price, usdcx_usd)
             info = {"symbol": mk.symbol, "quote": USDCX, "price_usd": r(book.mid_price * usdcx_usd, 8),
                     "depth_usd": r(depth, 2),
                     "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2),
                     "volume_24h_usd": None}
-            bv = m.BookVenue("kora", mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
+            bv = m.BookVenue(name, mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
                              tuple((lv.price, lv.size) for lv in book.asks), usdcx_usd, fee)
             if k == CC:
                 cc_book = bv
                 continue
-            out[k] = {"kora": info}
-            kept[k] = {"kora": bv}
-        if tried and not out and cc_book is None:  # every book failed or one-sided: Kora was not read
+            out[k] = {name: info}
+            kept[k] = {name: bv}
+        if tried and not out and cc_book is None:  # every book failed or one-sided: the venue was not read
             raise ValueError(f"no usable book ({'; '.join(errors)[:200]})")
         for e in errors:
-            log.warning("kora book %s", e)
-        try:  # its own dollar figure per market, kept apart (KORA_VOLUME_PUBLISHED)
-            vols = await kora.volumes_usd()
-            self.kora_volume = {s: float(v["usd"]) for s, v in vols.items() if v["usd"] is not None and not v["stale"]}
-            # a market whose figure Kora marks stale (or sends none) is left out of the total, which then
+            log.warning("%s book %s", name, e)
+        try:  # its own dollar figure per market, kept apart (``_volume_published``)
+            vols = await venue.volumes_usd()
+            # a figure in USDCx (Edel's ``unit``) at our USDCx price; Kora's is in dollars already
+            got = {s: float(v["usd"]) * (float(usdcx_usd) if m.key(v.get("unit") or "") == USDCX else 1.0)
+                   for s, v in vols.items() if v["usd"] is not None and not v["stale"]}
+            # a market whose figure the venue marks stale (or sends none) is left out of the total, which then
             # says so: it was a partial sum published as the whole (adapters audit, 30 Nov 2026)
             listed = {mk.symbol for mk in markets if mk.is_trading} | set(vols)
-            # a market Kora sends no figure for, and does not call stale, whose own trade list has no
-            # trade in the last 24h traded nothing: 0, not unknown (eXAU-trUSD, listed 3 Dec 2026 ~12:09
-            # UTC with no trade yet, made the whole total read as partial). A trade list that fails to
-            # read leaves the market missing.
+            # a market the venue sends no figure for, and does not call stale, whose own trade list has no
+            # trade in the last 24h traded nothing: 0, not unknown (Kora's eXAU-trUSD, listed 3 Dec 2026 ~12:09
+            # UTC with no trade yet, made the whole total read as partial). A trade list that fails to read
+            # leaves the market missing.
             day_ago = time.time() - 86_400
-            for s in sorted(listed - set(self.kora_volume)):
+            for s in sorted(listed - set(got)):
                 if (vols.get(s) or {}).get("stale"):
                     continue
                 try:
-                    last = await kora.newest_trade_at(s)
+                    last = await venue.newest_trade_at(s)
                 except Exception as exc:  # noqa: BLE001
-                    log.warning("kora trades %s: %r", s, exc)
+                    log.warning("%s trades %s: %r", name, s, exc)
                     continue
                 if last is None or last.timestamp() < day_ago:
-                    self.kora_volume[s] = 0.0
-            self.kora_volume_missing = sorted(listed - set(self.kora_volume))
+                    got[s] = 0.0
+            self.clob_volume[name] = got
+            self.clob_missing[name] = sorted(listed - set(got))
         except Exception as exc:  # noqa: BLE001
-            log.warning("kora volume: %r", exc)
-        if KORA_VOLUME_PUBLISHED:
+            log.warning("%s volume: %r", name, exc)
+        if _volume_published(name):
             for k, v in out.items():
-                v["kora"]["volume_24h_usd"] = r(self.kora_volume.get(v["kora"]["symbol"]), 2)
-        self.kora_cc_book = cc_book is not None
-        self.fresh["kora"] = int(time.time())
+                v[name]["volume_24h_usd"] = r(self.clob_volume[name].get(v[name]["symbol"]), 2)
+        self.clob_cc_book[name] = cc_book is not None
+        self.fresh[name] = int(time.time())
         return out, kept, cc_book
 
     def _metal(self, base: str, index: Decimal | None, now: int) -> Decimal | None:
@@ -1545,15 +1580,16 @@ class Collector:
                "rocky": rocky_spot_vol, **perp_vol}
         temple_live = self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S)
         own["temple"] = self.slow.get("temple_total") if temple_live else None
-        if KORA_VOLUME_PUBLISHED and self.kora_volume and "kora" in self.live:
-            own["kora"] = sum(self.kora_volume.values())
+        for c in CLOB:  # each public order book's own figure, under its switch
+            if _volume_published(c) and self.clob_volume[c] and c in self.live:
+                own[c] = sum(self.clob_volume[c].values())
         if "poolparty" in self.live and self.slow.get("pp_volume") is not None:
             own["poolparty"] = self._pp_volume_usd(self.cc_usd_last)[1]
         # A venue total that leaves out markets with no figure says so (30 Nov 2026): Kora's sum skipped a
         # market Kora marks stale, Tradecraft's a pool with no 24h figure in the last hour (its total still
         # ages out after an hour), Rocky's a market with no fresh candle and no ticker figure; each was a
         # partial sum published as the whole. Each row then carries ``volume_partial`` and the markets.
-        partial = {"kora": self.kora_volume_missing if own.get("kora") is not None else [],
+        partial = {**{c: self.clob_missing[c] if own.get(c) is not None else [] for c in CLOB},
                    "tradecraft": (self.slow.get("tc_missing") or []) if own.get("tradecraft") is not None else [],
                    "rocky": self.rocky_unknown if own.get("rocky") is not None else []}
         rows = []
@@ -1582,12 +1618,12 @@ class Collector:
             if v["id"] == "rocky" and rocky_spot_vol is not None and self.rocky_books:
                 # each spot book's turnover, in dollars the same way the venue total is
                 rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.rocky_books.items())}
-            if v["id"] == "kora" and getattr(self, "kora_rules", None) and "kora" in self.live:
-                # each market's taker delay and the most one order may be, as Kora's market list states them
-                rows[-1]["order_rules"] = {k: dict(x) for k, x in sorted(self.kora_rules.items())}
-            if v["id"] == "kora" and own.get("kora") is not None:
-                # each market's 24h volume in dollars as Kora reports it (only under KORA_VOLUME_PUBLISHED)
-                rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.kora_volume.items())}
+            if v["id"] in CLOB and self.clob_rules.get(v["id"]) and v["id"] in self.live:
+                # each market's taker delay and the most one order may be, as its market list states them (Kora)
+                rows[-1]["order_rules"] = {k: dict(x) for k, x in sorted(self.clob_rules[v["id"]].items())}
+            if v["id"] in CLOB and own.get(v["id"]) is not None:
+                # each market's 24h volume in dollars as the venue reports it (only under its switch)
+                rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.clob_volume[v["id"]].items())}
             if partial.get(v["id"]):  # last in the row: the total is the sum of the markets with a figure
                 rows[-1]["volume_partial"] = True
                 rows[-1]["volume_missing_markets"] = list(partial[v["id"]])
@@ -1635,9 +1671,10 @@ class Collector:
             out["rocky"] = sum(rk)
         elif self.rocky_cc_book:  # its CC book compared, its volume unknown this tick: None, not left out
             out["rocky"] = None
-        if self.kora_cc_book:  # a CC market whose volume is not counted (KORA_VOLUME_PUBLISHED) is unknown
-            kc = [v for s, v in self.kora_volume.items() if CC in (m.key(s.split("-")[0]), m.key(s.split("-")[-1]))]
-            out["kora"] = sum(kc) if KORA_VOLUME_PUBLISHED and kc else None
+        for c in CLOB:  # a CC market whose volume is not counted (``_volume_published``) is unknown
+            if self.clob_cc_book[c]:
+                kc = [v for s, v in self.clob_volume[c].items() if CC in {m.key(x) for x in _market_sides(s)}]
+                out[c] = sum(kc) if _volume_published(c) and kc else None
         known = [v for v in out.values() if v is not None]
         return {"volume_usd": r(sum(known), 2) if known else None,
                 "venues": {v: r(x, 2) for v, x in sorted(out.items(), key=lambda kv: -(kv[1] or 0))}}
@@ -2030,15 +2067,18 @@ class Collector:
             raise RuntimeError("no CC/USDCx pool on any venue")
         self.over = {}
         t_ob, t_books, _, temple_cc_book = await self._temple_spot(books, usdcx_usd)
-        k_ob, k_books, kora_cc_book = await self._kora_spot(books, usdcx_usd)
+        k_ob, k_books, kora_cc_book = await self._clob_spot("kora", books, usdcx_usd)
+        e_ob, e_books, edel_cc_book = await self._clob_spot("edel", books, usdcx_usd)
         rocky_cc_book = await self._rocky_cc(usdcx_usd)
         # Temple's CC/USDCx book is one of the CC/USDCx markets: it weighs in the CC price by its depth
         # (as every token's price weighs its venues) and joins every CC/USDCx comparison (best
         # execution, the scanner, the paper router, the dollar routes' CC leg); the token list and the
-        # pool tables stay the pools'. Kora's CC/USDCx book the same way, from 2026-11-23, and Rocky's
+        # pool tables stay the pools'. Kora's CC/USDCx book the same way, from 2026-11-23, Edel's from
+        # 2026-12-15 (empty on both sides that day, so in nothing until it quotes), and Rocky's
         # CC-USDCX book from 2026-11-30 (about $3.2K within 1% of its mid that day, past the $1K floor a
         # two-swap route through it needs; asked directly it fills small sizes and "cannot fill" the rest).
-        cc_books = {v: b for v, b in (("temple", temple_cc_book), ("kora", kora_cc_book), ("rocky", rocky_cc_book))
+        cc_books = {v: b for v, b in (("temple", temple_cc_book), ("kora", kora_cc_book), ("edel", edel_cc_book),
+                                      ("rocky", rocky_cc_book))
                     if b is not None and b.bids and b.asks}
         cc_markets = {**stable, **{v: m.CCBook(v, next(iter(stable.values())).token, b) for v, b in cc_books.items()}}
         self.still_prev, self.still = self.still, {}  # last tick's marks: what Rocky's pegged books are read by
@@ -2053,11 +2093,12 @@ class Collector:
         self.cc_at = {v: p.mid * usdcx_usd for v, p in cc_markets.items()
                       if isinstance(p, m.CCBook) or 2 * p.cc_reserve * cc_usd >= MIN_MARKET_USD}
 
-        ob, ob_books, rocky_spot_vol = await self._rocky_spot(books, cc_usd, usdcx_usd, (t_ob, k_ob), candidates)
-        for src in (t_ob, k_ob):
+        ob, ob_books, rocky_spot_vol = await self._rocky_spot(books, cc_usd, usdcx_usd, (t_ob, k_ob, e_ob),
+                                                              candidates)
+        for src in (t_ob, k_ob, e_ob):
             for k, v in src.items():
                 ob.setdefault(k, {}).update(v)
-        for src in (t_books, k_books):  # Temple's and Kora's token books, quoted in USDCx, in Rocky's shape
+        for src in (t_books, k_books, e_books):  # Temple's, Kora's and Edel's token books, in USDCx, in Rocky's shape
             for k, v in src.items():
                 for b in v.values():
                     held = ob_books.setdefault(k, {})
@@ -2133,9 +2174,10 @@ class Collector:
         except Exception:  # noqa: BLE001
             self._section_failed("venues")
             venues = None
-        if self.kora_volume and not KORA_VOLUME_PUBLISHED:  # read, not published: for our own look only
-            log.info("kora 24h volume as Kora reports it (not published): %s",
-                     {s: round(v) for s, v in sorted(self.kora_volume.items())})
+        for c in CLOB:
+            if self.clob_volume[c] and not _volume_published(c):  # read, not published: for our own look only
+                log.info("%s 24h volume as the venue reports it (not published): %s", c,
+                         {s: round(v) for s, v in sorted(self.clob_volume[c].items())})
 
         write_json(self.api / "tokens.json", {"t": now, "tokens": tokens, "supply_source": SUPPLY_SOURCE})
         write_json(self.api / "premium.json", {"t": now, "assets": premium})
@@ -2165,7 +2207,7 @@ class Collector:
         write_json(self.api / "scan.json", {"t": now,
                                             "swap_cost_cc": {v: float(m.swap_cost_cc(v, cc_usd)) for v in
                                                              ("cantex", "tradecraft", "oneswap", "poolparty", "rocky",
-                                                              "temple", "kora")},
+                                                              "temple", "kora", "edel")},
                                             "min_usd": float(m.MIN_ROUTE_USD), "routes": scan})
         write_json(self.api / "desk.json", self.desk)
         write_json(self.state / "pools_still.json", self.pool_still)
@@ -2595,7 +2637,7 @@ class Collector:
         # a Pool Party pool with no volume figure is unknown too, not 0 (its feed sent {} for every pool)
         unknown = ("oneswap" in venues or ("tradecraft" in venues and not tc_live)
                    or ("temple" in venues and not temple_live)
-                   or ("kora" in venues and not KORA_VOLUME_PUBLISHED)
+                   or any(c in venues and not _volume_published(c) for c in CLOB)
                    or ("poolparty" in venues and sym not in pp_vol)
                    or any(x["volume_24h_usd"] is None for x in live_others))
         traded = None if vol == 0 and unknown else vol > 0

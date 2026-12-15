@@ -366,6 +366,29 @@ seen in the app, not read: a websocket at `wss://spot.api.prod.kora.so/public/v1
 
 ---
 
+# Edel adapter (`venues/edel.py`) — read-only market data
+
+Spot order books against USDCx on Canton, Edel Markets (trading app markets.edel.finance; Edel issues the
+tokenised stocks it lists). Public REST, no key, in CCXT's shapes, under `https://mainnet.edel-api.xyz/v2/spot`;
+called live on MainNet on 2026-12-14 and 2026-12-15.
+
+| Method | Route | Notes |
+|---|---|---|
+| `connect` / `markets` / `taker_fees` | `GET /markets` | a list of CCXT markets: `symbol` (`NVDAe/USDCx`), `id` (`NVDAe-USDCx-SPOT`), `base`, `quote`, `active`, `taker` (0.00025; 0.0005 on EDELx), `maker`, `precision`, `limits`, `info.status` (`open`) |
+| `tickers` / `volumes_usd` | `GET /tickers` | `{symbol: ticker}`: `last`, `bid`/`ask` with their top sizes, `baseVolume`, `quoteVolume` (24h, in USDCx), `info.tradeCount24h`, `info.readState` (`complete`) |
+| `order_book` | `GET /markets/{BASE}%2F{QUOTE}/book` | `bids`/`asks` as float pairs, the same levels as decimal strings under `info.bids`/`info.asks` (read); `timestamp` null, `nonce`, `info.snapshotSequence`, `info.checksum`; the market `id` in the path is refused (`BadSymbol`) |
+| `recent_trades` / `newest_trade_at` | `GET /markets/{BASE}%2F{QUOTE}/trades?limit=` | the newest `limit` trades, oldest first: `id`, `timestamp` (ms), `side`, `price`, `amount`, `cost`; `limit` 10 and 100 answered, 200 refused (400); `since` answered an empty list |
+| `volume_candles` | `GET /markets/{BASE}%2F{QUOTE}/candles?timeframe=` | the latest 100 `[ms, o, h, l, c, base volume]`; 1m by default, `timeframe=1h` answered |
+
+Markets on 2026-12-15: ANTe, CC, EDELx, NVDAe, QQQe, SPCXe, SPYe, TTWOe, each against USDCx. The book carries
+no time of its own, so it is stamped when read and never reads as frozen. A market whose ticker is not
+`complete` is left out of Edel's venue total, which then carries `volume_partial`; its `quoteVolume` is in
+USDCx and is turned into dollars at our USDCx price. Its prints were small and came in bursts, and
+CC/USDCx's book was empty on both sides for part of 15 Dec. No instrument ids are published, so its tokens match ours
+by symbol, as Kora's do. Its network fee per trade is not seen: the collector assumes 1.5 CC.
+
+---
+
 # OneSwap (`venues/oneswap.py`) and Pool Party (`venues/poolparty.py`) — reserves only
 
 Both are AMMs that publish reserves without a key and no keyless quote route, so pools are priced

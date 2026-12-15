@@ -44,6 +44,8 @@ SCHEDULE = {0: "weekly", 1: "venue", 2: "execution", 3: "venue", 4: "pegs"}
 # F 2026-12-14: a core venue that does not answer is in none of our prices, so its check is not waited for
 # (Tradecraft's outage of 13 Dec kept every price claim back); a check that finds a gap still stops them all.
 CHECK_MAX_AGE_S = 3 * 3600
+# Edel (15 Dec 2026) is not here yet: its network fee is our assumption, so a price claim does not
+# name it, as it names no Pool Party price
 BOOK_VENUES = {"temple", "rocky", "kora"}
 PRICE_KINDS = {"execution", "pegs"}
 # the hourly best-execution samples a post may count start here: Tradecraft's frozen pool, Cantex's
@@ -87,7 +89,7 @@ HEAD_MAX_AGE_S = 30 * 60
 CARD_LAG_S = 4 * TICK_S
 PRICE_HEADS = {"best_count", "best_quote"}  # headlines about this hour's prices, net of network fees
 NAMES = {"cantex": "Cantex", "tradecraft": "Tradecraft", "rocky": "Rocky", "temple": "Temple",
-         "oneswap": "OneSwap", "poolparty": "Pool Party", "ekiden": "Ekiden", "kora": "Kora",
+         "oneswap": "OneSwap", "poolparty": "Pool Party", "ekiden": "Ekiden", "kora": "Kora", "edel": "Edel",
          OTHER: "other venues"}
 
 
