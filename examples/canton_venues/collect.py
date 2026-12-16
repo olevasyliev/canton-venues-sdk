@@ -841,8 +841,11 @@ class Collector:
                 except Exception as exc:  # noqa: BLE001
                     log.warning("rocky candles %s: %r", s, exc)
                     continue
-                if not candles:  # no data is no figure, not a zero
-                    log.warning("rocky candles %s: none returned", s)
+                if not candles:  # no data is no figure, not a zero, unless its own trade list says none
+                    if await self._rocky_untraded(rocky, s):
+                        got[s] = Decimal(0)
+                    else:
+                        log.warning("rocky candles %s: none returned", s)
                     continue
                 got[s] = sum((c["quote_volume"] for c in candles), Decimal(0))
                 if candles[-1].get("close"):
@@ -853,6 +856,20 @@ class Collector:
             log.warning("rocky candles: %r", exc)
         if got:
             self.rocky_candles = {"t": int(time.time()), "markets": got, "last": last}
+
+    @staticmethod
+    async def _rocky_untraded(rocky, symbol: str) -> bool:
+        """Whether a Rocky market with no candles traded nothing in 24 h by its own trade list: none ever, or
+        its newest older than a day. A market Rocky lists before its first trade answers no candles and a
+        ticker of 0 (CHYPE-MOD, 16 Dec 2026: empty book, no trade), so it read unknown and Rocky's whole
+        total said partial; its 24h volume is $0. A trade list that does not answer proves nothing: the
+        market stays unknown."""
+        try:
+            trades = await rocky.recent_trades(symbol, 1)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rocky trades %s: %r", symbol, exc)
+            return False
+        return not trades or trades[0].timestamp.timestamp() < time.time() - 86_400
 
     def _depth_backed(self, venue: str, symbol: str, book, base: str, quote: str, mid, quote_usd) -> Decimal:
         """A book's depth within 1% (``m.book_depth_usd``) without the sides that show more than exists of

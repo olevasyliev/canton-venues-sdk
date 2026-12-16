@@ -173,7 +173,11 @@ class RockyAdapter(MarketDataAdapter):
         )
 
     async def recent_trades(self, symbol: str, limit: int = 50) -> list[Trade]:
-        raw = await self._get("/trades", {"symbol": symbol, "limit": limit}) or []
+        raw = await self._get("/trades", {"symbol": symbol, "limit": limit})
+        if raw is None and self.market_type == PERP:  # some perp routes answer 200 with an empty body
+            raw = []
+        if not isinstance(raw, list):  # a spot "null" read as no trades would count a market at $0
+            raise VenueRequestError(f"unexpected /trades response: {raw!r}"[:300])
         trades = [
             Trade(
                 trade_id=str(t["id"]),
