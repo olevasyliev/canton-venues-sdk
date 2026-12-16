@@ -13,8 +13,10 @@ at the same minute. Every hour (canton-venues-quotecheck.timer): Cantex's fees m
   book we walk is the venue's own data.
 
 Each CC pool holding $20K or more is asked at $100, $1K and $10K, both ways, and priced by our formula
-(``model.FORMULAS``) on reserves read the same minute. A gap over ``GAP_BP`` is asked again once (a
-pool can trade between the two reads); one that holds is a failure. A venue that fails to answer is
+(``model.FORMULAS``) on reserves read the same minute. A gap over ``GAP_BP`` reads the pool again: the
+venue may have quoted the state after a trade that landed between our read and its quote, and our math on
+that state agreeing is a match (the row says ``pool_moved``). Otherwise the trade is asked again once on
+the new state, read once more after; a gap that holds is a failure. A venue that fails to answer is
 asked again once, ``RETRY_AFTER_S`` later (Cantex's 429 outlasted its SDK's own 1 s and 2 s retries
 twice on 15-16.10, Tradecraft answered 503 once). Written: ``api/v1/quotecheck.json`` (public: when,
 what was checked, every gap) and the fees for the collector.
@@ -217,7 +219,7 @@ async def _check(venue: str, read, quote, formula: str, cc_usd: Decimal,
         for size in SIZES_USD:
             for sell_cc in (True, False):
                 row = None
-                for attempt in range(2):
+                for _attempt in range(2):
                     cc_res, tok_res, fee = pools[tok]
                     amount = Decimal(size) / cc_usd * (Decimal(1) if sell_cc else tok_res / cc_res)
                     theirs, net_fee = await quote(tok, sell_cc, amount)
@@ -226,16 +228,26 @@ async def _check(venue: str, read, quote, formula: str, cc_usd: Decimal,
                     if fee_from_input and net_fee is not None:  # the fee in CC, input units at the pool mid
                         net_fee = net_fee if sell_cc else net_fee * cc_res / tok_res
                     gap = _gap_bp(ours, theirs)
+                    moved = False
+                    if gap is None or abs(gap) > GAP_BP:
+                        # The pool may have traded between our read and the quote: read it again. The venue
+                        # quoted one state of it, the one before or the one after; our math on the state
+                        # after agreeing with its quote is a match. On 16 Dec 2026 Cantex's HECTO and
+                        # NEOPRIME pools traded every few seconds: 6 of 72 trades 2-2.5 bp off a check,
+                        # a different six each time, and one held two checks running and was told.
+                        pools = await read()
+                        if tok in pools:
+                            ours_after = m.FORMULAS[formula](*pools[tok])(sell_cc, priced)
+                            after = _gap_bp(ours_after, theirs)
+                            if after is not None and abs(after) <= GAP_BP:
+                                ours, gap, moved = ours_after, after, True
                     row = {"venue": venue, "trade": f"CC->{tok}" if sell_cc else f"{tok}->CC", "size_usd": size,
                            "amount_in": float(amount), "ours": float(ours), "venue_quote": float(theirs),
                            "gap_bp": None if gap is None else round(gap, 4),
-                           **({"network_fee_cc": float(net_fee)} if net_fee is not None else {})}
-                    if gap is not None and abs(gap) <= GAP_BP:
+                           **({"network_fee_cc": float(net_fee)} if net_fee is not None else {}),
+                           **({"pool_moved": True} if moved else {})}
+                    if (gap is not None and abs(gap) <= GAP_BP) or tok not in pools:
                         break
-                    if attempt == 0:  # the pool may have traded between our read and the quote
-                        pools = await read()
-                        if tok not in pools:
-                            break
                 row["ok"] = row["gap_bp"] is not None and abs(row["gap_bp"]) <= float(GAP_BP)
                 rows.append(row)
     return rows

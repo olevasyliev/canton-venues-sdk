@@ -53,7 +53,7 @@ def test_a_gap_is_asked_again_and_a_gap_that_holds_is_told():
     async def quote(tok, sell_cc, amount):  # the venue pays 5 bp less than our math says
         return m.FORMULAS["tradecraft"](*pools[tok])(sell_cc, amount) * D("0.9995"), None
     rows = _run(read, quote)
-    assert state["n"] == 1 + len(rows)  # every failing trade read the pool again before failing
+    assert state["n"] == 1 + 2 * len(rows)  # every failing trade read the pool after each of its two quotes
     assert not any(r["ok"] for r in rows) and rows[0]["gap_bp"] == pytest.approx(5.0, abs=0.01)
     rec = qc.summarise(rows, {}, {}, 1)
     text = _told(rec, rec)[1]
@@ -74,6 +74,34 @@ def test_a_pool_that_moved_between_the_reads_is_not_a_gap():
         return m.FORMULAS["tradecraft"](*moved[tok])(sell_cc, amount), None
     rows = _run(read, quote)
     assert all(r["ok"] for r in rows)
+
+
+def _busy_pool(venue_pays: Decimal):
+    """Cantex's HECTO pool on 16 Dec 2026, trading every few seconds: a trade lands after each of our reads,
+    so the venue quotes the state our next read sees. The old retry read again and asked again, and the next
+    trade landed again: 6 of 72 trades 2-2.5 bp off a check, one of them told."""
+    a = (D(1_022_470), D(43_427_000), D("0.0005"))
+    b = (D(1_023_270), D(43_393_000), D("0.0005"))  # one trade later: the price ~15 bp apart
+    seen = {"n": 0}
+
+    async def read():
+        seen["n"] += 1
+        return {"HECTO": a if seen["n"] % 2 else b}
+
+    async def quote(tok, sell_cc, amount):
+        nxt = b if seen["n"] % 2 else a
+        return m.FORMULAS["cantex"](*nxt)(sell_cc, amount) * venue_pays, None
+    return asyncio.run(qc._check("cantex", read, quote, "cantex", CC_USD))
+
+
+def test_a_quote_on_the_state_after_a_trade_that_landed_since_our_read_is_a_match():
+    rows = _busy_pool(D(1))
+    assert all(r["ok"] and r["pool_moved"] and r["gap_bp"] == 0 for r in rows)
+
+
+def test_a_busy_pool_does_not_hide_a_real_gap():
+    rows = _busy_pool(D("0.9995"))  # the venue pays 5 bp less than our math on either state
+    assert not any(r["ok"] for r in rows) and not any(r.get("pool_moved") for r in rows)
 
 
 def test_cantex_pair_fees_reach_every_net_figure(tmp_path):
