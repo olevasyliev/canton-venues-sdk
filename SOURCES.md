@@ -462,9 +462,23 @@ live order.
 
 # Canborsa (`venues/canborsa.py`) — perpetuals, read-only, no key
 
-An account-based exchange on Canton (one balance, deposits from six networks) with perpetuals on about 87
-assets against USDT, USDC, USDCx and USDG, and swaps. No documented API (its roadmap lists one for Q4 2026);
-these are the routes its web app reads without a session, from `app.canborsa.com/assets/index-*.js` (fetch
+An account-based exchange on Canton (one balance, deposits from six networks) with perpetuals on about 95
+assets (crypto, stocks, indices, commodities, FX) against USDT, USDC, USDCx and USDG, and swaps.
+
+Since December 2026 it documents an open API (`https://app.canborsa.com/api-docs`, base
+`https://app.canborsa.com/api/open/v1`; market routes need no key). Checked live 2026-12-21:
+
+| Method | Source | Notes |
+|---|---|---|
+| `tickers` | `GET https://app.canborsa.com/api/open/v1/perpetuals/tickers` | 380 rows, one per market (95 assets x 4 dollar tokens), decimals as strings: `price`, `indexPrice` (bid and ask add the market's markup to it), `bid`, `ask`, `lastPrice`, `volume24hUsd` (notional of every open and close, liquidations not included), `trades24h`, `openInterestUsd` (long plus short), `fundingRate` per `settlementPeriodInHours` (1), `timestamp` ms; cached 10 s |
+
+Not read yet, there too: `/perpetuals/orderbook?symbol=` (the depth of the venue it hedges on, moved to start
+at its bid and ask), `/perpetuals/trades?symbol=`, `/perpetuals/daily?date=` (each UTC day's volume and closing
+open interest per market), `/perpetuals/volume?start=&end=` (on the hour; 30 days to 2026-12-21 17:00 UTC:
+$15.93M, 8,104 trades). `/perpetuals/markets` there carries a `category` per market (crypto, canton, stock,
+index, commodity; none on FX).
+
+Before that there was no documented API; these are the routes its web app reads without a session, from `app.canborsa.com/assets/index-*.js` (fetch
 helper base `"/api/v1"`, socket `wss://app.canborsa.com` path `/socket.io`). Checked live on MainNet,
 2026-10-28, from Spain and from the collector's server in Germany.
 
@@ -478,5 +492,5 @@ helper base `"/api/v1"`, socket `wss://app.canborsa.com` path `/socket.io`). Che
 The socket is engine.io v4 over a websocket: `0{...}` open, `40` to join the namespace, `2`/`3` ping and
 pong, `42[event, ...]` events. It answered only with a browser `Origin` header. The depth belongs to the
 perp, not to a spot book: CC/USDCx and CC/USDC returned the same levels. The swap (`rates` event, one price
-per pair) has no depth, so it is not compared with the spot venues. No 24h volume, open interest or trade
-list is public.
+per pair) has no depth, so it is not compared with the spot venues. The web-app routes carry no 24h volume,
+open interest or trade list; the open API above does.

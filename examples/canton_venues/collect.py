@@ -10,7 +10,7 @@ Sources, all public, no keys:
   OneSwap     pool reserves                          (OneSwapPublicData)
   Pool Party  pool reserves and volume               (PoolPartyPublicData)
   Temple      settled volume per market, no key      (TempleAdapter)
-  Canborsa    perp prices, funding, 30-day volume    (CanborsaPublicData)
+  Canborsa    perp tickers: price, funding, 24h volume, open interest (CanborsaPublicData)
   DefiLlama   Canton chain TVL, and DEX volume as an internal cross-check
   CoinGecko   outside prices for the premium board (gold and silver: Ekiden's spot index)
 
@@ -233,12 +233,17 @@ def _market_sides(symbol: str) -> tuple[str, str]:
     ``CC-USDCx``, Edel's ``CC/USDCx``."""
     a, _, b = symbol.replace("/", "-").partition("-")
     return a, b
-# Canborsa's perp markets in the perps table -> the base as the other perp venues name it: its USDCx
-# markets of the assets with an outside spot price for the basis (``PERP_SPOT``, gold and silver
-# against Ekiden's spot index). It lists about 87 assets against four dollar tokens; the rest are
-# stocks and indices with no Canton reference, counted in its 30-day volume only.
+# Canborsa's USDCx markets of the assets with an outside spot price for the basis (``PERP_SPOT``, gold
+# and silver against Ekiden's spot index): always a row, traded or not. It lists about 95 assets against
+# four dollar tokens; any other market is a row while it trades or holds open interest (since 21 Dec 2026).
 CANBORSA_PERPS = {"cc/usdcx": "CC", "btc/usdcx": "BTC", "eth/usdcx": "ETH", "hype/usdcx": "HYPE",
                   "gold/usdcx": "XAU", "silver/usdcx": "XAG"}
+# Canborsa's base on its other markets, named as the other perp venues name it; the rest are its own
+# ticker upper-cased (NVDA, SP500, BRENT)
+CANBORSA_BASE = {"gold": "XAU", "silver": "XAG"}
+CANBORSA_QUOTE = {"usdcx": "USDCx", "usdt": "USDT", "usdc": "USDC", "usdg": "USDG"}
+# its market categories in the perps row's words: CC's markets are "canton" there
+CANBORSA_CATEGORY = {"canton": "crypto"}
 
 # Every Canton trading venue we know of and what we read from it (research 2026-10-03,
 # canton/docs/2026-10-03-venue-coverage-research.md in the private workspace). Volumes are
@@ -267,8 +272,8 @@ VENUES = [
     # read through its web app's public routes since 2026-10-28 (no documented API yet; one is on its Q4
     # roadmap); before that "waiting"
     {"id": "canborsa", "name": "Canborsa", "kind": "Perpetuals", "status": "priced",
-     "note": "Perp prices, funding and 30-day volume from its web app's public routes. "
-             "No 24h volume is published."},
+     "note": "Perp prices, funding, 24h volume and open interest from its open API, no key; "
+             "its own 30-day volume too."},
     {"id": "silvana", "name": "Silvana", "kind": "Private order book", "status": "closed",
      "note": "Prices need a KYC-onboarded account."},
     # trading on Canton with no public market data yet (venue_pages.COMING): in the same list as the rest, so
@@ -1303,8 +1308,8 @@ class Collector:
         return index
 
     async def _perps(self, gecko, cc_usd, now: int | None = None) -> list[dict]:
-        """Every perp market on Rocky and Ekiden and Canborsa's six USDCx markets with an outside spot price,
-        each with its basis to that price."""
+        """Every perp market on Rocky and Ekiden and Canborsa's markets that traded or hold open interest
+        (``_canborsa_perps``), each with its basis to an outside spot price where there is one."""
         rows = []
         now = now or int(time.time())
         self.metal_spot = {}
@@ -1373,7 +1378,8 @@ class Collector:
                                                t.index_price, t.funding_rate, t.open_interest * t.mark_price,
                                                t.turnover_24h, t.best_bid, t.best_ask,
                                                float(ref_row) if ref_row is not None else None, depth,
-                                               funding_interval_s=interval.get(t.symbol)))
+                                               funding_interval_s=interval.get(t.symbol),
+                                               category="commodity" if base in METALS else "crypto"))
                 return read
             try:
                 rows += await _within(read_ekiden(), READ_S, "ekiden")
@@ -1384,41 +1390,41 @@ class Collector:
         return sorted(rows, key=lambda x: -(x["turnover_24h_usd"] or 0))
 
     async def _canborsa_perps(self, spot) -> list[dict]:
-        """Canborsa's USDCx perps with an outside spot price (``CANBORSA_PERPS``), after Ekiden so gold
-        and silver take this tick's spot index. Its price, bid and ask are the ones it quotes an order;
-        funding is its current hourly rate. Not published as depth: its execution depth runs to millions
-        a level on BTC and ETH (28.10: one level, $1.1M bid and $3.8M ask on BTC) while one order is capped
-        at $20K to $50K of position size (``maxAmountUSD``, its docs' "Order size limits"), so the dollars
-        "within 1%" would say nothing of what fills. It has no 24h volume or open interest; its 30-day
-        volume over every market is kept for its row."""
+        """Canborsa's perp markets from its open API's tickers (documented since December 2026), after
+        Ekiden so gold and silver take this tick's spot index. Every market that traded or held open
+        interest in the last 24 hours is a row, whatever its dollar token or asset (crypto, stocks,
+        indices, commodities, FX), plus ``CANBORSA_PERPS`` always; the other listed markets have no
+        trade and no position, and add $0 to its volume. Price, bid and ask are what it quotes an order
+        (its index plus the market's markup); funding is its rate per settlement period (one hour); 24h
+        volume and open interest are its own USD figures. Basis only where an outside spot price exists
+        (``PERP_SPOT``, and gold and silver against Ekiden's index). Not published as depth: its book is
+        the depth of the venue it hedges on, moved to start at its bid and ask (its docs, "Order book"),
+        and one order is capped at $20K to $50K of position size (``maxAmountUSD``), so the dollars
+        "within 1%" would say nothing of what fills. Its 30-day volume over every market is kept for its
+        row."""
         self.canborsa_30d = None
         canborsa = await self._venue("canborsa")
         if canborsa is None:
             return []
         try:
             async def read() -> tuple:
-                markets = await canborsa.markets()
-                funding = await canborsa.funding_rates()
-                listed = {mk.symbol: mk for mk in markets if mk.symbol in CANBORSA_PERPS}
-                prices, _ = await canborsa.stream(sorted(listed))
-                return markets, funding, listed, prices
-            markets, funding, listed, prices = await _within(read(), READ_S, "canborsa")
-            if not prices:
-                raise ValueError(f"no price from the socket for {len(listed)} markets")
+                return await canborsa.markets(), await canborsa.tickers()
+            markets, tickers = await _within(read(), READ_S, "canborsa")
+            category = {mk.symbol: CANBORSA_CATEGORY.get(mk.category, mk.category) or None for mk in markets}
             read_rows = []
-            for sym in sorted(listed):
-                p = prices.get(sym)
-                if p is None:
+            for t in sorted(tickers, key=lambda x: x.symbol):
+                if t.symbol not in CANBORSA_PERPS and t.volume_24h_usd <= 0 and t.open_interest_usd <= 0:
                     continue
-                base = CANBORSA_PERPS[sym]
+                base = CANBORSA_PERPS.get(t.symbol) or CANBORSA_BASE.get(t.base) or t.base.upper()
                 ref = self.metal_spot.get(base) if base in METALS else spot(base)
-                # its funding rate is per settlement period (``settlementPeriodInHours``, 1 on every market)
-                hours = listed[sym].funding_hours
-                # only .price of a bid or ask is read; the quote carries no size
-                read_rows.append(self._perp_row("canborsa", sym, base, "USDCx", p.price, None, None, funding.get(sym),
-                                                None, None, BookLevel(p.bid, Decimal(0)), BookLevel(p.ask, Decimal(0)),
-                                                float(ref) if ref is not None else None,
-                                                funding_interval_s=hours * 3600 if hours and hours > 0 else None))
+                bid = BookLevel(t.bid, Decimal(0)) if t.bid else None  # only .price of a bid or ask is read
+                ask = BookLevel(t.ask, Decimal(0)) if t.ask else None
+                read_rows.append(self._perp_row(
+                    "canborsa", t.symbol, base, CANBORSA_QUOTE.get(t.quote, t.quote.upper()), t.price, None,
+                    t.index, t.funding_rate, t.open_interest_usd, t.volume_24h_usd, bid, ask,
+                    float(ref) if ref is not None else None,
+                    funding_interval_s=t.funding_hours * 3600 if t.funding_hours and t.funding_hours > 0 else None,
+                    category=category.get(t.symbol)))
             # its markets are quoted in four dollar tokens, each counted at $1 like every perp turnover
             self.canborsa_30d = float(sum(mk.volume_30d for mk in markets))
             self.fresh["canborsa"] = int(time.time())
@@ -1429,12 +1435,14 @@ class Collector:
 
     @staticmethod
     def _perp_row(venue, symbol, base, quote, last, mark, index, funding, oi_usd, turnover,
-                  bid, ask, spot_usd, depth=None, funding_interval_s: int | None = None) -> dict:
+                  bid, ask, spot_usd, depth=None, funding_interval_s: int | None = None,
+                  category: str | None = "crypto") -> dict:
         """One perps.json row. ``funding_rate`` is the venue's rate per its own period, as published
         since October (bots read it); ``funding_interval_s`` is that period and ``funding_rate_1h`` the
         rate scaled linearly to one hour, both null when the period is unknown. Ekiden's rate is per 10
         minutes and Canborsa's per hour, so side by side in one column Ekiden read about 9x cheaper than
-        it was (adapters audit, 30 Nov 2026)."""
+        it was (adapters audit, 30 Nov 2026). ``category`` is what the underlying is: crypto, stock,
+        index, commodity (Canborsa's own word for each market; gold and silver on Ekiden), or null."""
         ref = mark if mark else last
         return {
             "venue": venue, "symbol": symbol, "base": base, "quote": quote,
@@ -1449,6 +1457,7 @@ class Collector:
             "funding_interval_s": funding_interval_s or None,
             "funding_rate_1h": (r(Decimal(str(funding)) * 3600 / funding_interval_s, 8)
                                 if funding is not None and funding_interval_s else None),
+            "category": category,
         }
 
     def _venue_usd(self, venue: str, pool, cc_usd) -> Decimal:
@@ -1587,7 +1596,7 @@ class Collector:
 
     def _venues(self, cx_volume_usd, rocky_spot_vol, perps, now) -> dict:
         perp_vol: dict[str, float] = {}
-        for p in perps:  # a venue that publishes no 24h figure (Canborsa) has none, not $0
+        for p in perps:  # a venue that publishes no 24h figure (Canborsa until Dec 2026) has none, not $0
             if p["turnover_24h_usd"] is not None:
                 perp_vol[p["venue"]] = perp_vol.get(p["venue"], 0) + p["turnover_24h_usd"]
         # a 24h volume read over an hour ago is unknown, not shown as current (it froze for days before

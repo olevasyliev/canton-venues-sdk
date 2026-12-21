@@ -33,7 +33,7 @@ from test_temple_adapter import BOOK as TEMPLE_BOOK  # noqa: E402
 from cantonvenues import PoolPartyPublicData, TempleAdapter, VenueRequestError  # noqa: E402
 from cantonvenues.core.models import BookLevel, Instrument, Market, OrderBook, Ticker  # noqa: E402
 from cantonvenues.venues import temple as temple_mod  # noqa: E402
-from cantonvenues.venues.canborsa import CanborsaMarket, CanborsaPrice  # noqa: E402
+from cantonvenues.venues.canborsa import CanborsaMarket, CanborsaTicker  # noqa: E402
 from cantonvenues.venues.cantex_public import CantexPublicData  # noqa: E402
 from cantonvenues.venues.kora import KoraAdapter, _when  # noqa: E402
 from cantonvenues.venues.reserves import ReservePool  # noqa: E402
@@ -396,18 +396,18 @@ def test_perp_funding_carries_its_period_and_an_hourly_figure(tmp_path, monkeypa
     mk = Market("XAG-USDCx", "XAG", "USDCx", True, D("0.01"), D("0.01"), D("0.01"), D(1), D(20), 10)
     ekiden = _Venue(tickers=[xag], markets=[mk], order_book=lambda *_: _book("XAG-USDCx", "56.12", "10", "0.01"))
 
-    async def stream(symbols, *_a, **_k):
-        return {"cc/usdcx": CanborsaPrice("cc/usdcx", D("0.1175"), D("0.1174"), D("0.1176"), None)}, {}
     canborsa = _Venue(markets=[CanborsaMarket("cc/usdcx", "cc", "usdcx", ("usdcx",), D("0.00055"), D("0.00055"),
                                               D(5), D(10), D(50000), 1, D(100))],
-                      funding_rates={"cc/usdcx": D("0.0000239")}, stream=stream)
+                      tickers=[CanborsaTicker("cc/usdcx", "cc", "usdcx", D("0.1175"), D("0.1175"), D("0.1174"),
+                                              D("0.1176"), D(0), 0, D(0), D("0.0000239"), 1, None)])
     out = _tick(tmp_path, monkeypatch, optional={"ekiden": ekiden, "canborsa": canborsa})
     rows = {p["venue"]: p for p in out["perps"]["markets"]}
     ek, cb = rows["ekiden"], rows["canborsa"]
     assert ek["funding_rate"] == pytest.approx(2.08e-06, abs=1e-8)  # unchanged: per its own 10 minutes
     assert ek["funding_interval_s"] == 600 and ek["funding_rate_1h"] == pytest.approx(0.0000125, rel=1e-3)
     assert cb["funding_interval_s"] == 3600 and cb["funding_rate_1h"] == pytest.approx(cb["funding_rate"])
-    assert list(ek)[-2:] == ["funding_interval_s", "funding_rate_1h"]
+    # new fields go at the end, after the ones bots already read
+    assert list(ek)[-3:] == ["funding_interval_s", "funding_rate_1h", "category"]
 
 
 def test_an_unknown_funding_period_is_null(tmp_path, monkeypatch):

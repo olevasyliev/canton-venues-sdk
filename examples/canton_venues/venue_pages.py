@@ -140,13 +140,17 @@ CAVEATS = {
     "poolparty": ["Fee (0.30%) from CCTools; priced from reserves as a constant-product pool.",
                   "Pool Party publishes no issuer, so its tokens match by instrument id."],
     "ekiden": ["MainNet tickers, mark, index and funding from the public API."],
-    "canborsa": ["Six of its USDCx perp markets, the ones with an outside spot price: CC, BTC, ETH, HYPE, "
-                 "gold and silver. Price, bid and ask are what it quotes an order; funding is its current "
-                 "hourly rate.",
-                 "Its 30-day volume is its own figure over every perp market (about 87 assets against four "
-                 "dollar tokens), each counted at $1. It publishes no 24h volume or open interest.",
-                 "Depth not measured: only the best bid and ask are read. One order is capped at $20K to $50K of "
-                 "position size (its docs, \"Order size limits\")."],
+    "canborsa": ["Every perp market that traded or held open interest in the last 24 hours, crypto, stocks, "
+                 "indices and commodities, against its four dollar tokens (it lists about 95 assets), plus "
+                 "its USDCx markets of CC, BTC, ETH, HYPE, gold and silver always. From its open API, no key.",
+                 "Price, bid and ask are what it quotes an order: the price of the underlying plus the market's "
+                 "markup. Funding is its current hourly rate. 24h volume and open interest are its own USD "
+                 "figures; its volume counts every open and close, not liquidations (its docs).",
+                 "Basis only where there is an outside spot price: CoinGecko for BTC, ETH and HYPE, CC's Canton "
+                 "price, gold and silver against Ekiden's spot index. None for stocks, indices or FX.",
+                 "Depth not measured: its book is the depth of the venue it hedges on, moved to start at its "
+                 "bid and ask (its docs, \"Order book\"), and one order is capped at $20K to $50K of position "
+                 "size (\"Order size limits\")."],
     "cantex": ["Priced from live reserves with Cantex's own pool formula.",
                "Network fee per trade: Cantex's own quote for each pair, read every hour. Our own trades on "
                "2 Nov 2026 were charged exactly that (2.00 CC each way on CC/USDCx)."],
@@ -487,7 +491,7 @@ def facts(data: dict) -> dict[str, dict]:
         kind_vol.setdefault(r["kind"], {})[i] = r["volume_24h_usd"]
     perp_vol: dict[str, float] = {}
     perp_mkts: dict[str, list] = {}
-    for p in perps:  # a venue that publishes no 24h figure (Canborsa) has none, not $0
+    for p in perps:  # a venue that publishes no 24h figure (Canborsa until Dec 2026) has none, not $0
         if p["turnover_24h_usd"] is not None:
             perp_vol[p["venue"]] = perp_vol.get(p["venue"], 0) + p["turnover_24h_usd"]
         perp_mkts.setdefault(p["venue"], []).append(p)
@@ -1291,8 +1295,9 @@ METHOD = {
     "pools": "",
     "read": "Read from the venue's API.",
 }
-# venues read through their web app's public routes, not a documented API (Canborsa since 2026-10-28)
-WEB_APP_READ = {"canborsa"}
+# venues read through their web app's public routes, not a documented API (Canborsa 28 Oct to 21 Dec 2026,
+# then its open API)
+WEB_APP_READ: set[str] = set()
 # the "on Canton" version of a ranking line
 METHOD_CANTON = "Ranked {what} across every Canton DEX with public market data."
 

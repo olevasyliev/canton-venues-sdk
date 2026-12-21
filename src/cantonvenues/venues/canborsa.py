@@ -1,10 +1,18 @@
 """Canborsa public market data — perpetuals, read-only, no key.
 
 Canborsa is an account-based exchange on Canton: one balance, deposits from six
-networks, perpetuals on about 87 assets and swaps. It publishes no documented
-API yet (its roadmap lists "API access for professional traders" for Q4 2026).
-Its web app reads two sources without a session, and this adapter reads them
-the same way:
+networks, perpetuals on about 95 assets (crypto, stocks, indices, commodities,
+FX) against four dollar tokens, and swaps.
+
+Since December 2026 it documents an open API (``https://app.canborsa.com/api-docs``)
+under ``https://app.canborsa.com/api/open/v1``; its market routes need no key.
+``tickers()`` reads ``/perpetuals/tickers`` there: one row per market with price,
+index, bid, ask, 24h volume in USD, open interest in USD and funding (checked
+live 2026-12-21; volume is the notional of every open and close, liquidations
+not included, per its docs).
+
+Before that it published no API, and its web app read two sources without a
+session, which this adapter still reads the same way:
 
 - REST under ``https://app.canborsa.com/api/v1``: ``/perpetuals/markets``
   (fees, leverage and 30-day volume per market) and
@@ -26,7 +34,7 @@ Venue quirks this adapter absorbs:
   same levels, and a swap-only token (``xaut/usdcx``) is "unavailable".
 - Prices arrive as JSON floats (0.10254370250000001) and are read through
   ``str`` into Decimal.
-- No 24h volume, open interest or trade list is public.
+- The web-app routes carry no 24h volume or open interest; the open API's tickers do.
 """
 
 from __future__ import annotations
@@ -46,6 +54,8 @@ from ..core.venue import VenueRequestError
 log = logging.getLogger("cantonvenues")
 
 BASE_URL = "https://app.canborsa.com/api/v1"
+# the documented open API (December 2026); its market routes need no key
+OPEN_URL = "https://app.canborsa.com/api/open/v1"
 WS_URL = "wss://app.canborsa.com/socket.io/?EIO=4&transport=websocket"
 # the socket answers only a browser's origin (a connect without it was refused, 2026-10-28)
 ORIGIN = "https://app.canborsa.com"
@@ -66,6 +76,26 @@ class CanborsaMarket:
     max_usd: Decimal
     funding_hours: int
     volume_30d: Decimal  # the venue's own figure, in the quote token
+    category: str = ""  # the venue's own: crypto, canton, stock, index, commodity; empty when it gives none
+
+
+@dataclass(frozen=True)
+class CanborsaTicker:
+    """One perp market's row from the open API's tickers: the venue's own figures."""
+
+    symbol: str  # "cc/usdcx"
+    base: str  # "cc", "gold", "nvda"
+    quote: str  # "usdcx", "usdt", "usdc", "usdg"
+    price: Decimal  # the current price
+    index: Decimal | None  # the underlying the market follows; bid and ask add its markup to it
+    bid: Decimal | None
+    ask: Decimal | None
+    volume_24h_usd: Decimal  # notional of every open and close in 24h, liquidations not included
+    trades_24h: int
+    open_interest_usd: Decimal  # long plus short, at the current price
+    funding_rate: Decimal | None  # per settlement period
+    funding_hours: int | None
+    at: datetime
 
 
 @dataclass(frozen=True)
@@ -86,9 +116,10 @@ def _ms(x: object) -> datetime:
 class CanborsaPublicData:
     """Read-only Canborsa perpetuals: markets, funding, prices and execution depth."""
 
-    def __init__(self, *, base_url: str = BASE_URL, ws_url: str = WS_URL,
+    def __init__(self, *, base_url: str = BASE_URL, ws_url: str = WS_URL, open_url: str = OPEN_URL,
                  client: httpx.AsyncClient | None = None) -> None:
         self._base = base_url.rstrip("/")
+        self._open = open_url.rstrip("/")
         self._ws = ws_url
         self._client = client
 
@@ -99,11 +130,11 @@ class CanborsaPublicData:
     async def __aexit__(self, *exc: object) -> None:
         await self.close()
 
-    async def _get(self, path: str):
+    async def _get(self, path: str, base: str | None = None):
         if self._client is None:
             raise VenueRequestError("not connected; call connect() first")
         try:
-            resp = await self._client.get(f"{self._base}{path}")
+            resp = await self._client.get(f"{base or self._base}{path}")
         except httpx.HTTPError as exc:
             raise VenueRequestError(f"GET {path}: {exc}") from exc
         if resp.status_code >= 400:
@@ -139,11 +170,43 @@ class CanborsaPublicData:
                     sym, base, quote, tuple(str(c).lower() for c in row.get("collateralTickers") or ()),
                     to_decimal(row["openingFee"]), to_decimal(row["closingFee"]), to_decimal(row["maxLeverage"]),
                     to_decimal(row["minAmountUSD"]), to_decimal(row["maxAmountUSD"]),
-                    int(row["settlementPeriodInHours"]), to_decimal(row["volume30d"]))
+                    int(row["settlementPeriodInHours"]), to_decimal(row["volume30d"]),
+                    str(row.get("category") or "").lower())
             except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 log.warning("canborsa: market row skipped: %r", exc)
         if not out:
             raise VenueRequestError("no perp market listed")
+        return list(out.values())
+
+    async def tickers(self) -> list[CanborsaTicker]:
+        """Every perp market's ticker from the open API, one row per symbol. A market with no price is
+        left out (the docs: price is null "when no price is available"), as is a row that will not parse."""
+        raw = await self._get("/perpetuals/tickers", self._open)
+        if not isinstance(raw, list):
+            raise VenueRequestError(f"unexpected /perpetuals/tickers response: {str(raw)[:200]}")
+
+        def dec(x) -> Decimal | None:
+            return None if x is None else to_decimal(str(x))
+
+        out: dict[str, CanborsaTicker] = {}
+        for row in raw:
+            try:
+                base, quote = str(row["baseTicker"]).lower(), str(row["quoteTicker"]).lower()
+                sym = f"{base}/{quote}"
+                price = dec(row.get("price"))
+                if sym in out or price is None or price <= 0:
+                    continue
+                hours = row.get("settlementPeriodInHours")
+                out[sym] = CanborsaTicker(
+                    sym, base, quote, price, dec(row.get("indexPrice")), dec(row.get("bid")), dec(row.get("ask")),
+                    dec(row.get("volume24hUsd")) or Decimal(0), int(row.get("trades24h") or 0),
+                    dec(row.get("openInterestUsd")) or Decimal(0), dec(row.get("fundingRate")),
+                    int(hours) if hours else None,
+                    _ms(row["timestamp"]) if row.get("timestamp") else datetime.now(UTC))
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                log.warning("canborsa: ticker row skipped: %r", exc)
+        if not out:
+            raise VenueRequestError("no perp ticker with a price")
         return list(out.values())
 
     async def funding_rates(self) -> dict[str, Decimal]:

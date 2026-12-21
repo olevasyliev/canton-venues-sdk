@@ -1,5 +1,5 @@
-"""Canborsa: the adapter against its two public sources (REST and the socket.io stream, served locally),
-a collector tick that lists its perps, and its venue page."""
+"""Canborsa: the adapter against its public sources (the open API's tickers, the web app's REST and its
+socket.io stream, served locally), a collector tick that lists its perps, and its venue page."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ import venue_pages as vp  # noqa: E402
 from test_accuracy_batch1 import _tick, _Venue  # noqa: E402
 from test_venue_pages import data  # noqa: E402
 
-from cantonvenues.venues.canborsa import CanborsaMarket, CanborsaPrice, CanborsaPublicData  # noqa: E402
-from cantonvenues.core.models import BookLevel, OrderBook  # noqa: E402
+from cantonvenues.venues.canborsa import (  # noqa: E402
+    CanborsaMarket, CanborsaPrice, CanborsaPublicData, CanborsaTicker)
 
 D = Decimal
 
@@ -53,6 +53,28 @@ async def test_each_market_is_kept_once_with_its_volume_counted_once():
         assert sum(m.volume_30d for m in ms) == D("6555312.1")
         assert ms[0].max_usd == D(50000) and ms[0].funding_hours == 1 and ms[0].collateral == ("usdcx", "cc")
         assert await c.funding_rates() == {"cc/usdcx": D("0.0000239")}  # a NaN rate is no rate
+
+
+async def test_tickers_come_from_the_open_api_one_row_per_market():
+    rows = [{"symbol": "cc/usdcx", "baseTicker": "cc", "quoteTicker": "usdcx", "price": "0.0766", "indexPrice": "0.0765",
+             "bid": "0.0765", "ask": "0.0767", "volume24hUsd": "3576.5", "trades24h": 11, "openInterestUsd": "6158.2",
+             "fundingRate": "0.0000239", "settlementPeriodInHours": 1, "timestamp": 1797877710692},
+            {"symbol": "eur/usdc", "baseTicker": "eur", "quoteTicker": "usdc", "price": None, "volume24hUsd": "0",
+             "openInterestUsd": "0"},  # no price: not a market we can read
+            {"baseTicker": "bad"}]  # a row that will not parse is left out, not the venue
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.path)
+        return httpx.Response(200, json=rows) if req.url.path == "/api/open/v1/perpetuals/tickers" \
+            else httpx.Response(404)
+    c = CanborsaPublicData(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    ts = await c.tickers()
+    assert seen == ["/api/open/v1/perpetuals/tickers"] and [t.symbol for t in ts] == ["cc/usdcx"]
+    t = ts[0]
+    assert (t.price, t.index, t.bid, t.ask) == (D("0.0766"), D("0.0765"), D("0.0765"), D("0.0767"))
+    assert t.volume_24h_usd == D("3576.5") and t.open_interest_usd == D("6158.2") and t.trades_24h == 11
+    assert t.funding_rate == D("0.0000239") and t.funding_hours == 1
 
 
 async def test_a_venue_with_no_market_listed_is_not_read():
@@ -130,42 +152,55 @@ async def test_stream_returns_what_arrived_when_the_time_runs_out(socket_server)
     assert set(prices) == {"cc/usdcx"} and books == {}
 
 
-def _canborsa(prices):
-    async def stream(symbols, *_a, **_k):
-        return {s: p for s, p in prices.items() if s in symbols}, {
-            "btc/usdcx": OrderBook("btc/usdcx", None, (BookLevel(D(81510), D(13)),), (BookLevel(D(81520), D(46)),))}
-    mk = lambda s, b, v: CanborsaMarket(s, b, "usdcx", ("usdcx", "cc"), D("0.00055"), D("0.00055"), D(5), D(10),
-                                         D(50000), 1, D(v))
-    ms = [mk("cc/usdcx", "cc", "6000000"), mk("btc/usdcx", "btc", "240000"), mk("gold/usdcx", "gold", "16000"),
-          mk("nvda/usdt", "nvda", "900000")]  # a stock: in the 30-day total, not in the table
-    return _Venue(markets=ms, funding_rates={"cc/usdcx": D("0.0000239")}, stream=stream)
+def _ticker(sym, price, vol="0", oi="0", bid=None, ask=None):
+    base, quote = sym.split("/")
+    p = D(price)
+    return CanborsaTicker(sym, base, quote, p, p, D(bid) if bid else p, D(ask) if ask else p, D(vol), 1, D(oi),
+                          D("0.0000239"), 1, None)
 
 
-def test_a_tick_lists_its_perps_with_no_24h_figure_and_keeps_its_30_days(tmp_path, monkeypatch):
-    at = lambda s, p, b, a: CanborsaPrice(s, D(p), D(b), D(a), None)
-    prices = {"cc/usdcx": at("cc/usdcx", "0.1175", "0.1174", "0.1176"),
-              "btc/usdcx": at("btc/usdcx", "83800", "83790", "83810")}  # gold: no price this tick
-    out = _tick(tmp_path, monkeypatch, optional={"canborsa": _canborsa(prices)})
-    rows = [x for x in out["perps"]["markets"] if x["venue"] == "canborsa"]
-    assert [(x["symbol"], x["base"], x["quote"]) for x in rows] == [("btc/usdcx", "BTC", "USDCx"),
-                                                                     ("cc/usdcx", "CC", "USDCx")]
-    cc = next(x for x in rows if x["base"] == "CC")
+def _canborsa(tickers):
+    def mk(s, b, q, v, cat):
+        return CanborsaMarket(s, b, q, (q, "cc"), D("0.00055"), D("0.00055"), D(5), D(10), D(50000), 1, D(v), cat)
+    ms = [mk("cc/usdcx", "cc", "usdcx", "6000000", "canton"), mk("btc/usdcx", "btc", "usdcx", "240000", "crypto"),
+          mk("gold/usdcx", "gold", "usdcx", "16000", "commodity"), mk("nvda/usdt", "nvda", "usdt", "900000", "stock"),
+          mk("aapl/usdcx", "aapl", "usdcx", "0", "stock")]
+
+    async def read():
+        if not tickers:
+            raise ValueError("no perp ticker with a price")
+        return tickers
+    return _Venue(markets=ms, tickers=read)
+
+
+def test_a_tick_lists_its_traded_markets_with_its_24h_volume_and_open_interest(tmp_path, monkeypatch):
+    ts = [_ticker("cc/usdcx", "0.1175", vol="3576.5", oi="6158", bid="0.1174", ask="0.1176"),
+          _ticker("btc/usdcx", "83800"),  # untraded, no position: a row still, one of the six always shown
+          _ticker("gold/usdcx", "3620", vol="0", oi="45"),  # no trade, but open interest: a row
+          _ticker("nvda/usdt", "180", vol="5348", oi="0"),  # a stock that traded: a row, with no basis
+          _ticker("aapl/usdcx", "250")]  # no trade, no position, not one of the six: no row
+    out = _tick(tmp_path, monkeypatch, optional={"canborsa": _canborsa(ts)})
+    rows = {x["symbol"]: x for x in out["perps"]["markets"] if x["venue"] == "canborsa"}
+    assert set(rows) == {"cc/usdcx", "btc/usdcx", "gold/usdcx", "nvda/usdt"}
+    cc, btc, gold, nvda = rows["cc/usdcx"], rows["btc/usdcx"], rows["gold/usdcx"], rows["nvda/usdt"]
+    assert (cc["base"], cc["quote"], cc["category"]) == ("CC", "USDCx", "crypto")
     assert cc["last"] == 0.1175 and cc["bid"] == 0.1174 and cc["ask"] == 0.1176 and cc["funding_rate"] == 2.39e-05
+    assert cc["turnover_24h_usd"] == 3576.5 and cc["open_interest_usd"] == 6158 and cc["index"] == 0.1175
     assert cc["basis"] == pytest.approx(0.1175 / out["summary"]["cc_usd"] - 1, abs=1e-6)
-    btc = next(x for x in rows if x["base"] == "BTC")
-    assert btc["basis"] == pytest.approx(83800 / 83700 - 1, abs=1e-6)
-    # no 24h volume, open interest or depth is made up for it
-    assert all(x["turnover_24h_usd"] is None and x["open_interest_usd"] is None and x["depth_1pct_usd"] is None
-               for x in rows)
+    assert btc["basis"] == pytest.approx(83800 / 83700 - 1, abs=1e-6) and btc["turnover_24h_usd"] == 0
+    assert (gold["base"], gold["category"]) == ("XAU", "commodity")
+    assert (nvda["base"], nvda["quote"], nvda["category"], nvda["basis"]) == ("NVDA", "USDT", "stock", None)
+    # its book is a hedge venue's depth, not its own: never published as depth
+    assert all(x["depth_1pct_usd"] is None for x in rows.values())
     row = next(v for v in out["venues"]["venues"] if v["id"] == "canborsa")
-    assert row["status"] == "priced" and row["volume_24h_usd"] is None
-    assert row["volume_30d_usd"] == 7_156_000  # every market, the stock's included
-    # the perps total is the venues that publish a 24h figure (Ekiden's XAG here), nothing added for it
-    assert out["venues"]["perp_volume_24h_usd"] == 5600
+    assert row["status"] == "priced" and row["volume_24h_usd"] == pytest.approx(3576.5 + 5348)
+    assert row["volume_30d_usd"] == 7_156_000  # its own 30-day figure, every market
+    # the perps total now counts it (Ekiden's XAG here is 5600)
+    assert out["venues"]["perp_volume_24h_usd"] == pytest.approx(5600 + 3576.5 + 5348)
 
 
-def test_a_tick_without_a_price_from_it_shows_it_down(tmp_path, monkeypatch):
-    out = _tick(tmp_path, monkeypatch, optional={"canborsa": _canborsa({})})
+def test_a_tick_without_its_tickers_shows_it_down(tmp_path, monkeypatch):
+    out = _tick(tmp_path, monkeypatch, optional={"canborsa": _canborsa([])})
     assert not [x for x in out["perps"]["markets"] if x["venue"] == "canborsa"]
     row = next(v for v in out["venues"]["venues"] if v["id"] == "canborsa")
     assert row["status"] == "down" and "volume_30d_usd" not in row
@@ -199,7 +234,7 @@ def test_its_page_leads_with_its_own_30_days_and_never_says_none_trading():
     # but nobody is "the largest perps venue" while one of them publishes only 30 days
     assert all(x["rule"] != "perp_volume" for x in f["rocky"]["leads"])
     assert any(x["rule"] == "perp_volume" for x in vp.facts(data())["rocky"]["leads"])
-    assert any("30-day volume is its own figure" in x for x in cb["method"])
+    assert any("open API" in x for x in cb["method"])
 
 
 def test_its_page_and_card_build(tmp_path):
@@ -211,7 +246,6 @@ def test_its_page_and_card_build(tmp_path):
     assert "—" not in page
     # no 24h figure: the markets we read, never "0 of 3 trading"
     assert "Perp markets we read" in page and "Perp markets trading" not in page
-    assert "Read from the public routes of the venue&#x27;s web app" in page or \
-        "Read from the public routes of the venue's web app" in page
+    assert "public routes of the venue" not in page  # its open API since 21 Dec 2026
     idx = (tmp_path / "venues" / "index.html").read_text()
     assert 'href="/venues/canborsa/"' in idx and "Canborsa" not in idx.split("<h2>Coming to Canton Venues</h2>", 1)[1]

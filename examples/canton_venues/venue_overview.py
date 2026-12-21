@@ -894,6 +894,10 @@ def _funding_text(x: dict) -> str:
     return f"{e(signed(fr * 100, 5 if hour else 4))}% {per}{hour}"
 
 
+# a perp card names what its market follows when it is not a crypto asset (Canborsa lists stocks, indices
+# and commodities since its open API, 21 Dec 2026)
+PERP_KIND = {"stock": "stock perpetual", "index": "index perpetual", "commodity": "commodity perpetual"}
+
 def perp_card(x: dict, ctx: dict, tok: dict) -> str:
     base = tkey(x.get("base") or "?")
     price = x.get("mark") or x.get("last")
@@ -912,7 +916,7 @@ def perp_card(x: dict, ctx: dict, tok: dict) -> str:
     quote = x.get("quote") or ""
     bidask = (f'Bid {px(x["bid"])}, ask {px(x["ask"])}' if x.get("bid") and x.get("ask") else "no bid and ask read")
     return f"""<article class="mcard">
-  <header><i class="sw {_cls(tok, base)}"></i>{_logo(ctx, base) if base == "CC" else ""}<b>{e(x.get("base") or "?")}/{e(quote)}</b><span class="kind">perpetual</span></header>
+  <header><i class="sw {_cls(tok, base)}"></i>{_logo(ctx, base) if base == "CC" else ""}<b>{e(x.get("base") or "?")}/{e(quote)}</b><span class="kind">{e(PERP_KIND.get(x.get("category"), "perpetual"))}</span></header>
   <div class="mpx num">{e(px(price)) if price else "n/a"}<small>{e(quote)} {which}</small></div>
   <p class="mpx2">{e(bidask)}</p>
   <dl>

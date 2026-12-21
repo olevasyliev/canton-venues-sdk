@@ -31,7 +31,7 @@ Nine venues, four market structures, one client:
 | `OneSwapPublicData` | [OneSwap](https://oneswap.cc/) | spot AMM | keyless reserves, mainnet |
 | `PoolPartyPublicData` | [Pool Party](https://cantonwallet.com/) | spot AMM | keyless reserves and volume, mainnet |
 | `EkidenAdapter` | [Ekiden](https://ekiden.fi/) | perpetual futures | market data, mainnet (testnet available) |
-| `CanborsaPublicData` | [Canborsa](https://canborsa.com/) | perpetual futures | keyless markets, funding, prices and execution depth, mainnet (web app routes, undocumented) |
+| `CanborsaPublicData` | [Canborsa](https://canborsa.com/) | perpetual futures | keyless tickers (price, index, bid, ask, 24h volume, open interest, funding) from its open API, plus markets, funding and execution depth from its web app's routes, mainnet |
 | `DexRefAdapter` | [Canton DEX reference implementation](https://github.com/srikanth-bitdynamics/Canton-Dex-Reference-Implementation) | spot order book + RFQ | read + swap, its hosted testnet |
 
 `CantexAdapter` wraps the official
@@ -160,7 +160,8 @@ real response shapes captured from each venue.
 - **Ekiden** moved to mainnet as the default on 2026-10-03 (live since 2026-09-08);
   the same routes answer there as on testnet.
 - **Canborsa** (mainnet, 2026-10-28) — perp markets, funding, 30-day volume, and
-  prices and execution depth from the socket its web app reads; no documented API yet.
+  prices and execution depth from the socket its web app reads; since 2026-12-21 the
+  tickers of its documented open API (24h volume and open interest per market).
 
 - **Cantex** (mainnet, 2026-07-17) — challenge-response auth, pools, quoting,
   and an executed swap with real funds: 10 CC sold for 1.2981357151 USDCx on
