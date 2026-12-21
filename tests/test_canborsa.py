@@ -249,3 +249,32 @@ def test_its_page_and_card_build(tmp_path):
     assert "public routes of the venue" not in page  # its open API since 21 Dec 2026
     idx = (tmp_path / "venues" / "index.html").read_text()
     assert 'href="/venues/canborsa/"' in idx and "Canborsa" not in idx.split("<h2>Coming to Canton Venues</h2>", 1)[1]
+
+
+def _with_canborsa_24h():
+    """Canborsa with its open API's figures: 24h volume and open interest, one asset on two dollar tokens."""
+    d = data()
+    d["venues"]["venues"].append({"id": "canborsa", "name": "Canborsa", "kind": "Perpetuals", "note": "Canborsa note.",
+                                  "status": "priced", "volume_24h_usd": 120_000.0, "volume_30d_usd": 16_200_310.98})
+    for sym, base, quote, vol in (("btc/usdt", "BTC", "USDT", 90_000.0), ("btc/usdc", "BTC", "USDC", 20_000.0),
+                                  ("cc/usdc", "CC", "USDC", 10_000.0)):
+        d["perps"]["markets"].append({"venue": "canborsa", "symbol": sym, "base": base, "quote": quote, "last": 1.0,
+                                      "mark": None, "index": 1.0, "basis": 0.0009, "funding_rate": 2.4e-05,
+                                      "open_interest_usd": 1000.0, "turnover_24h_usd": vol, "spread_bps": 10.0,
+                                      "depth_1pct_usd": None, "category": "crypto"})
+    return d
+
+
+def test_its_page_names_each_asset_once_and_its_volume_in_dollars(tmp_path):
+    f = vp.facts(_with_canborsa_24h())
+    cb = f["canborsa"]
+    assert cb["perp_volume"] == 120_000
+    assert any(x == "Perps volume: each market's 24h volume in dollars, as Canborsa reports it." for x in cb["method"])
+    assert not any("quote token" in x for x in cb["method"] if x.startswith("Perps volume"))
+    lead = next((x for x in cb["leads"] if x["rule"] == "perp_markets"), None)
+    if lead is not None:  # the most markets trading: each asset once, never "BTC, BTC"
+        assert "BTC, BTC" not in str(lead) and "on 2 assets" in str(lead)
+    pytest.importorskip("PIL")
+    vp.build(tmp_path, _with_canborsa_24h(), 1791380618)
+    page = (tmp_path / "venues" / "canborsa" / "index.html").read_text()
+    assert "its own figure, in dollars" in page and "BTC, BTC" not in page

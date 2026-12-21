@@ -89,6 +89,9 @@ KEYED_BOOKS = {"temple"}
 #          units; its non-CC legs, e.g. EDELx, may be the other side of the same trades, unresolved)
 #   quote  turnover in each book's quote token, stablecoins counted at $1 and USDCx at its price
 #          (Rocky /ticker/24hr quoteVolume, Ekiden /market/tickers turnover_24h)
+# perp venues whose 24h volume is their own figure in dollars, not a turnover in each quote token
+# (Canborsa's open API: the notional of every open and close, 21 Dec 2026)
+PERP_VOLUME_USD = {"canborsa"}
 VOLUME_BASIS = {"temple": "usd", "tradecraft": "usd", "cantex": "cc", "poolparty": "cc_leg",
                 "rocky": "quote", "rocky_perp": "quote", "ekiden": "quote", "canborsa": "quote", "kora": "usd",
                 "edel": "quote"}
@@ -662,7 +665,10 @@ def facts(data: dict) -> dict[str, dict]:
                 if deep:
                     top = max(deep, key=lambda x: x["depth_1pct_usd"])
                     f["perp_depth"] = {"symbol": top["symbol"], "usd": top["depth_1pct_usd"]}
-                if f["perp_volume"]:
+                if f["perp_volume"] and perp_id in PERP_VOLUME_USD:
+                    f["method"].append(f"Perps volume: each market's 24h volume in dollars, as {f['name']} "
+                                       f"reports it.")
+                elif f["perp_volume"]:
                     f["method"].append(f"Perps volume: 24h turnover in each market's quote token "
                                        f"({', '.join(sorted({m['quote'] or '?' for m in f['perp_markets']}))}), counted at $1.")
             f["tokens"] = sorted(tok_rows.get(i, []), key=lambda x: -(x.get("liquidity_usd") or 0))
@@ -880,10 +886,13 @@ def _leads(f, i, perp_id, name_of, rows, llama, spot_vol, kind_vol, perp_vol, tv
             cap="Pools with $1K or more in them")
     if perp_id and (r := _lead({k: len(x) for k, x in live_mkts.items()}, perp_id)):
         ms = live_mkts[perp_id]
+        # each asset named once: a venue with one asset against several dollar tokens listed BTC, BTC (21 Dec 2026)
+        bases = list(dict.fromkeys(m["base"] for m in ms))
+        on = f" on {len(bases)} assets" if len(bases) < len(ms) else ""
         add("perp_markets", "The most perp markets",
-            f"{len(ms)} markets trading: {', '.join(m['base'] for m in ms)}", r, len(ms),
+            f"{len(ms)} markets trading{on}: {', '.join(bases)}", r, len(ms),
             fmt=lambda n: f"{n} markets", big=str(len(ms)),
-            cap=f"Markets trading now: {', '.join(m['base'] for m in ms)}")
+            cap=f"Markets trading now{on}: {', '.join(bases)}")
     # the single largest pool of any venue we track, priced or not (a pool's liquidity is twice its CC
     # reserve either way)
     biggest: dict[str, dict] = {}

@@ -1353,7 +1353,9 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         ptok, _ = assign_colours([], [tkey(x.get("base") or "?") for x in perps])
         tiles = []
         if pv is not None:
-            tiles.append(_tile("Perps volume, 24h", e(money(pv)), "turnover in each market's quote token"))
+            tiles.append(_tile("Perps volume, 24h", e(money(pv)),
+                               "its own figure, in dollars" if f.get("id") in _vp().PERP_VOLUME_USD
+                               else "turnover in each market's quote token"))
         else:
             v30 = f.get("perp_volume_30d") or prow.get("volume_30d_usd")
             tiles.append(_tile("Perps volume, 24h", "not published",
@@ -1572,8 +1574,11 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
 def _perp_notes(f: dict, perps: list) -> list[str]:
     name = e(f["name"])
     quotes = ", ".join(sorted({e(x.get("quote") or "") for x in perps if x.get("quote")})) or "its quote token"
-    out = [f"Perps volume: each market&#x27;s 24h turnover in its quote token ({quotes}), counted at $1. Open "
-           "interest: open contracts at mark price. Basis: the perp&#x27;s price over the outside spot price."]
+    vol = (f"Perps volume: each market&#x27;s 24h volume in dollars, as {name} reports it." if f.get("id") in
+           _vp().PERP_VOLUME_USD else
+           f"Perps volume: each market&#x27;s 24h turnover in its quote token ({quotes}), counted at $1.")
+    out = [f"{vol} Open interest: open contracts at mark price. Basis: the perp&#x27;s price over the outside "
+           "spot price."]
     every = sorted({x.get("funding_interval_s") for x in perps if x.get("funding_interval_s")})
     if every:
         per = ", ".join("every hour" if s == 3600 else f"every {s // 60} minutes" for s in every)
