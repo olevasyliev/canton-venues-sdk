@@ -1,7 +1,7 @@
 """The pricing page: the open API stays free, Pro and Data partner sit on top, and a request form.
 
 Open is what the site already gives everyone (the key-free API, MCP, SDK, quotes and checks). Pro
-($199 a month) and Data partner (from $3,999 a month) are paid on top; nothing in the open API moves
+($199 a month) and Data partner (price by agreement) are paid on top; nothing in the open API moves
 behind them, and venues cannot buy a place. The form posts to contact.py (``kind: "pricing"``), which
 keeps it and forwards it to the owner's Telegram.
 
@@ -25,21 +25,21 @@ CHECK = ('<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4 6.6 11.5
 
 # One column per tier: name, price, who it is for, the action, then what it adds to the one before.
 TIERS = [
-    {"id": "open", "name": "Open", "from": False, "price": "$0", "per": "",
+    {"id": "open", "name": "Open", "price": "$0", "per": "",
      "desc": "For anyone building on Canton market data.",
      "cta": ("quiet", "/build/", "Start with one call", ""),
      "plus": "Included",
      "items": ["JSON API, every five minutes", "No key, no sign-up", "MCP server and open‑source SDK",
                "Quotes and trade checks at any size", "Eight days of history",
                "The method behind every figure, on the site", "Free for any use, credit given"]},
-    {"id": "pro", "name": "Pro", "from": False, "price": "$199", "per": "a month",
+    {"id": "pro", "name": "Pro", "price": "$199", "per": "a month",
      "desc": "For research and backtests on Canton market history.",
      "cta": ("primary", "#request", "Request Pro", "pro"),
      "plus": "Everything in Open, plus",
      "items": ["Archive since 27 October 2026: every five‑minute snapshot, as daily files",
                "Daily trade counts and average trade size per venue",
                "Alerts on your own conditions, by webhook or Telegram", "Higher rate limits and email support"]},
-    {"id": "partner", "name": "Data partner", "from": True, "price": "$3,999", "per": "a month",
+    {"id": "partner", "name": "Data partner", "price": "By agreement", "per": "",
      "desc": "For data companies, oracles, desks and apps that resell or build on the data.",
      "cta": ("primary", "#request", "Talk to us", "partner"),
      "plus": "Everything in Pro, plus",
@@ -59,6 +59,7 @@ PAGE_CSS = """
 .tier h2 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: 0; }
 .tprice { display: flex; align-items: baseline; gap: 8px; margin: 16px 0 0; white-space: nowrap; }
 .tprice b { font-size: 48px; font-weight: 600; letter-spacing: -0.03em; line-height: 1; }
+.tprice .words { font-size: 32px; letter-spacing: -0.02em; line-height: 48px; }
 .tprice span { font-size: 14px; color: var(--text-2); font-weight: 500; }
 .tdesc { font-size: 15px; color: var(--text-2); margin: 14px 0 0; text-wrap: pretty; }
 .tcta { margin-top: 24px; }
@@ -137,12 +138,12 @@ FORM_JS = """
 def tier(t: dict) -> str:
     kind, href, label, plan = t["cta"]
     data = f' data-plan="{plan}"' if plan else ""
-    frm = "<span>from</span>" if t["from"] else ""
+    words = "" if t["price"].startswith("$") else ' class="words"'  # a phrase is set smaller than a figure
     per = f'<span>{e(t["per"])}</span>' if t["per"] else ""
     items = "".join(f"<li>{CHECK}<span>{e(i)}</span></li>" for i in t["items"])
     return f"""    <div class="tier" id="plan-{e(t['id'])}">
       <h2>{e(t['name'])}</h2>
-      <div class="tprice">{frm}<b>{e(t['price'])}</b>{per}</div>
+      <div class="tprice"><b{words}>{e(t['price'])}</b>{per}</div>
       <p class="tdesc">{e(t['desc'])}</p>
       <div class="tcta"><a class="{kind}" href="{e(href)}"{data}>{e(label)}</a></div>
       <div class="tlist"><p>{e(t['plus'])}</p><ul>{items}</ul></div>
@@ -161,13 +162,13 @@ def page(t: int) -> str:
   <section class="reqbox" id="request">
     <div class="reqtext">
       <h2>Request access</h2>
-      <p>Say which plan and what you run. We reply within a day with payment&nbsp;details.</p>
+      <p>Say which plan and what you run. We reply within a day with the price and payment&nbsp;details.</p>
     </div>
     <form class="form" id="reqform" novalidate>
       <fieldset><legend>Plan</legend>
         <div class="plans-pick">
           <label><input type="radio" name="plan" value="pro" checked> Pro <span>$199 a month</span></label>
-          <label><input type="radio" name="plan" value="partner"> Data partner <span>from $3,999 a month</span></label>
+          <label><input type="radio" name="plan" value="partner"> Data partner <span>by agreement</span></label>
         </div>
       </fieldset>
       <div class="two">
@@ -182,7 +183,7 @@ def page(t: int) -> str:
     html = _shell("Pricing: Canton market data, free and paid | Canton Venues",
                   "The open Canton Venues API stays free. Pro: every five-minute snapshot since 27 Oct 2026 and "
                   "daily trade counts, $199 a month. Data partner: use without credit, delivery in your "
-                  "format, an uptime target and notice of method changes, from $3,999 a month.",
+                  "format, an uptime target and notice of method changes, price by agreement.",
                   f"{SITE}/pricing/", None, body, t, FORM_JS)
     # the shared footer says every number "on this page" is in the API; prices are not
     html = html.replace("Every number on this page is in the open JSON API", "Every market number on this site is in the open JSON API", 1)

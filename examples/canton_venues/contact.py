@@ -35,7 +35,7 @@ log = logging.getLogger("contact")
 MAX_BODY = 16_000
 LIMITS = {"name": 120, "contact": 200, "message": 4000, "app": 120, "url": 300, "uses": 200, "line": 280,
           "wants": 200, "plan": 20}
-PLAN_NAMES = {"pro": "Pro, $199 a month", "partner": "Data partner, from $3,999 a month"}
+PLAN_NAMES = {"pro": "Pro, $199 a month", "partner": "Data partner, price by agreement"}
 # Telegram's sendMessage takes 1-4096 characters (Bot API docs, counted after entities are parsed; read
 # here as UTF-16 units, the stricter count). Until 30 Nov 2026 a longer message got a 400 and only a log
 # line: a filled register form comes to ~5,300 characters, a pricing request to ~4,400 (audit C-9). It
