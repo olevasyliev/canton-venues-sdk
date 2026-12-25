@@ -9,6 +9,11 @@ Environment=PYTHONUNBUFFERED=1
 Environment=VENUES_API_DIR=/var/www/canton-venues/api/v1
 # the collector's market archive, for check_trade and /check (market_archive.py)
 Environment=VENUES_STATE_DIR=/var/www/canton-venues-state
+# its call log, in a directory of its own (deploy.sh makes it, owned by canton-mcp)
+Environment=VENUES_CALL_LOG=/var/www/canton-venues-state/mcp/mcp-calls.jsonl
+# a user of its own since 25 Dec 2026: it owns nothing but the call log's directory and can read no key
+User=canton-mcp
+Group=canton-mcp
 ExecStart=/opt/canton-venues/.venv/bin/python mcp_server.py --http --host 127.0.0.1 --port 8097
 Restart=always
 RestartSec=10
@@ -17,12 +22,11 @@ CPUQuota=25%
 # Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. Internet-facing: it reads the web
 # root's API files and the market archive, and writes only its call log (mcp-calls.jsonl, rotated to
 # mcp-calls.jsonl.1 by a rename in the same directory, so the directory is writable, not just the
-# file). The web root, /opt (the .env, the venv, the releases) and the rest are read-only to it. A call
-# log in a directory of its own would narrow this to that directory (a change in mcp_server.py).
+# file). The web root, the records, /opt (the venv, the releases) and the rest are read-only to it.
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=-/var/www/canton-venues-state
+ReadWritePaths=-/var/www/canton-venues-state/mcp
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

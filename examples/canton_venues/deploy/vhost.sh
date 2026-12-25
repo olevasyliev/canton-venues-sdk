@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the repo's nginx vhost when its conf-version changes, and never leave the site without HTTPS.
 # Run on the server by deploy.sh, from the release being deployed:
-#   bash current/examples/canton_venues/deploy/vhost.sh cantonvenues.com canton.46-225-216-13.nip.io
+#   bash current/examples/canton_venues/deploy/vhost.sh cantonvenues.com
 #
 # Until 30 Nov 2026 deploy.sh installed the repo's port-80-only file, reloaded nginx, and only then ran
 # certbot to put the 443 blocks back: seconds without HTTPS on every conf-version bump, and none at all
@@ -13,7 +13,6 @@
 set -euo pipefail
 
 HOST="$1"
-OLD_HOST="$2"
 NEW="${VENUES_VHOST_NEW:-$(dirname "$0")/nginx.conf}"
 VHOST="${VENUES_VHOST:-/etc/nginx/sites-available/canton-venues}"
 LINK="${VENUES_VHOST_LINK:-/etc/nginx/sites-enabled/canton-venues}"
@@ -63,10 +62,8 @@ ln -sfn "$VHOST" "$LINK"
 nginx -t || fail "the new vhost does not pass nginx -t"
 certbot --nginx -d "$HOST" -d "www.$HOST" --keep-until-expiring --non-interactive --agree-tos \
   --register-unsafely-without-email --redirect || fail "certbot did not add TLS for $HOST"
-certbot --nginx -d "$OLD_HOST" --non-interactive --agree-tos --register-unsafely-without-email \
-  --reinstall --redirect || fail "certbot did not add TLS for $OLD_HOST"
 nginx -t || fail "the vhost as certbot left it does not pass nginx -t"
-# one 443 listener per server block of the repo's file (cantonvenues.com and the old host), or the
+# one 443 listener per server block of the repo's file, or the
 # site would answer on plain HTTP only
 blocks="$(grep -c '^server {' "$NEW")"
 tls="$(grep -cE '^[[:space:]]*listen[[:space:]]+443' "$VHOST" || true)"

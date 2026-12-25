@@ -108,8 +108,8 @@ def _location(*match: str) -> dict[str, list[str]]:
 
 
 def test_the_vhost_parses_and_its_version_moved_on():
-    assert CONF.splitlines()[0] == "# conf-version: 13"
-    assert len([w for w, _ in TREE if w == ["server"]]) == 2
+    assert CONF.splitlines()[0] == "# conf-version: 14"
+    assert len([w for w, _ in TREE if w == ["server"]]) == 1  # the old nip.io address stays with the old box (25 Dec 2026)
 
 
 def test_every_limit_counts_an_ipv4_address_or_an_ipv6_slash_64():
@@ -201,7 +201,7 @@ def _vhost(tmp_path: Path, previous: str | None = OLD_VHOST, **env: str):
                "VENUES_VHOST": str(vhost), "VENUES_VHOST_LINK": str(tmp_path / "enabled"),
                "VENUES_VHOST_PREV": str(tmp_path / "vhost.prev"),
                "VENUES_NGINX_ERRLOG": str(tmp_path / "error.log"), "VENUES_RELOAD_WAIT_S": "0", **env}
-    r = subprocess.run(["bash", str(DEPLOY / "vhost.sh"), "cantonvenues.com", "old.example"],
+    r = subprocess.run(["bash", str(DEPLOY / "vhost.sh"), "cantonvenues.com"],
                        capture_output=True, text=True, env=run_env, timeout=30)
     return r, vhost, log.read_text().splitlines()
 
@@ -210,14 +210,14 @@ def _vhost(tmp_path: Path, previous: str | None = OLD_VHOST, **env: str):
 def test_a_new_version_gets_tls_before_nginx_ever_reloads_it(tmp_path):
     r, vhost, calls = _vhost(tmp_path, CERTBOT_TLS="1")
     assert r.returncode == 0, r.stderr
-    assert vhost.read_text().startswith("# conf-version: 13") and vhost.read_text().count("listen 443 ssl;") == 2
-    assert [c.split()[0] for c in calls] == ["nginx", "certbot", "certbot", "nginx", "systemctl"]
+    assert vhost.read_text().startswith("# conf-version: 14") and vhost.read_text().count("listen 443 ssl;") == 1
+    assert [c.split()[0] for c in calls] == ["nginx", "certbot", "nginx", "systemctl"]
     assert calls[1].startswith("certbot --nginx -d cantonvenues.com -d www.cantonvenues.com")
-    assert calls[2].startswith("certbot --nginx -d old.example") and calls[-1] == "systemctl reload nginx"
+    assert calls[-1] == "systemctl reload nginx"
     assert (tmp_path / "vhost.prev").read_text() == OLD_VHOST
     # the same version again: nothing runs
     (tmp_path / "bin").rename(tmp_path / "bin0")
-    again = subprocess.run(["bash", str(DEPLOY / "vhost.sh"), "cantonvenues.com", "old.example"],
+    again = subprocess.run(["bash", str(DEPLOY / "vhost.sh"), "cantonvenues.com"],
                            capture_output=True, text=True, timeout=30,
                            env={**os.environ, "VENUES_VHOST": str(vhost)})
     assert again.returncode == 0 and again.stdout == ""
@@ -226,8 +226,8 @@ def test_a_new_version_gets_tls_before_nginx_ever_reloads_it(tmp_path):
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("env, why", [
     ({"CERTBOT_FAIL": "1"}, "certbot did not add TLS for cantonvenues.com"),
-    ({}, "certbot left 0 IPv4 443 listener(s) for 2 server block(s)"),
-    ({"NGINX_FAIL_IF": "conf-version: 13"}, "the new vhost does not pass nginx -t"),
+    ({}, "certbot left 0 IPv4 443 listener(s) for 1 server block(s)"),
+    ({"NGINX_FAIL_IF": "conf-version: 14"}, "the new vhost does not pass nginx -t"),
 ])
 def test_a_failed_install_puts_the_working_vhost_back_and_exits_1(tmp_path, env, why):
     r, vhost, calls = _vhost(tmp_path, **env)
@@ -244,7 +244,7 @@ def test_a_reload_the_running_nginx_refuses_puts_the_working_vhost_back(tmp_path
     """30 Nov 2026, conf-version 12: nginx -t passed, the master refused the reload (a zone's key had
     changed) and kept the old config, and the script said it was live."""
     (tmp_path / "error.log").write_text("2026/11/01 00:00:00 [emerg] 1#1: an old one\n")
-    r, vhost, calls = _vhost(tmp_path, CERTBOT_TLS="1", RELOAD_REFUSED_IF="conf-version: 13")
+    r, vhost, calls = _vhost(tmp_path, CERTBOT_TLS="1", RELOAD_REFUSED_IF="conf-version: 14")
     assert r.returncode == 1 and "nginx refused the new config on reload" in r.stderr
     assert "previously it used" in r.stderr and vhost.read_text() == OLD_VHOST
     assert calls[-2:] == ["nginx -t", "systemctl reload nginx"]
@@ -259,7 +259,7 @@ def test_deploy_runs_the_vhost_script_and_makes_what_the_units_need():
     sh = (DEPLOY / "deploy.sh").read_text()
     assert subprocess.run(["bash", "-n", str(DEPLOY / "deploy.sh")]).returncode == 0
     assert subprocess.run(["bash", "-n", str(DEPLOY / "vhost.sh")]).returncode == 0
-    assert "bash current/examples/canton_venues/deploy/vhost.sh $HOST $OLD_HOST" in sh
+    assert "bash current/examples/canton_venues/deploy/vhost.sh $HOST\n" in sh
     code = [x for x in sh.splitlines() if not x.lstrip().startswith("#")]
     assert not any("certbot" in x or "reload nginx" in x for x in code)  # both live in vhost.sh now
     assert "mkdir -p /var/www/canton-venues-state" in sh
@@ -286,7 +286,7 @@ HARDENING = {"NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectSystem": "st
              "RestrictSUIDSGID": "yes", "SystemCallFilter": "~@mount"}
 WEB, STATE = "/var/www/canton-venues", "/var/www/canton-venues-state"
 RW = {"canton-venues.service": {WEB, STATE},
-      "canton-venues-mcp.service": {STATE},
+      "canton-venues-mcp.service": {STATE + "/mcp"},  # 25 Dec 2026: its call log's directory only
       "canton-venues-contact.service": {"/opt/canton-venues/contact.jsonl"},
       "canton-venues-study.service": {WEB, STATE},
       "canton-venues-weekly.service": {WEB, STATE},
@@ -298,6 +298,10 @@ RW = {"canton-venues.service": {WEB, STATE},
       "canton-venues-xauto.service": {STATE, "/opt/canton-venues/x"}}  # 14 Dec 2026
 
 
+# the services strangers reach run as users of their own, with no key but what they need (25 Dec 2026)
+OWN_USER = {"canton-venues-mcp.service": ["canton-mcp"], "canton-venues-contact.service": ["canton-contact"]}
+
+
 def _writes(unit: dict[str, list[str]]) -> set[str]:
     """What each script writes, read off its ExecStart (the code says where: collect.py, weekly.py and
     spread_study.py's Collector put records in <out>-state; the others write their --api, --state, --log)."""
@@ -306,7 +310,7 @@ def _writes(unit: dict[str, list[str]]) -> set[str]:
     opt = {a: b for a, b in zip(args, args[1:]) if a.startswith("--")}
     if script == "mcp_server.py":
         env = dict(e.split("=", 1) for e in unit["Environment"])
-        return {env["VENUES_STATE_DIR"] + "/mcp-calls.jsonl", env["VENUES_STATE_DIR"] + "/mcp-calls.jsonl.1"}
+        return {env["VENUES_CALL_LOG"], env["VENUES_CALL_LOG"] + ".1"}
     if script in ("collect.py", "weekly.py", "spread_study.py"):
         return {opt["--out"] + "/api/v1/x.json", opt["--out"] + "-state/x.json"}
     if script == "quotecheck.py":
@@ -332,7 +336,8 @@ def test_every_service_is_hardened_and_can_write_what_its_code_writes(name):
     unit = _unit(name)
     for k, v in HARDENING.items():
         assert unit.get(k) == [v], (name, k)
-    assert "MemoryDenyWriteExecute" not in unit and "User" not in unit  # neither breaks a start
+    assert "MemoryDenyWriteExecute" not in unit  # it breaks a start
+    assert unit.get("User") == OWN_USER.get(name)
     (rw,) = unit["ReadWritePaths"]
     paths = rw.split()
     assert all(p.startswith("-/") for p in paths), "a missing path must never stop the start"
@@ -342,11 +347,18 @@ def test_every_service_is_hardened_and_can_write_what_its_code_writes(name):
         assert any(target == p or target.startswith(p + "/") for p in paths), (name, target)
 
 
-def test_the_contact_unit_names_the_follow_up_and_the_collector_stops_in_time():
-    text = (DEPLOY / "canton-venues-contact.service").read_text()
-    head = text.split("[Unit]")[0]
-    assert "User=canton-contact" in head and "contact.env" in head
-    assert "TELEGRAM_BOT_TOKEN and CONTACT_CHAT_ID only" in head and "canton-mcp" in head
+def test_the_public_services_hold_no_key_they_do_not_need():
+    contact, mcp = _unit("canton-venues-contact.service"), _unit("canton-venues-mcp.service")
+    assert contact["EnvironmentFile"] == ["-/opt/canton-venues/contact.env"]
+    assert "EnvironmentFile" not in mcp
+    sh = (DEPLOY / "deploy.sh").read_text()
+    assert "grep -E '^(TELEGRAM_BOT_TOKEN|CONTACT_CHAT_ID)=' /opt/canton-venues/.env > /opt/canton-venues/contact.env" in sh
+    assert "useradd --system --no-create-home --shell /usr/sbin/nologin" in sh
+    assert "chown canton-contact:canton-contact /opt/canton-venues/contact.jsonl" in sh
+    assert "install -d -o canton-mcp -g canton-mcp -m 750 /var/www/canton-venues-state/mcp" in sh
+
+
+def test_the_collector_stops_in_time():
     assert _unit("canton-venues.service")["TimeoutStopSec"] == ["20"]
     assert int(_unit("canton-venues-watchdog.service")["TimeoutStartSec"][0]) >= 120
 

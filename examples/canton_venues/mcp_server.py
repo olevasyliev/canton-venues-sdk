@@ -69,7 +69,9 @@ Symbol = Annotated[str, Field(description="Token symbol as Canton DEXes name it,
 
 # one JSON line per tool call and per client handshake, in the state directory (never served): which tool,
 # which client software, from where, when, and whether it answered. Arguments are not kept
-CALL_LOG = Path(STATE_DIR) / "mcp-calls.jsonl" if STATE_DIR else None
+# VENUES_CALL_LOG puts it in a directory of its own, the only place the service's user may write (25 Dec 2026)
+CALL_LOG = (Path(os.environ["VENUES_CALL_LOG"]) if os.environ.get("VENUES_CALL_LOG")
+            else Path(STATE_DIR) / "mcp-calls.jsonl" if STATE_DIR else None)
 # 30 Nov 2026: a client name or tool name of any length went into the log, ~1 MB a request with no rate
 # limit, so an anonymous client could fill the disk. Each is cut to LOG_FIELD_MAX characters, control
 # characters out, and past LOG_MAX_BYTES the file moves to mcp-calls.jsonl.1 (the one before it goes)

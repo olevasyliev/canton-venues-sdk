@@ -6,7 +6,6 @@ set -euo pipefail
 
 SERVER="${VENUES_SERVER:-root@46.225.216.13}"
 HOST="cantonvenues.com"
-OLD_HOST="canton.46-225-216-13.nip.io"
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SHA="$(git -C "$REPO" rev-parse --short "${1:-HEAD}")"
 
@@ -52,12 +51,24 @@ ssh "$SERVER" "
   mkdir -p /var/www/canton-venues-state
   mkdir -p -m 700 /opt/canton-venues/x
   test -e /opt/canton-venues/contact.jsonl || install -m 600 /dev/null /opt/canton-venues/contact.jsonl
+  # the two services strangers reach run as users of their own, each owning its one log (25 Dec 2026)
+  for u in canton-mcp canton-contact; do id \$u >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin \$u; done
+  chown canton-contact:canton-contact /opt/canton-venues/contact.jsonl
+  install -d -o canton-mcp -g canton-mcp -m 750 /var/www/canton-venues-state/mcp
+  for f in mcp-calls.jsonl mcp-calls.jsonl.1; do
+    test -e /var/www/canton-venues-state/\$f && test ! -e /var/www/canton-venues-state/mcp/\$f && mv /var/www/canton-venues-state/\$f /var/www/canton-venues-state/mcp/
+  done || true
+  chown -R canton-mcp:canton-mcp /var/www/canton-venues-state/mcp
+  # the contact form gets the bot's token and the owner's chat, none of the other keys
+  umask 077
+  grep -E '^(TELEGRAM_BOT_TOKEN|CONTACT_CHAT_ID)=' /opt/canton-venues/.env > /opt/canton-venues/contact.env || true
+  umask 022
   # the release is read-only to the hardened services, so Python could not cache its bytecode there and
   # would compile collect.py and the rest on every start and every timer run: compiled once here
   /opt/canton-venues/.venv/bin/python -m compileall -q current/examples/canton_venues >/dev/null || true
   # (re)install the vhost only when the repo's conf-version changes; certbot then adds TLS. vhost.sh
   # keeps the working config live until certbot is done and puts it back if anything fails (exit 1)
-  bash current/examples/canton_venues/deploy/vhost.sh $HOST $OLD_HOST
+  bash current/examples/canton_venues/deploy/vhost.sh $HOST
   systemctl daemon-reload
   systemctl enable canton-venues canton-venues-mcp canton-venues-contact >/dev/null 2>&1
   # the study timer is enabled once and never restarted here: it only writes spreads.json
