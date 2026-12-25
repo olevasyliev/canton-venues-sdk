@@ -4,7 +4,7 @@
 # Prints no secrets: the server's .env stays on the server and nothing here reads it.
 set -euo pipefail
 
-SERVER="${VENUES_SERVER:-root@46.225.216.13}"
+SERVER="${VENUES_SERVER:-root@2.30.144.239}"
 HOST="cantonvenues.com"
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SHA="$(git -C "$REPO" rev-parse --short "${1:-HEAD}")"
