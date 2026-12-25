@@ -1,7 +1,7 @@
 """One post on X outside the weekly schedule: a video or a picture, its text, and an optional first reply (the
 link: X charges more for a post that carries one). For announcements; a timer posts it later, e.g.
 
-    systemd-run --on-calendar='2026-12-16 11:30:00 UTC' --unit=canton-venues-xone-claude \\
+    systemd-run --on-calendar='2026-12-16 11:30:00 UTC' --unit=canton-venues-xone-claude --uid=canton-venues --gid=canton-venues \\
       --property=EnvironmentFile=/opt/canton-venues/.env \\
       --working-directory=/opt/canton-venues/current/examples/canton_venues \\
       /opt/canton-venues/.venv/bin/python xone.py --media /var/www/canton-venues/demo/<film>.mp4 --text '...' --reply '...'

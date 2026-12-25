@@ -9,6 +9,9 @@ WorkingDirectory=/opt/canton-venues/current/examples/canton_venues
 Environment=PYTHONUNBUFFERED=1
 # TELEGRAM_BOT_TOKEN and CONTACT_CHAT_ID (the owner's chat with @cantonvenuesbot), as contact.py (chmod 600)
 EnvironmentFile=-/opt/canton-venues/.env
+# not root since 25 Dec 2026: the user that owns the web root, the records and the X sign-in (deploy.sh)
+User=canton-venues
+Group=canton-venues
 ExecStart=/opt/canton-venues/.venv/bin/python crosscheck.py --published /var/www/canton-venues/venues/published.json --weekly /var/www/canton-venues/api/v1/weekly.json --summary /var/www/canton-venues/api/v1/summary.json --state /var/www/canton-venues-state/crosscheck.json
 TimeoutStartSec=600
 MemoryMax=100M

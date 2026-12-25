@@ -47,18 +47,22 @@ ssh "$SERVER" "
     current/examples/canton_venues/deploy/canton-venues-selfcheck.service current/examples/canton_venues/deploy/canton-venues-selfcheck.timer \
     current/examples/canton_venues/deploy/canton-venues-xauto.service current/examples/canton_venues/deploy/canton-venues-xauto.timer /etc/systemd/system/
   # the units' ReadWritePaths (30 Nov 2026) name these: a hardened service cannot create them itself,
-  # so they are made here when missing (never truncated, never re-owned)
+  # so they are made here when missing (never truncated)
   mkdir -p /var/www/canton-venues-state
   mkdir -p -m 700 /opt/canton-venues/x
   test -e /opt/canton-venues/contact.jsonl || install -m 600 /dev/null /opt/canton-venues/contact.jsonl
-  # the two services strangers reach run as users of their own, each owning its one log (25 Dec 2026)
-  for u in canton-mcp canton-contact; do id \$u >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin \$u; done
+  # nothing runs as root (25 Dec 2026): canton-venues collects, checks and posts; the two services
+  # strangers reach have users of their own, each owning its one log and holding none of the keys
+  for u in canton-venues canton-mcp canton-contact; do id \$u >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin \$u; done
   chown canton-contact:canton-contact /opt/canton-venues/contact.jsonl
   install -d -o canton-mcp -g canton-mcp -m 750 /var/www/canton-venues-state/mcp
   for f in mcp-calls.jsonl mcp-calls.jsonl.1; do
     test -e /var/www/canton-venues-state/\$f && test ! -e /var/www/canton-venues-state/mcp/\$f && mv /var/www/canton-venues-state/\$f /var/www/canton-venues-state/mcp/
   done || true
   chown -R canton-mcp:canton-mcp /var/www/canton-venues-state/mcp
+  # what this script and the pages above wrote as root goes to the user whose services rewrite it
+  chown -R canton-venues:canton-venues /var/www/canton-venues /opt/canton-venues/x
+  find /var/www/canton-venues-state -path /var/www/canton-venues-state/mcp -prune -o -exec chown -h canton-venues:canton-venues {} +
   # the contact form gets the bot's token and the owner's chat, none of the other keys
   umask 077
   grep -E '^(TELEGRAM_BOT_TOKEN|CONTACT_CHAT_ID)=' /opt/canton-venues/.env > /opt/canton-venues/contact.env || true

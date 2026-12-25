@@ -9,6 +9,9 @@ WorkingDirectory=/opt/canton-venues/current/examples/canton_venues
 Environment=PYTHONUNBUFFERED=1
 # ARKIV_PRIVATE_KEY: a testnet-only key that pays gas in testnet GLM; ARKIV_ACCESS_KEY (optional): an Arkiv Hub key for the RPC (chmod 600)
 EnvironmentFile=-/opt/canton-venues/.env
+# not root since 25 Dec 2026: the user that owns the web root, the records and the X sign-in (deploy.sh)
+User=canton-venues
+Group=canton-venues
 ExecStart=/opt/canton-venues/.venv/bin/python arkiv_log.py --api /var/www/canton-venues/api/v1
 TimeoutStartSec=300
 MemoryMax=150M

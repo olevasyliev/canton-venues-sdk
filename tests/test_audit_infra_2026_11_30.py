@@ -299,7 +299,7 @@ RW = {"canton-venues.service": {WEB, STATE},
 
 
 # the services strangers reach run as users of their own, with no key but what they need (25 Dec 2026)
-OWN_USER = {"canton-venues-mcp.service": ["canton-mcp"], "canton-venues-contact.service": ["canton-contact"]}
+OWN_USER = {"canton-venues-mcp.service": ["canton-mcp"], "canton-venues-contact.service": ["canton-contact"]}  # the rest: canton-venues
 
 
 def _writes(unit: dict[str, list[str]]) -> set[str]:
@@ -337,7 +337,7 @@ def test_every_service_is_hardened_and_can_write_what_its_code_writes(name):
     for k, v in HARDENING.items():
         assert unit.get(k) == [v], (name, k)
     assert "MemoryDenyWriteExecute" not in unit  # it breaks a start
-    assert unit.get("User") == OWN_USER.get(name)
+    assert unit.get("User") == OWN_USER.get(name, ["canton-venues"])  # none as root
     (rw,) = unit["ReadWritePaths"]
     paths = rw.split()
     assert all(p.startswith("-/") for p in paths), "a missing path must never stop the start"
@@ -356,6 +356,8 @@ def test_the_public_services_hold_no_key_they_do_not_need():
     assert "useradd --system --no-create-home --shell /usr/sbin/nologin" in sh
     assert "chown canton-contact:canton-contact /opt/canton-venues/contact.jsonl" in sh
     assert "install -d -o canton-mcp -g canton-mcp -m 750 /var/www/canton-venues-state/mcp" in sh
+    # the pages are written by root during a deploy, so they are handed over after the last of them
+    assert sh.index("about_page.py --out") < sh.index("chown -R canton-venues:canton-venues /var/www/canton-venues /opt/canton-venues/x")
 
 
 def test_the_collector_stops_in_time():

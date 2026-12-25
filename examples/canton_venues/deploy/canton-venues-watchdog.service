@@ -11,6 +11,9 @@ Environment=PYTHONUNBUFFERED=1
 # WATCHDOG_DISK, WATCHDOG_MCP, WATCHDOG_FILES, WATCHDOG_UNITS=0 there (or Environment= here) turn
 # off that check of the box (watchdog.py, 30 Nov 2026)
 EnvironmentFile=-/opt/canton-venues/.env
+# not root since 25 Dec 2026: the user that owns the web root, the records and the X sign-in (deploy.sh)
+User=canton-venues
+Group=canton-venues
 ExecStart=/opt/canton-venues/.venv/bin/python watchdog.py --state /var/www/canton-venues-state/watchdog.json --alive /var/www/canton-venues/api/v1/alive.json
 # 30 Nov 2026: the box's checks add a 10 s probe, a systemctl call and up to a few more messages at
 # 15 s each when Telegram is slow; past this the run is killed and marked failed

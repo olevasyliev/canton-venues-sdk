@@ -9,6 +9,9 @@ WorkingDirectory=/opt/canton-venues/current/examples/canton_venues
 Environment=PYTHONUNBUFFERED=1
 # TEMPLE_API_KEY, so the study sees Temple's books too (chmod 600)
 EnvironmentFile=-/opt/canton-venues/.env
+# not root since 25 Dec 2026: the user that owns the web root, the records and the X sign-in (deploy.sh)
+User=canton-venues
+Group=canton-venues
 ExecStart=/opt/canton-venues/.venv/bin/python spread_study.py --out /var/www/canton-venues --duration 3600 --interval 20
 TimeoutStartSec=5400
 MemoryMax=300M

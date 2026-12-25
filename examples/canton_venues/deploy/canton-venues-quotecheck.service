@@ -10,6 +10,9 @@ Environment=PYTHONUNBUFFERED=1
 # TELEGRAM_BOT_TOKEN and CONTACT_CHAT_ID as crosscheck.py; CANTEX_OPERATOR_KEY and CANTEX_TRADING_KEY
 # (our Cantex account, quote calls only) when present (chmod 600)
 EnvironmentFile=-/opt/canton-venues/.env
+# not root since 25 Dec 2026: the user that owns the web root, the records and the X sign-in (deploy.sh)
+User=canton-venues
+Group=canton-venues
 ExecStart=/opt/canton-venues/.venv/bin/python quotecheck.py --api /var/www/canton-venues/api/v1 --state /var/www/canton-venues-state
 TimeoutStartSec=900
 MemoryMax=150M
