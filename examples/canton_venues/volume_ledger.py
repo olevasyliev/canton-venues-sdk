@@ -55,6 +55,9 @@ NOTES = {"pool-party": "Pool Party's own 24-hour headline and the outside record
                        "swap; our reading counts the CC side of swaps in its CC pools only, so it reads lower "
                        "by design."}
 OUTSIDE_FINAL_S = 6 * 3600  # the aggregator's point for a closed day is final this long after (weekly.final_after)
+# venues the outside record cannot read, from this day on: DefiLlama adds up Rocky's 24h ticker, which broke
+# on 28 Oct 2026, and has since given Rocky $0 to $2,826 a day against $130K to $400K by its candles
+OUTSIDE_BROKEN = {"rocky": 1793145600}
 READING_WINDOW_S = 3600     # our first reading within this of 00:00 UTC stands for the day that closed
 COUNTS_FILE = "volume_counts.json"  # in the state directory, beside the web root
 ON_REQUEST = ("Trade counts and the average trade size per venue and day (Temple also per market) are "
@@ -79,6 +82,11 @@ def readings(hist: dict, slug: str, column: str = "spot_volume") -> dict[int, fl
     return out
 
 
+def outside_broken(slug: str, t: int) -> bool:
+    """Whether the outside record of the day from ``t`` is no figure for this venue (``OUTSIDE_BROKEN``)."""
+    return slug in OUTSIDE_BROKEN and t >= OUTSIDE_BROKEN[slug]
+
+
 def _daily(hist: dict, slug: str) -> tuple[str | None, dict[int, float]]:
     """(its source, each closed day's final point) from venue_history's daily series, leaving out a
     stuck aggregator day (equal to the day before to the cent)."""
@@ -90,7 +98,7 @@ def _daily(hist: dict, slug: str) -> tuple[str | None, dict[int, float]]:
         if not v or v <= 0:
             continue
         stuck = round(v, 2) == round(points.get(t - DAY) or 0, 2)
-        if source == "defillama" and (stuck or read < t + DAY + OUTSIDE_FINAL_S):
+        if source == "defillama" and (stuck or outside_broken(slug, t) or read < t + DAY + OUTSIDE_FINAL_S):
             continue
         # 30 Nov 2026: Tradecraft's history read before the day closed holds a partial last hour; the
         # weekly card counts it only from a read after the close (weekly.final_after), and so does this

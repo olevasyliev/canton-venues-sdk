@@ -546,6 +546,7 @@ class Collector:
         self.exit_worst = exit_cost.WorstRecord(self.state / "exit_worst.json")
         # per-venue daily volume and our hourly readings, for the venue pages' charts (venue_history.py)
         self.vhist = load_json(self.api / "venue_history.json", {})
+        venue_history.drop_misread(self.vhist)
         # weekly/days.json (the venues' own day records) and api/v1/volume.json (the volume ledger), both
         # written by weekly.py, as last read with their mtimes: the venue pages' Overview reads them every
         # tick (``_file_record``)
@@ -845,12 +846,16 @@ class Collector:
         filling), and each market's last close. Its 24h ticker fell from $1.45M to $740 between 08:02 and
         08:59 UTC on 2026-10-28 while the candles matched its trades, and on 2026-11-30 it read 0 on every
         market and left out CC-USDCX and CBTC-USDM1; a market whose candles fail or come back empty has no
-        candle figure (never $0), and ``_rocky_spot`` falls back to a ticker figure above 0, else unknown."""
+        candle figure (never $0), and ``_rocky_spot`` falls back to a ticker figure above 0, else unknown.
+        A market with an hour Rocky did not count (``RockyAdapter.uncounted``, from 25 Dec 2026 17:00 UTC on
+        every dollar book: published as less each hour, then $0.00) is unknown until that hour leaves the
+        day; its ticker is the same counter and does not stand in."""
         rocky = await self._venue("rocky")
         if rocky is None:
             return
         got: dict[str, Decimal] = {}
         last: dict[str, Decimal] = {}
+        uncounted: list[str] = []
 
         async def read() -> None:  # one market after another; what is read before the limit stands
             for s in [mk.symbol for mk in await rocky.markets()]:
@@ -865,15 +870,20 @@ class Collector:
                     else:
                         log.warning("rocky candles %s: none returned", s)
                     continue
-                got[s] = sum((c["quote_volume"] for c in candles), Decimal(0))
+                if any(RockyAdapter.uncounted(c) for c in candles):
+                    uncounted.append(s)
+                else:
+                    got[s] = sum((c["quote_volume"] for c in candles), Decimal(0))
                 if candles[-1].get("close"):
                     last[s] = candles[-1]["close"]
         try:
             await _within(read(), SLOW_PART_S, "rocky candles")
         except Exception as exc:  # noqa: BLE001
             log.warning("rocky candles: %r", exc)
-        if got:
-            self.rocky_candles = {"t": int(time.time()), "markets": got, "last": last}
+        if uncounted:
+            log.warning("rocky: hours with trades it did not count, no 24h figure for %s", ", ".join(uncounted))
+        if got or uncounted:
+            self.rocky_candles = {"t": int(time.time()), "markets": got, "last": last, "uncounted": uncounted}
 
     @staticmethod
     async def _rocky_untraded(rocky, symbol: str) -> bool:
@@ -1049,6 +1059,7 @@ class Collector:
         fresh = time.time() - self.rocky_candles.get("t", 0) <= VOLUME_MAX_AGE_S
         candles = self.rocky_candles.get("markets", {}) if fresh else {}
         closes = self.rocky_candles.get("last", {}) if fresh else {}
+        uncounted = self.rocky_candles.get("uncounted", ())  # at any age: the ticker is the same counter
         for mk in markets:  # volume over every book, a CBTC-quoted one through the CBTC price
             t, quote, k = tickers.get(mk.symbol), m.key(mk.quote), m.key(mk.base)
             q_usd = quote_usd.get(quote) or (Decimal(str(out[quote]["price_usd"])) if quote in out else None)
@@ -1067,7 +1078,7 @@ class Collector:
                 continue
             if mk.symbol in candles:  # its own candles
                 turnover = candles[mk.symbol]
-            elif t is not None and t.turnover_24h:  # else the ticker, only a figure above 0
+            elif t is not None and t.turnover_24h and mk.symbol not in uncounted:  # else the ticker, above 0
                 turnover = t.turnover_24h
             else:
                 unknown.append(mk.symbol)

@@ -37,6 +37,10 @@ KEEP_MARKET_DAYS = 120  # one value per market and day: Tradecraft alone has ~50
 READING_WINDOW_S = 3600
 HOURLY_STEP_S = 3300  # a tick every five minutes: one sample per hour, give or take a tick
 FIGURES = ("spot_volume", "tvl", "perp_volume", "open_interest")
+# hourly samples known to be wrong, (venue, figure, from, to) in unix time: a gap, never a figure. Rocky's
+# candles counted no trade from 25 Dec 2026 17:00 UTC while its trades went on, so our sum of its last 24
+# hours lost an hour of volume every hour, down to $0.00 on 26 Dec 19:42 (RockyAdapter.uncounted)
+MISREAD = (("rocky", "spot_volume", 1798218000, 1798329600),)
 # DefiLlama protocol name -> our venue slug (venue_pages.LLAMA_NAMES, by row id)
 LLAMA_SLUG = {"Temple": "temple", "Cantex": "cantex", "Rocky Exchange Spot": "rocky", "Pool Party": "pool-party"}
 SOURCES = {"defillama": "DefiLlama's Canton DEX list", "tradecraft": "Tradecraft's own volume history"}
@@ -190,6 +194,19 @@ def record_market_readings(state: dict, now: int, markets: dict[str, dict]) -> l
         set_market_days(state, slug, "venue_24h", {day: vals}, now)
         done.append(slug)
     return done
+
+
+def drop_misread(state: dict) -> int:
+    """Blank the hourly samples of ``MISREAD`` in ``state``. Returns how many held a figure."""
+    h = state.get("hourly") or {}
+    n = 0
+    for slug, figure, start, end in MISREAD:
+        col = ((h.get("venues") or {}).get(slug) or {}).get(figure) or []
+        for i, t in enumerate((h.get("t") or [])[:len(col)]):
+            if start <= t < end and col[i] is not None:
+                col[i] = None
+                n += 1
+    return n
 
 
 def total_change(state: dict, now: int, figure: str = "spot_volume") -> float | None:

@@ -193,12 +193,13 @@ class RockyAdapter(MarketDataAdapter):
         return sorted(trades, key=lambda t: t.timestamp, reverse=True)
 
     async def volume_candles(self, symbol: str, interval: str = "1h", limit: int = 24) -> list[dict]:
-        """Oldest first, one per ``interval``: its open time (unix seconds), quote volume, trade count and
-        close price. An empty list is no data, not a zero: the caller decides (an empty answer read as $0
+        """Oldest first, one per ``interval``: its open time (unix seconds), quote volume, trade count, high,
+        low and close price. An empty list is no data, not a zero: the caller decides (an empty answer read as $0
         published Rocky's market at $0 traded; adapters audit, 30 Nov 2026).
 
         On 2026-10-28 the 24h ticker fell to $327 on CBTC-USDCX while its 1h and 1d klines still matched
-        ``/trades`` exactly (23-28 Oct), so volume is read here, not from the ticker.
+        ``/trades`` exactly (23-28 Oct), so volume is read here, not from the ticker. From 2026-12-25 17:00
+        UTC new candles stopped counting too (``uncounted``).
         """
         raw = await self._get("/klines", {"symbol": symbol, "interval": interval, "limit": limit})
         if not isinstance(raw, list):  # None too: a perp route's empty body is no candle series
@@ -207,10 +208,19 @@ class RockyAdapter(MarketDataAdapter):
         for k in raw:
             try:  # one candle that will not parse is left out, not the whole series
                 out.append({"t": int(k[0]) // 1000, "quote_volume": to_decimal(k[7]), "trades": int(k[8]),
-                            "close": to_decimal(k[4])})
+                            "high": _maybe(k[2]), "low": _maybe(k[3]), "close": to_decimal(k[4])})
             except (IndexError, TypeError, ValueError, ArithmeticError) as exc:
                 log.warning("rocky: candle skipped: %r", exc)
         return sorted(out, key=lambda c: c["t"])
+
+    @staticmethod
+    def uncounted(candle: dict) -> bool:
+        """Whether a candle's price moved while it counts no trade: Rocky's counter was not counting, and
+        its 0 is no figure. On 2026-12-25 every candle opened after 16:00 UTC kept its prices and read 0
+        volume and 0 trades while ``/trades`` went on (CBTC-USDCX: 1,000 trades in 40 minutes). Before
+        that, no hour without a trade had moved on its 12 dollar, CBTC and CHYPE books (up to 1,000 hours each)."""
+        high, low = candle.get("high"), candle.get("low")
+        return candle["trades"] == 0 and high is not None and low is not None and high != low
 
     async def funding_history(self, symbol: str, limit: int = 50) -> list[FundingRate]:
         if self.market_type == SPOT:

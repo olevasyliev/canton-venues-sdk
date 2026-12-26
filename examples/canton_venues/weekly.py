@@ -137,7 +137,9 @@ def own_day(get, slug: str, t: int) -> dict:
 def rocky_day(get, t: int) -> dict:
     """Rocky's day from its own 1d candle of every spot book it lists and the ones it delisted
     (``ROCKY_PAST``): dollar-quoted books at $1, a CBTC-quoted one at that day's CBTC-USDCX average.
-    Any book that does not answer fails the day, which is read again on the next run."""
+    Any book that does not answer fails the day, which is read again on the next run, and so does a book
+    whose price moved over the day with no trade counted: Rocky's candles of 26 Dec 2026 read 0 on every
+    dollar book while they traded (RockyAdapter.uncounted)."""
     if t < ROCKY_DAY_FROM:
         raise ValueError("Rocky's candles are its record from 20 Oct 2026 only")
     listed = [s["symbol"] for s in (_get_twice(get, f"{ROCKY}/exchangeInfo", {}) or {}).get("symbols") or []]
@@ -159,6 +161,8 @@ def rocky_day(get, t: int) -> dict:
             if float(c[7]):
                 raise ValueError(f"{sym}: no dollar value for its quote")
             continue
+        if int(c[8]) == 0 and float(c[2]) != float(c[3]):
+            raise ValueError(f"{sym}: its price moved and no trade was counted")
         markets[sym] = float(c[7]) * rate
         usd += markets[sym]
         trades += int(c[8])
@@ -271,6 +275,8 @@ def day_figures(hist: dict, days_cache: dict, slug: str) -> tuple[dict[int, tupl
         # $690,821 for both 18 and 19 Oct 2026, while Rocky's API answered nobody, so a day equal to
         # the one before to the cent is no figure (the venue is then left out, never filled in)
         if source == "defillama" and v and round(v, 2) == round(points.get(t - DAY) or 0, 2):
+            continue
+        if source == "defillama" and volume_ledger.outside_broken(slug, t):
             continue
         if v and v > 0:
             if read >= int(t) + DAY + final_after(source):
