@@ -39,8 +39,9 @@ HOURLY_STEP_S = 3300  # a tick every five minutes: one sample per hour, give or 
 FIGURES = ("spot_volume", "tvl", "perp_volume", "open_interest")
 # hourly samples known to be wrong, (venue, figure, from, to) in unix time: a gap, never a figure. Rocky's
 # candles counted no trade from 25 Dec 2026 17:00 UTC while its trades went on, so our sum of its last 24
-# hours lost an hour of volume every hour, down to $0.00 on 26 Dec 19:42 (RockyAdapter.uncounted)
-MISREAD = (("rocky", "spot_volume", 1798218000, 1798329600),)
+# hours lost an hour of volume every hour, down to $0.00 on 26 Dec 19:42 (RockyAdapter.uncounted). To 27 Dec
+# 20:00 UTC: the hour from 26 Dec 20:00 was not counted either and is in every 24-hour sum until then
+MISREAD = (("rocky", "spot_volume", 1798218000, 1798401600),)
 # DefiLlama protocol name -> our venue slug (venue_pages.LLAMA_NAMES, by row id)
 LLAMA_SLUG = {"Temple": "temple", "Cantex": "cantex", "Rocky Exchange Spot": "rocky", "Pool Party": "pool-party"}
 SOURCES = {"defillama": "DefiLlama's Canton DEX list", "tradecraft": "Tradecraft's own volume history"}
