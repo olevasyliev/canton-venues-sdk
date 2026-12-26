@@ -834,17 +834,18 @@ class Collector:
 
     async def _tc_v7_volume(self) -> None:
         """Tradecraft's 24h volume per V7 pool, one call for all of them (its route went live on 26 Dec 2026), kept
-        apart from the V4 pools' so each ages on its own: V7 unread leaves the V4 total standing, marked."""
+        apart from the V4 pools' so each ages on its own: V7 unread leaves the V4 total standing, marked. A pool
+        the venue says it cannot value (no windows) is an answer: its volume is unknown, the others' stand."""
         read = getattr(self.tradecraft, "v7_volumes_usd", None)
         if read is None:
             return
         try:
-            got = {i: float(v["1d"]) for i, v in (await _within(read(), READ_S, "tradecraft v7 volume")).items()
-                   if v.get("1d") is not None}
+            read_now = await _within(read(), READ_S, "tradecraft v7 volume")
+            got = {i: float(v["1d"]) for i, v in read_now.items() if v.get("1d") is not None}
         except Exception as exc:  # noqa: BLE001
             log.warning("tradecraft v7 volume: %r", exc)
             return  # the last read stands for its hour
-        vols, missing = self._volume_seen("tc7", got, [p.pool_id for p in self.tc_v7])
+        vols, missing = self._volume_seen("tc7", got, [p.pool_id for p in self.tc_v7 if read_now.get(p.pool_id) != {}])
         for i in missing:
             log.warning("tradecraft v7 volume: none for %s", i)
         if vols:

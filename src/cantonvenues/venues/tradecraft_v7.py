@@ -152,7 +152,7 @@ def parse_pool(row: dict, ticks: tuple[tuple[int, Decimal], ...]) -> Concentrate
     source = row.get("operatorFeeSource") or {}
     extra, in_a = ZERO, False
     if source.get("tag") == "OperatorFeeSingleInstrument":
-        value = source["Value"]
+        value = source["Value"] if "Value" in source else source["value"]  # the API writes one, its docs the other
         charged = Instrument(admin=value["instrument"]["admin"], id=value["instrument"]["id"])
         if charged not in (a, b):
             raise VenueRequestError(f"v7 pool {row['ammId']}: its operator fee is in neither of its tokens")
@@ -192,15 +192,17 @@ class TradecraftV7:
     async def volumes_usd(self) -> dict[str, dict[str, Decimal | None]]:
         """Traded volume in USD per pool id by lookback window ("1d" the last 24 hours), as the venue counts it
         (``/v7/volume``, live since 26 Dec 2026): every pool it lists, the V4 routes' figures not among them. A
-        figure that is no number, or below 0, is None."""
+        figure that is no number, or below 0, is None. A pool the venue cannot value (its docs: ``volumeUsd`` is
+        null when neither token has a USD rate) has no windows, and costs no other pool its figure."""
         raw = await self._get("/v7/volume")
         if not isinstance(raw, list):
             raise VenueRequestError(f"unexpected /v7/volume response: {str(raw)[:200]}")
         out: dict[str, dict[str, Decimal | None]] = {}
         for row in raw:
-            if not isinstance(row, dict) or not isinstance(row.get("volumeUsd"), dict) or "ammId" not in row:
+            if (not isinstance(row, dict) or "ammId" not in row or "volumeUsd" not in row
+                    or not isinstance(row["volumeUsd"], dict | None)):
                 raise VenueRequestError(f"unexpected /v7/volume row: {str(row)[:200]}")
-            out[row["ammId"]] = {w: _volume(v) for w, v in row["volumeUsd"].items()}
+            out[row["ammId"]] = {w: _volume(v) for w, v in (row["volumeUsd"] or {}).items()}
         return out
 
     async def quote(self, sell: str, buy: str, amount: Decimal) -> dict:

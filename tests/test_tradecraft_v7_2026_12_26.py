@@ -106,11 +106,19 @@ def test_a_pool_caught_between_two_states_is_asked_again_and_left_out_when_it_st
     assert len(got) == 7 and [i.split(" #")[0] for i in failed] == ["TC SOLx/cXAU"]
 
 
+def test_the_operator_fee_reads_under_either_spelling():
+    i = next(i for i, r in ROWS.items() if (r["operatorFeeSource"] or {}).get("tag") == "OperatorFeeSingleInstrument" and i in POOLS)
+    source = ROWS[i]["operatorFeeSource"]
+    documented = {"tag": source["tag"], "value": source["Value"]}
+    assert parse_pool(ROWS[i] | {"operatorFeeSource": documented}, POOLS[i].ticks) == POOLS[i]
+
+
 def test_a_fee_shape_never_seen_is_refused_not_guessed():
     i = next(iter(POOLS))
     ticks = POOLS[i].ticks
-    for change in ({"operatorFeeSource": {"tag": "OperatorFeeOther"}}, {"orderFee": "1.0"}):
-        with pytest.raises(VenueRequestError):
+    for change in ({"operatorFeeSource": {"tag": "OperatorFeeOther"}}, {"orderFee": "1.0"},
+                   {"orderFee": {"instrument1Amount": "0.1", "instrument2Amount": "0"}}):  # the documented shape
+        with pytest.raises((VenueRequestError, ArithmeticError)):
             parse_pool(ROWS[i] | change, ticks)
 
 
@@ -207,6 +215,10 @@ def test_a_failed_or_partial_v7_read_never_passes_for_a_fresh_one(tmp_path):
     c.tradecraft = _Venue(v7_volumes_usd={"TC CNTN/USDCx #1 CL7": {"1d": D(6)}, "TC CC/CBTC #1 CL7": {"1d": D(0)}})
     asyncio.run(c._tc_v7_volume())
     assert c.sources.pop("tc_v7_volume") >= time.time() - 5
+    c.vol_seen["tc7"].clear()  # a pool Tradecraft cannot value is an answer: unknown itself, the others stand
+    c.tradecraft = _Venue(v7_volumes_usd={"TC CNTN/USDCx #1 CL7": {"1d": D(6)}, "TC CC/CBTC #1 CL7": {}})
+    asyncio.run(c._tc_v7_volume())
+    assert c.sources.pop("tc_v7_volume") >= time.time() - 5 and c.slow["tc_v7_volume"] == {"TC CNTN/USDCx #1 CL7": 6.0}
 
     class Down:
         async def v7_volumes_usd(self):
@@ -230,7 +242,9 @@ def test_the_venues_answer_reads_as_dollars_and_no_number_is_none():
     assert float(sum(v["1d"] for v in got.values())) == pytest.approx(71685.68, abs=0.01)
     odd = asyncio.run(TradecraftV7(Api([{"ammId": "x", "volumeUsd": {"1d": None, "2d": -1, "3d": "n/a", "7d": "2.5"}}])).volumes_usd())
     assert odd == {"x": {"1d": None, "2d": None, "3d": None, "7d": D("2.5")}}
-    for bad in ({"error": "x"}, [{"ammId": "x"}], ["x"]):
+    unrated = asyncio.run(TradecraftV7(Api([{"ammId": "x", "volumeUsd": None}, {"ammId": "y", "volumeUsd": {"1d": 3}}])).volumes_usd())
+    assert unrated == {"x": {}, "y": {"1d": D(3)}}
+    for bad in ({"error": "x"}, [{"ammId": "x"}], ["x"], [{"ammId": "x", "volumeUsd": 5}]):
         with pytest.raises(VenueRequestError):
             asyncio.run(TradecraftV7(Api(bad)).volumes_usd())
 
