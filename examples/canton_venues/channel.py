@@ -108,6 +108,8 @@ def checked_venues(check: dict | None, now: float, down: set[str] | frozenset = 
     if not check or now - check.get("t", 0) > CHECK_MAX_AGE_S:
         return set()
     ok = {v for v, s in (check.get("venues") or {}).items() if s.get("status") == "ok"}
+    if "tradecraft_v7" in (check.get("venues") or {}):  # one venue to a reader: both its kinds of pool must agree
+        ok = ok - {"tradecraft_v7"} if "tradecraft_v7" in ok else ok - {"tradecraft"}
     return (ok | BOOK_VENUES) - set(down) if {"tradecraft", "cantex"} - set(down) <= ok else set()
 
 

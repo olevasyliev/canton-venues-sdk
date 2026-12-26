@@ -733,6 +733,9 @@ def _markets(pools: dict, exit_view: bool = False) -> dict[str, list[dict]]:
         out.setdefault(o.get("venue"), []).append({"kind": "pool", "a": o.get("a"), "b": o.get("b"), "ra": o.get("ra"),
                                                   "rb": o.get("rb"), "formula": o.get("formula"), "fee": o.get("fee"),
                                                   "usd": o.get("usd"), "name": f"{o.get('a')}/{o.get('b')}"})
+    for o in pools.get("cl_pools") or []:
+        out.setdefault(o.get("venue"), []).append({"kind": "cl", "a": o.get("a"), "b": o.get("b"), "pool": o,
+                                                  "usd": o.get("usd"), "name": o.get("pair")})
     return out
 
 
@@ -897,11 +900,12 @@ def _book_depth_1pct(b: dict) -> float | None:
     return d * float(b.get("quote_usd") or 1)
 
 
-def _venue_depths(pools: dict, lp: dict, venues: dict | None = None) -> tuple[dict, dict, dict, dict]:
+def _venue_depths(pools: dict, lp: dict, venues: dict | None = None, usd: dict | None = None) -> tuple[dict, dict, dict, dict]:
     """Per venue row id: dollars within 1% of mid (books and pools), markets, markets with $1K or more
     within 1% of mid, and the figure its by-token bar splits (book depth plus pool reserves). The rule of
     1 Dec 2026, as the Overview has it: a pool not trading has no depth and is not deep, and a venue's
-    book markets we do not read (in its 24h report, ``venues``) count among its markets."""
+    book markets we do not read (in its 24h report, ``venues``) count among its markets. ``usd`` is each
+    token's price, which values a V7 pool's depth."""
     depth: dict[str, float] = {}
     n: dict[str, int] = {}
     k1: dict[str, int] = {}
@@ -916,12 +920,16 @@ def _venue_depths(pools: dict, lp: dict, venues: dict | None = None) -> tuple[di
             read.setdefault(v, set()).add(b.get("symbol"))
             depth[v], n[v], k1[v] = depth.get(v, 0.0) + d, n.get(v, 0) + 1, k1.get(v, 0) + (d >= 1000)
             whole[v] = whole.get(v, 0.0) + d
+    cl = {(o.get("venue"), str(o.get("pair")).upper()): o for o in pools.get("cl_pools") or []}
     for kind in ("pools", "unpriced_pools", "other_pools"):
         for p in lp.get(kind) or []:
             if p.get("tvl_usd") is None:
                 continue
             v, tvl = p.get("venue"), float(p["tvl_usd"])
             d = 0.0 if p.get("not_trading_since") else tvl * AMM_1PCT
+            if d and p.get("version"):  # a V7 pool's depth is not a share of what it holds
+                o = cl.get((v, str(p.get("pair")).upper()))
+                d = cl_depth_1pct(o, (usd or {}).get(o["b"])) if o else float(p.get("depth_1pct_usd") or 0)
             depth[v], n[v], k1[v] = depth.get(v, 0.0) + d, n.get(v, 0) + 1, k1.get(v, 0) + (d >= 1000)
             whole[v] = whole.get(v, 0.0) + tvl
     for row in (venues or {}).get("venues") or []:
@@ -1000,7 +1008,9 @@ def check_overview(s: dict) -> Result:
         return d if isinstance(d, dict) and "_unreadable" not in d and _t(d) == t else None
 
     pools, lp, perps = this_tick("pools"), this_tick("lp"), this_tick("perps")
-    depths = _venue_depths(pools, lp, v) if pools is not None and lp is not None else None
+    tokens = this_tick("tokens")
+    usd = {x.get("key"): x.get("price_usd") for x in (tokens or {}).get("tokens") or []}
+    depths = _venue_depths(pools, lp, v, usd | {"CC": (pools or {}).get("cc_usd")}) if pools is not None and lp is not None else None
     if depths is None:
         r.skip("pools.json or lp.json is not of the venue table's tick: the Overview's depth not checked")
     failed = set(((s.get("summary") or {}) if isinstance(s.get("summary"), dict) else {}).get("sections_failed") or [])
@@ -1170,8 +1180,90 @@ def walk_buy(asks: list, spend: Decimal, fee: Decimal) -> Decimal | None:
     return None
 
 
+# Tradecraft's V7 pools (26 Dec 2026): liquidity that differs by price range. Worked out here as one
+# constant-product pool per range (virtual reserves L/s and L*s), where the site adds up square roots.
+
+def _cl_segments(o: dict, sell_a: bool) -> list[tuple[Decimal, Decimal, Decimal]]:
+    """The way the price moves when ``sell_a`` goes in: per range (virtual reserve in, virtual reserve out,
+    the most it takes after fees), nearest the price first."""
+    s0 = _D(o["sqrt_price"])
+    base = CTX.sqrt(Decimal("1.0001"))
+    ticks = sorted((int(t), _D(n)) for t, n in o["ticks"])
+    segs, active = [], Decimal(0)
+    for (t, net), (t2, _) in zip(ticks, ticks[1:]):
+        active = CTX.add(active, net)
+        lo, hi = CTX.power(base, t), CTX.power(base, t2)
+        if active <= 0 or (hi <= s0 if not sell_a else lo >= s0):
+            continue
+        s = max(lo, min(hi, s0))
+        x, y = CTX.divide(active, s), CTX.multiply(active, s)
+        end = lo if sell_a else hi
+        segs.append((x, y, CTX.subtract(CTX.divide(active, end), x)) if sell_a
+                    else (y, x, CTX.subtract(CTX.multiply(active, end), y)))
+    return segs[::-1] if sell_a else segs
+
+
+def _cl_fees(o: dict, sell_a: bool) -> tuple[Decimal, Decimal]:
+    """(what is kept of the input, what is kept of the output): the swap fee is on the input, the extra
+    fee on whichever side its token is."""
+    extra = 1 - _D(o.get("extra_fee") or 0)
+    on_input = o.get("extra_fee_in") == (o["a"] if sell_a else o["b"])
+    return CTX.multiply(1 - _D(o["fee"]), extra if on_input else 1), Decimal(1) if on_input else extra
+
+
+def cl_take(o: dict, frm: str, amount: Decimal) -> tuple[Decimal, Decimal]:
+    """(how much of ``amount`` the pool takes, what comes out)."""
+    sell_a = frm == o["a"]
+    keep_in, keep_out = _cl_fees(o, sell_a)
+    left, got = CTX.multiply(amount, keep_in), Decimal(0)
+    for rin, rout, most in _cl_segments(o, sell_a):
+        n = min(left, most)
+        got = CTX.add(got, CTX.divide(CTX.multiply(rout, n), CTX.add(rin, n)))
+        left = CTX.subtract(left, n)
+        if left <= 0:
+            return amount, CTX.multiply(got, keep_out)
+    # filled in part: the extra fee is charged on top of what went in, not inside it
+    used = CTX.divide(CTX.subtract(CTX.multiply(amount, keep_in), left), 1 - _D(o["fee"]))
+    on_top = 1 + _D(o.get("extra_fee") or 0) if keep_out == 1 else Decimal(1)
+    return CTX.multiply(used, on_top), CTX.multiply(got, keep_out)
+
+
+def cl_needs(o: dict, frm: str, out: Decimal) -> Decimal | None:
+    """What the pool needs from ``frm`` to give ``out``; None when it cannot."""
+    sell_a = frm == o["a"]
+    keep_in, keep_out = _cl_fees(o, sell_a)
+    left, need = CTX.divide(out, keep_out), Decimal(0)
+    for rin, rout, most in _cl_segments(o, sell_a):
+        gives = CTX.divide(CTX.multiply(rout, most), CTX.add(rin, most))
+        if left <= gives:
+            need = CTX.add(need, CTX.divide(CTX.multiply(left, rin), CTX.subtract(rout, left)))
+            return CTX.divide(need, keep_in)
+        left, need = CTX.subtract(left, gives), CTX.add(need, most)
+    return None
+
+
+def cl_depth_1pct(o: dict, b_usd: float | None = None) -> float:
+    """Dollars such a pool trades within 1% of its price, both ways: what is paid in to move it that far,
+    token a at the pool's own price. ``b_usd`` prices token b; without it, ``usd`` over what it holds."""
+    s0 = float(o["sqrt_price"])
+    paid = 0.0
+    for sell_a in (True, False):
+        stop = math.sqrt(1.01) * (1 / s0 if sell_a else s0)  # the root of the price of what comes out, 1% up
+        for rin, rout, most in _cl_segments(o, sell_a):
+            liq = math.sqrt(float(rin) * float(rout))
+            at = float(rin) / liq
+            paid += liq * max(0.0, min(at + float(most) / liq, stop) - at) * (s0 * s0 if sell_a else 1.0)
+    if b_usd:
+        return paid * float(b_usd)
+    held = float(o["holds_a"]) * s0 * s0 + float(o["holds_b"])
+    return paid * float(o["usd"]) / held if held else 0.0
+
+
 def swap(m: dict, frm: str, amount: Decimal) -> Decimal | None:
     """One market, from ``frm`` to its other token."""
+    if m["kind"] == "cl":
+        took, got = cl_take(m["pool"], frm, amount)
+        return got if took >= amount else None
     if m["kind"] == "book":
         b, fee = m["book"], _D(m["book"].get("fee") or 0)
         return walk_sell(b.get("bids") or [], amount, fee) if frm == m["a"] else walk_buy(b.get("asks") or [], amount, fee)
@@ -1235,7 +1327,9 @@ def fill_buy(asks: list, spend: Decimal, fee: Decimal) -> tuple[Decimal, Decimal
 
 
 def take(m: dict, frm: str, amount: Decimal) -> tuple[Decimal, Decimal | None]:
-    """(how much of ``amount`` one market takes from ``frm``, what comes out): a pool takes all of it."""
+    """(how much of ``amount`` one market takes from ``frm``, what comes out): a V4 pool takes all of it."""
+    if m["kind"] == "cl":
+        return cl_take(m["pool"], frm, amount)
     if m["kind"] == "book":
         b, fee = m["book"], _D(m["book"].get("fee") or 0)
         return fill_sell(b.get("bids") or [], amount, fee) if frm == m["a"] else fill_buy(b.get("asks") or [], amount, fee)
@@ -1245,6 +1339,8 @@ def take(m: dict, frm: str, amount: Decimal) -> tuple[Decimal, Decimal | None]:
 def needs(m: dict, frm: str, out: Decimal) -> Decimal | None:
     """What one market needs from ``frm`` to give exactly ``out``: its walk or formula inverted. None
     when it cannot give that much."""
+    if m["kind"] == "cl":
+        return cl_needs(m["pool"], frm, out)
     if m["kind"] == "book":
         b, fee = m["book"], _D(m["book"].get("fee") or 0)
         gross, acc, need = CTX.divide(out, 1 - fee), Decimal(0), Decimal(0)

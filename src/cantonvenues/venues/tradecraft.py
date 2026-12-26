@@ -292,6 +292,11 @@ class TradecraftAdapter(PoolDataAdapter):
             pools.append(Pool(contract_id=state.amm_id, token_a=inst_a, token_b=inst_b))
         return pools
 
+    async def v7_pools(self) -> tuple[list, list[str]]:
+        """The V7 pools (concentrated liquidity, their own routes): ``tradecraft_v7.TradecraftV7.pools``."""
+        from .tradecraft_v7 import TradecraftV7
+        return await TradecraftV7(self).pools()
+
     async def _instruments_for(self, token_a: str, token_b: str) -> tuple[Instrument, Instrument]:
         cached_a, cached_b = self._instruments.get(token_a), self._instruments.get(token_b)
         if cached_a is not None and cached_b is not None:

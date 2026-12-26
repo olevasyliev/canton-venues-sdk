@@ -33,6 +33,7 @@ import html
 import json
 import logging
 import math
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -182,6 +183,7 @@ def tkey(sym: str) -> str:
 
 def split_market(symbol: str) -> tuple[str, str] | None:
     """(base key, quote key) of a market or pool name: "CBTC/USDCx", "CBTC-USDCX", "CC/tf-usdt"."""
+    symbol = symbol.removesuffix(" V7")  # Tradecraft's V7 pool of a pair, listed beside its V4 pool
     for sep in ("/", "-"):
         if sep in symbol:
             a, b = symbol.rsplit(sep, 1) if sep == "-" else symbol.split(sep, 1)
@@ -307,10 +309,12 @@ def _pool_cost(out, r_in: float, r_out: float, usd_side: float) -> tuple[float |
 def pool_entry(kind: str, row: dict, found: tuple | None, price: dict, cc_usd: float | None) -> dict:
     """One pool's card figures: lp.json's row (liquidity, 24h volume, fee, not trading) and, when
     pools.json carries them, its reserves, its price against ours, price impact and cost of $1K."""
-    a, _, b = row["pair"].partition("/")
+    a, _, b = row["pair"].removesuffix(" V7").partition("/")
     liq = float(row["tvl_usd"])
     p = {"pair": row["pair"], "a": a, "b": b, "ka": tkey(a), "kb": tkey(b), "kind": kind, "liq": liq,
-         "depth1": liq * AMM, "fee": _f(row.get("fee")), "vol24": _f(row.get("volume_24h_usd")),
+         # a V7 pool's depth is its liquidity near the price, not a share of what it holds (lp.json says it)
+         "depth1": liq * AMM if row.get("depth_1pct_usd") is None else float(row["depth_1pct_usd"]),
+         "version": row.get("version"), "fee": _f(row.get("fee")), "vol24": _f(row.get("volume_24h_usd")),
          "since": row.get("not_trading_since"), "res": None, "gap_bps": None, "gap_ref": None,
          "impact_bps": None, "cost_sell_bps": None, "cost_buy_bps": None, "line": None, "sides_usd": None}
     if found is None:
@@ -344,6 +348,8 @@ def pool_entry(kind: str, row: dict, found: tuple | None, price: dict, cc_usd: f
         p["sides_usd"] = (side_usd, tok_usd if tok_usd else side_usd, tok_usd is not None)
         return p
     ka, kb = p["ka"], p["kb"]
+    if fk == "cl":
+        return _cl_entry(p, m.cl_from_json(j), j, price)
     ra, rb = float(j["ra"]), float(j["rb"])
     if tkey(j.get("a", "")) != ka:  # pools.json lists the pair the other way round
         ra, rb = rb, ra
@@ -366,6 +372,34 @@ def pool_entry(kind: str, row: dict, found: tuple | None, price: dict, cc_usd: f
     return p
 
 
+def _cl_entry(p: dict, pool, j: dict, price: dict) -> dict:
+    """A V7 pool's card: its price and fee, what it holds, and $1K priced through its ranges."""
+    a, b, ka, kb = p["a"], p["b"], p["ka"], p["kb"]
+    ha, hb = (float(x) for x in pool.holdings)
+    mid = float(pool.mid)  # b per a
+    p["fee"] = float(pool.fee + pool.extra_fee)
+    p["res"] = ((ha, a), (hb, b))
+    p["line"] = f"1 {a} = {amount(mid)} {b}"
+    a_usd = price.get(ka) or (price[kb] * mid if price.get(kb) else None)
+    if not a_usd:
+        return p
+
+    def cost(a_in: bool) -> tuple[float | None, float | None]:
+        amt = Decimal(str(TRADE_USD / (a_usd if a_in else a_usd / mid)))
+        fair = float(amt) * (mid if a_in else 1 / mid)
+        got = float(pool.out(a_in, amt))
+        if not got:  # it holds less than the trade needs
+            return None, None
+        whole = float(replace(pool, fee=Decimal(0), extra_fee=Decimal(0)).out(a_in, amt))
+        return ((1 - whole / fair) * 1e4 if whole else None), (1 - got / fair) * 1e4
+    p["impact_bps"], p["cost_sell_bps"] = cost(True)
+    _, p["cost_buy_bps"] = cost(False)
+    if price.get(ka) and price.get(kb):
+        p["gap_bps"], p["gap_ref"] = (mid * price[kb] / price[ka] - 1) * 1e4, f"our {a} price"
+    p["sides_usd"] = (ha * a_usd, hb * a_usd / mid, bool(price.get(ka) and price.get(kb)))
+    return p
+
+
 def venue_pools(data: dict, price: dict, cc_usd: float | None) -> dict[str, list[dict]]:
     """Every pool of every venue, largest first: lp.json's CC pools, the CC pools it reads but cannot
     price, and its pools of two other tokens (those it cannot value are in no total, so not here)."""
@@ -377,6 +411,7 @@ def venue_pools(data: dict, price: dict, cc_usd: float | None) -> dict[str, list
             found[(v, frozenset({"CC", tkey(key)}))] = ("cc", j)
     for o in pools_doc.get("other_pools") or []:
         found[(o.get("venue"), frozenset({tkey(o.get("a", "")), tkey(o.get("b", ""))}))] = ("other", o)
+    v7 = {(o.get("venue"), tkey(o.get("pair", ""))): ("cl", o) for o in pools_doc.get("cl_pools") or []}
     out: dict[str, list[dict]] = {}
     for kind, rows in (("cc", lp.get("pools")), ("unpriced", lp.get("unpriced_pools")), ("other", lp.get("other_pools"))):
         for r in rows or []:
@@ -384,6 +419,8 @@ def venue_pools(data: dict, price: dict, cc_usd: float | None) -> dict[str, list
                 continue
             sides = split_market(r["pair"])
             hit = found.get((r.get("venue"), frozenset(sides))) if sides and kind != "unpriced" else None
+            if r.get("version"):  # never its V4 namesake's reserves
+                hit = v7.get((r.get("venue"), tkey(r["pair"])))
             try:  # one pool whose reserves will not price keeps its lp.json figures and loses only those
                 p = pool_entry(kind, r, hit, price, cc_usd)
             except Exception:  # noqa: BLE001
@@ -865,6 +902,8 @@ def pool_card(p: dict, ctx: dict, tok: dict, vol_none: str) -> str:
     imp = f"<dd>{e(bp(p['impact_bps']))}</dd>" if p["impact_bps"] is not None else none
     cost = (f"<dd>{cost_html(p['cost_buy_bps'], p['cost_sell_bps'])}</dd>"
             if p["cost_sell_bps"] is not None or p["cost_buy_bps"] is not None else none)
+    if p.get("version"):
+        vol_none = "not published yet"
     vol = f'<dd>{e(money(p["vol24"]))}</dd>' if p["vol24"] is not None else f'<dd class="none">{e(vol_none)}</dd>'
     return f"""<article class="mcard{' nt' if nt else ''}">
   <header>{marks}<b>{e(p["pair"])}</b>{flag}</header>
@@ -1038,6 +1077,8 @@ def _volume_note(f: dict, row: dict) -> str:
     name = f["name"]
     note = {"usd": f"as {name} reports it", "cc": f"{name}'s CC volume at our CC price",
             "cc_leg": "the CC side of its CC pools", "quote": "its books' quote-token turnover"}.get(basis, "converted by us")
+    if row.get("volume_scope"):
+        note += f", {row['volume_scope']}"
     if row.get("volume_partial"):
         n = len(row.get("volume_missing_markets") or [])
         note += f", without {n} market{'' if n == 1 else 's'}" if n else ", some markets missing"
@@ -1539,6 +1580,12 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
         out.append("Depth within 1%: what moves each pool&#x27;s price 1% up plus what moves it 1% down, from its "
                    "reserves: the same measure as an order book&#x27;s bids and asks within 1%, so pools and books "
                    "compare. A pool not trading has none.")
+        if any(p.get("version") for p in pools):
+            out.append(f"V7: {name}&#x27;s concentrated-liquidity pools, listed beside the V4 pool of the same pair. Each "
+                       "holds different liquidity at different prices, read range by range every five minutes; reserves "
+                       "are both sides at our prices, uncollected fees left out. A V7 pool can run out: a size it cannot "
+                       f"take whole has no cost here. {name} does not publish V7 volume yet, so its 24h volume is its V4 "
+                       "pools&#x27; alone. Its V7 quotes state no network fee; our own trades were on V4.")
         out.append(f"Price impact and cost of a $1K trade: priced on the pool&#x27;s reserves with {name}&#x27;s own "
                    f"formula, against the pool&#x27;s own mid. {e(_network_fee_line(rid, f['name'], 'swap'))}")
         out.append("The bar on a pool card: its two sides at our prices, even when the pool&#x27;s price is ours. "

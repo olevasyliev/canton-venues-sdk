@@ -185,8 +185,8 @@ def mark_not_trading(c: Collector, books: dict, listed: set[tuple[str, str]]) ->
             if (v, f"CC/{p.token}") in listed:
                 c.still[(v, k)] = {"pair": f"CC/{p.token}"}
     for o in c.other_pools:
-        if (o["venue"], f"{o['a']}/{o['b']}") in listed:
-            o["still"] = {"pair": f"{o['a']}/{o['b']}"}
+        if (o["venue"], f"{o['a']}/{o['b']}{o['tag']}") in listed:
+            o["still"] = {"pair": f"{o['a']}/{o['b']}{o['tag']}"}
     return sorted([f"{v} {s['pair']}" for (v, _), s in c.still.items()]
                   + [f"{o['venue']} {o['still']['pair']}" for o in c.other_pools if o.get("still")])
 
@@ -199,6 +199,9 @@ async def sample(c: Collector) -> dict:
     cx = await c.cantex.pool_states()
     tc = await _or_empty(c.tradecraft.pool_states(), "tradecraft pools", unread, "tradecraft")
     tcp = await _or_empty(c.tradecraft.pools(), "tradecraft instruments", unread, "tradecraft") if tc else []
+    read_v7 = getattr(c.tradecraft, "v7_pools", None)
+    v7 = await _or_empty(read_v7(), "tradecraft v7 pools", unread, "tradecraft") if tc and read_v7 else []
+    c.tc_v7 = v7[0] if v7 else []
     books = c._books(cx, tc, tcp, Decimal("0.9"))
     await c._reserve_venues(books, cx)
     left_out = mark_not_trading(c, books, not_trading(c))

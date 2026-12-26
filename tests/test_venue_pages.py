@@ -420,7 +420,8 @@ def test_an_unpriced_cc_pool_still_counts_from_its_cc_side():
 
 def test_volume_is_labelled_as_the_venue_reports_it_only_when_it_reports_dollars():
     f = vp.facts(data())
-    assert vp.volume_note("temple", 0.12) == vp.volume_note("tradecraft", 0.12) == "as the venue reports it"
+    assert vp.volume_note("temple", 0.12) == "as the venue reports it"
+    assert vp.volume_note("tradecraft", 0.12) == "as the venue reports it, V4 pools only"
     assert vp.volume_note("poolparty", 0.1177) == "CC side at $0.1177 per CC"
     assert vp.volume_note("cantex", 0.1177) == "CC volume at $0.1177 per CC"
     assert vp.volume_note("rocky", 0.12) == "quote-token turnover"

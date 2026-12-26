@@ -59,6 +59,7 @@ log = logging.getLogger("quotecheck")
 
 SIZES_USD = (100, 1_000, 10_000)
 MIN_POOL_USD = 20_000   # a pool this deep or more is checked (twice its CC side)
+V7_SHARES = (Decimal("0.001"), Decimal("0.01"), Decimal("0.1"))  # of what a V7 pool holds (``_tradecraft_v7``)
 GAP_BP = Decimal(1)     # ours and the venue's agree to the last digit when the math is the same
 MAX_POOLS = 12          # per venue, the deepest first
 REPEATS = 2             # the same trade off its venue's quote this many checks in a row is told
@@ -117,6 +118,49 @@ async def _tradecraft(cc_usd: Decimal) -> list[dict]:
             q = await a.quote_symbols(amount, m.CC if sell_cc else tok, tok if sell_cc else m.CC)
             return q.returned_amount, None
         return await _check("tradecraft", read, quote, "tradecraft", cc_usd)
+    finally:
+        await a.close()
+
+
+async def _tradecraft_v7() -> list[dict]:
+    """Tradecraft's V7 pools against its V7 quotes, each asked both ways at 0.1%, 1% and 10% of what it
+    holds of the token bought: these pools pair tokens other than CC, whose dollar price this check does
+    not read. ``size_usd`` is None. A gap is asked again on the pool read again, as in ``_check``."""
+    from cantonvenues.core.models import to_decimal
+    from cantonvenues.venues.tradecraft_v7 import TradecraftV7
+    a = TradecraftAdapter()
+    await a.connect()
+    try:
+        v7 = TradecraftV7(a)
+        pools, unread = await v7.pools()
+        if unread:
+            raise ValueError(f"{len(unread)} V7 pools would not read")
+        rows = []
+        for pool in pools:
+            for a_in in (True, False):
+                sell, buy = (pool.a.id, pool.b.id) if a_in else (pool.b.id, pool.a.id)
+                for share in V7_SHARES:
+                    # the pool's other side at its price: an amount it can take, whatever its ranges
+                    held = pool.holdings[1] / pool.mid if a_in else pool.holdings[0] * pool.mid
+                    amount = (held * share).quantize(Decimal("1e-10"))
+                    if amount <= 0:
+                        continue
+                    theirs = to_decimal((await v7.quote(sell, buy, amount))["credit"])
+                    ours, moved = pool.fill(a_in, amount)[1], False
+                    gap = _gap_bp(ours, theirs)
+                    if gap is None or abs(gap) > GAP_BP:
+                        now = {p.pool_id: p for p in (await v7.pools())[0]}.get(pool.pool_id)
+                        if now is not None:
+                            theirs = to_decimal((await v7.quote(sell, buy, amount))["credit"])
+                            ours, moved = now.fill(a_in, amount)[1], now != pool
+                            gap, pool = _gap_bp(ours, theirs), now
+                    name = [m.CC if x == "Amulet" else x for x in (sell, buy)]
+                    rows.append({"venue": "tradecraft_v7", "trade": f"{name[0]}->{name[1]} V7", "size_usd": None,
+                                 "share": float(share), "amount_in": float(amount), "ours": float(ours), "venue_quote": float(theirs),
+                                 "gap_bp": None if gap is None else round(gap, 4),
+                                 **({"pool_moved": True} if moved else {}),
+                                 "ok": gap is not None and abs(gap) <= GAP_BP})
+        return rows
     finally:
         await a.close()
 
@@ -267,7 +311,7 @@ def oneswap_fees(rows: list[dict]) -> dict[str, Decimal]:
 def summarise(rows: list[dict], failed: dict[str, str], fees: dict[str, Decimal], now: int,
               os_fees: dict[str, Decimal] | None = None) -> dict:
     venues = {}
-    for v in ("tradecraft", "cantex", "oneswap"):
+    for v in ("tradecraft", "tradecraft_v7", "cantex", "oneswap"):
         vr = [r for r in rows if r["venue"] == v]
         if v in failed:
             venues[v] = {"status": "not checked", "why": failed[v]}
@@ -286,12 +330,17 @@ def summarise(rows: list[dict], failed: dict[str, str], fees: dict[str, Decimal]
             "venues": venues, "rows": rows}
 
 
+def _said(r: dict) -> str:
+    """A checked trade in words; a V7 pool's is a share of the pool, so its amount says the size."""
+    return f"{r['trade']} ${r['size_usd']:,}" if r["size_usd"] is not None else f"{r['trade']} {r['amount_in']:.6g}"
+
+
 def _failure(v: str, s: dict, rows: list[dict]) -> str | None:
     """What failed for venue ``v`` in one check; None when it passed or is unchecked by setup."""
     if s.get("status") == "gap":
         bad = [r for r in rows if r["venue"] == v and not r["ok"]]
         return (f"{v}: {len(bad)} of {s['checked']} trades off the venue's own quote, largest "
-                f"{s['max_gap_bp']:.1f} bp (" + html.escape(", ".join(f"{r['trade']} ${r['size_usd']:,}"
+                f"{s['max_gap_bp']:.1f} bp (" + html.escape(", ".join(_said(r)
                                                                     for r in bad[:4])) + ")")
     if s.get("status") == "not checked" and s.get("why") not in (NO_KEYS, NO_ONESWAP_KEY):  # by setup
         return f"{v}: not checked ({html.escape(s.get('why', ''))})"
@@ -299,7 +348,7 @@ def _failure(v: str, s: dict, rows: list[dict]) -> str | None:
 
 
 def _trade(r: dict) -> str:
-    return f"{r['venue']}|{r['trade']}|{r['size_usd']}"
+    return f"{r['venue']}|{r['trade']}|{r['size_usd'] if r['size_usd'] is not None else r.get('share')}"
 
 
 def alerts(record: dict, prev: dict) -> tuple[str | None, dict]:
@@ -330,7 +379,7 @@ def alerts(record: dict, prev: dict) -> tuple[str | None, dict]:
                 r["gap_bp"] is not None for r in held) else 0.0
             lines.append(f"{v}: {len(held)} of {s['checked']} trades off the venue's own quote {REPEATS} checks "
                          f"in a row, largest {worst:.1f} bp ("
-                         + html.escape(", ".join(f"{r['trade']} ${r['size_usd']:,}" for r in held[:4])) + ")")
+                         + html.escape(", ".join(_said(r) for r in held[:4])) + ")")
             told.add(v)
             gaps = True
         elif v in told and s.get("status") == "ok":
@@ -364,6 +413,10 @@ async def run(api: Path, state: Path, dry: bool) -> dict:
         rows += await _twice("tradecraft", lambda: _tradecraft(cc_usd))
     except Exception as exc:  # noqa: BLE001
         failed["tradecraft"] = _why(exc)
+    try:  # its V7 pools, on their own: their quotes failing says nothing about the V4 pools
+        rows += await _twice("tradecraft_v7", _tradecraft_v7)
+    except Exception as exc:  # noqa: BLE001
+        failed["tradecraft_v7"] = _why(exc)
     if os.getenv("CANTEX_OPERATOR_KEY"):
         try:
             got, fees = await _twice("cantex", lambda: _cantex(cc_usd))

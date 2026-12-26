@@ -879,6 +879,10 @@ def venue_hops(raw: dict) -> dict[str, list[Hop]]:
         usd = Decimal(str(o["usd"])) if o.get("usd") is not None else None
         hops.setdefault(o["venue"], []).append(
             Hop(o["venue"], o["a"], o["b"], rb / ra, FORMULAS[o["formula"]](ra, rb, Decimal(o["fee"])), usd=usd))
+    for o in raw.get("cl_pools") or []:
+        p = cl_from_json(o)
+        usd = Decimal(str(o["usd"])) if o.get("usd") is not None else None
+        hops.setdefault(o["venue"], []).append(cl_hop(o["venue"], o["a"], o["b"], p, usd))
     for base, by_market in (raw.get("books") or {}).items():
         for d in by_market.values():
             try:
@@ -1432,6 +1436,41 @@ def pool_from_json(d: dict) -> VenuePool:
     cc, tok, fee = Decimal(d["cc_reserve"]), Decimal(d["token_reserve"]), Decimal(d["fee_param"])
     return VenuePool(d["venue"], d["token"], cc, tok, Decimal(d["fee"]), Decimal(d["lp_share"]),
                      FORMULAS[d["formula"]](cc, tok, fee), d["formula"], fee)
+
+
+# === concentrated liquidity (Tradecraft's V7 pools, 26 Dec 2026) =============
+# Such a pool holds different liquidity at different prices and runs out past its last range, so two
+# reserves do not price it: pools.json carries its price and ticks under ``cl_pools``, apart from
+# ``other_pools``, whose readers price every row from ``ra``, ``rb`` and a formula they know.
+
+
+def cl_hop(venue: str, a: str, b: str, pool, usd: Decimal | None = None) -> Hop:
+    """A ``ConcentratedPool`` as one market between ``a`` and ``b``. It stops where its liquidity does,
+    as a book does: a size it cannot take whole returns 0, and ``fill`` says what it takes."""
+    return Hop(venue, a, b, pool.mid, pool.out, usd=usd, fill=pool.fill)
+
+
+def cl_reserves(pool, band: Decimal = DEPTH_BAND) -> tuple[Decimal, Decimal]:
+    """The reserves of the constant-product pool that has this pool's price and trades the same amount
+    within ``band`` of it: what ``cp_depth_usd`` and a pool's ratio are read from. Not what it holds."""
+    side = pool.depth_b(band) / (2 * (Decimal(str(math.sqrt(1 + float(band)))) - 1))
+    return side / pool.mid, side
+
+
+def cl_to_json(pool, a: str, b: str) -> dict:
+    ha, hb = pool.holdings
+    return {"a": a, "b": b, "sqrt_price": str(pool.sqrt_price), "liquidity": str(pool.liquidity),
+            "ticks": [[t, str(net)] for t, net in pool.ticks], "fee": str(pool.fee),
+            "extra_fee": str(pool.extra_fee), "extra_fee_in": (a if pool.extra_in_a else b) if pool.extra_fee else None,
+            "holds_a": str(ha), "holds_b": str(hb)}
+
+
+def cl_from_json(d: dict):
+    from cantonvenues.core.models import Instrument
+    from cantonvenues.venues.tradecraft_v7 import ConcentratedPool
+    return ConcentratedPool(d.get("pair", ""), Instrument("", d["a"]), Instrument("", d["b"]), Decimal(d["sqrt_price"]),
+                            Decimal(d["liquidity"]), tuple((int(t), Decimal(n)) for t, n in d["ticks"]),
+                            Decimal(d["fee"]), Decimal(d["extra_fee"]), d.get("extra_fee_in") == d["a"])
 
 
 # === routing any amount =====================================================

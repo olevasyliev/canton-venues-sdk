@@ -48,6 +48,7 @@ def reading(pools: dict, tokens: list[dict], fees: dict) -> dict:
     token's symbol, dollar price, 24h volume and supply are kept), ``fees`` ``model.fee_table_json()`` at that tick."""
     return {"t": int(pools["t"]), "cc_usd": pools["cc_usd"], "pools": pools["pools"],
             "books": pools.get("books") or {}, "other_pools": pools.get("other_pools") or [],
+            "cl_pools": pools.get("cl_pools") or [],  # Tradecraft's V7 pools, from 26 Dec 2026
             "not_trading": pools.get("not_trading") or [],
             # each token: symbol, dollar price, then (from 4 Dec 2026) its 24h volume and registry supply,
             # so turnover can be read back over 7 and 30 days; readers take [0] and [1] only

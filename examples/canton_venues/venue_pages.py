@@ -157,7 +157,9 @@ CAVEATS = {
     "cantex": ["Priced from live reserves with Cantex's own pool formula.",
                "Network fee per trade: Cantex's own quote for each pair, read every hour. Our own trades on "
                "2 Nov 2026 were charged exactly that (2.00 CC each way on CC/USDCx)."],
-    "tradecraft": ["Priced from live reserves with Tradecraft's own pool formula.",
+    "tradecraft": ["Its V4 pools are priced from live reserves with Tradecraft's own pool formula; its V7 pools "
+                   "from their liquidity at each price range. Both are checked against its own quotes every hour.",
+                   "Its 24h volume covers its V4 pools only: V7 volume is not published yet.",
                    "No network fee at the venue: our own trades on 5 Nov 2026 returned exactly Tradecraft's "
                    "quote, its 0.30% pool fee and nothing more. The sender's wallet may charge for the "
                    "transfer (up to 1 CC in our trades)."],
@@ -424,7 +426,7 @@ def volume_note(row_id: str, cc_usd: float | None) -> str:
     basis = VOLUME_BASIS.get(row_id)
     at = f" at {price(cc_usd)}" if cc_usd else ""
     if basis == "usd":
-        return "as the venue reports it"
+        return "as the venue reports it" + (", V4 pools only" if row_id == "tradecraft" else "")
     if basis == "cc":
         return f"CC volume{at} per CC" if at else "CC volume, converted"
     if basis == "cc_leg":
@@ -439,7 +441,7 @@ def volume_method(row_id: str, name: str, cc_usd: float | None) -> str:
     basis = VOLUME_BASIS.get(row_id)
     at = f"at {price(cc_usd)} per CC" if cc_usd else "at our CC price"
     if basis == "usd":
-        return f"24h volume as {name} reports it, in dollars."
+        return f"24h volume as {name} reports it, in dollars{', V4 pools only' if row_id == 'tradecraft' else ''}."
     if basis == "cc":
         return f"24h volume: {name}'s CC volume, converted {at}."
     if basis == "cc_leg":
@@ -1094,7 +1096,8 @@ def _volume_head(f: dict) -> dict | None:
     place = (f", #{f['spot_rank']} of {f['spot_n']} Canton venues with a 24h figure"
              if f.get("spot_rank") and f.get("spot_n", 0) > 1 else "")
     return {"rule": "read", "title": f"{f['name']} on Canton",
-            "sub": f"{short_money(v)} of spot trades in the last 24 hours{place}", "value": None,
+            "sub": f"{short_money(v)} of spot trades in the last 24 hours{place}"
+                   + (" (V4 pools only)" if f.get("id") == "tradecraft" else ""), "value": None,
             "big": short_money(v), "cap": "Spot traded in the last 24 hours"}
 
 
@@ -1234,7 +1237,8 @@ def stats(f: dict) -> list[dict]:
     out = []
     if f.get("spot_volume"):
         rank = ordinal_rank(f["spot_rank"], f["spot_n"])
-        out.append({"k": "Spot volume, 24h", "v": short_money(f["spot_volume"]), "m": "spot_volume",
+        out.append({"k": "Spot volume, 24h" + (", V4" if f["id"] == "tradecraft" else ""),
+                    "v": short_money(f["spot_volume"]), "m": "spot_volume",
                     "n": rank or spot_share_text(f)})
     if f.get("perp_volume"):
         out.append({"k": "Perps volume, 24h", "v": short_money(f["perp_volume"]), "m": "perp_volume",
@@ -2088,7 +2092,7 @@ def stats_row(f: dict) -> str:
     stands in when the Overview cannot be built."""
     st = []
     if f.get("spot_volume") is not None:
-        st.append(("Spot volume, 24h", money(f["spot_volume"])))
+        st.append(("Spot volume, 24h" + (", V4 pools only" if f["id"] == "tradecraft" else ""), money(f["spot_volume"])))
         if rank := page_rank(f["spot_rank"], f["spot_n"]):
             st.append(("Rank by spot volume", rank))
     elif "spot_rank" in f:

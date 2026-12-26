@@ -79,7 +79,7 @@ def message(new: list[dict], tokens: list[dict], venue_names: dict[str, str], no
     lines = []
     for r in new[:MAX_LINES]:
         toks = []
-        for sym in r["pair"].split("/"):
+        for sym in r["pair"].removesuffix(" V7").split("/"):
             t = by_key.get(m.key(sym))
             if m.key(sym) == m.CC or t is None:
                 continue

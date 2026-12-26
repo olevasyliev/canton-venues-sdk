@@ -184,6 +184,13 @@ STEPS = [
      "what": "A token none of whose markets holds $1K (pools of $1K, or an order book) gets no price sample and "
              "no 24h or 7d change: with Tradecraft not answering from 13 Dec 2026, 19:13 UTC, cBNB was priced by "
              "two pools holding $1.4K and read +36.7%; its samples from then to this step are dropped."},
+    {"id": "tradecraft-v7", "keys": ["CETH", "HANDL", "MOD", "RIZE", "USDM1", "USDXLR"], "premium": True,
+     "what": "Tradecraft's V7 pools (concentrated liquidity) join each token's price, depth, reserves and routes, "
+             "weighed as its V4 pools are by what trades within 1% of the price; computed both ways on the same minute "
+             "USDM1 read 1.7% lower with them, USDXLR 1.3%, RIZE 1.0%, cETH 0.3%, HANDL 0.2% higher."},
+    {"id": "cxau-from-v7", "keys": ["CXAU"], "premium": False, "drops_keys": True,
+     "what": "cXAU priced by Tradecraft's SOLx/cXAU V7 pool ($203K) instead of pools holding $32: from $4,707 to "
+             "$3,728, with gold at $3,614; its samples from before are dropped, so no chart reads it as a move."},
 ]
 # Alerts our own method made, taken out of the site's feed (founder 2026-10-15): (time, key). Between the
 # CC price step and the per-venue valuation fix on 14.10, pool tokens were valued at the market CC price
@@ -254,7 +261,10 @@ VENUES = [
     {"id": "cantex", "name": "Cantex", "kind": "Spot AMM", "status": "priced",
      "note": "Reserves, volume and candles from the public API."},
     {"id": "tradecraft", "name": "Tradecraft", "kind": "Spot AMM", "status": "priced",
-     "note": "Reserves and per-pool volume from the public API."},
+     # Tradecraft publishes no 24h volume for its V7 pools yet (its word: from 28 Dec 2026), so the figure is V4's
+     "volume_scope": "V4 pools only",
+     "note": "Reserves and per-pool volume from the public API. The 24h volume covers its V4 pools; "
+             "V7 volume is not published yet."},
     {"id": "rocky", "name": "Rocky", "kind": "Spot order book", "status": "priced",
      "note": "Order books and 24h tickers from the public API."},
     {"id": "rocky_perp", "name": "Rocky perps", "kind": "Perpetuals", "status": "priced",
@@ -510,11 +520,14 @@ class Collector:
         self.temple_error: str | None = None  # why Temple's keyed books were not read, when they were not
         self.temple_read: set[str] = set()  # Temple's markets whose book was read this tick
         self.book_only: list[str] = []  # tokens priced by order books alone this tick
+        self.pool_only: list[str] = []  # tokens priced by Tradecraft's V7 pools alone this tick
         # each venue's own CC price this tick, from its CC/USDCx market (``_venue_usd``)
         self.cc_at: dict[str, Decimal] = {}
         # pools read this tick that pair two tokens other than CC, with their reserves (lp.json
         # other_pools) and, where both tokens are named, as a market for the routes inside the venue
         self.other_pools: list[dict] = []
+        # Tradecraft's V7 pools read this tick (``ConcentratedPool``); its V4 pools come with ``tc_states``
+        self.tc_v7: list = []
         self.http = httpx.AsyncClient(timeout=30.0, headers={"User-Agent": "canton-venues/1"})
         self.tick_no = 0
         self.slow: dict = {}
@@ -1470,12 +1483,12 @@ class Collector:
     # === pools that stopped trading ========================================
 
     def _still_since(self, books, now: int) -> dict[str, int]:
-        """Every pool read this tick against its reserves at the last read: since when each has stood
+        """Every pool read this tick against its reserves (a V7 pool against its price and what it holds) at the last read: since when each has stood
         still. Returns the pools that have stood still for ``STILL_POOL_S`` or more ("venue:A/B" ->
         since). A pool not read this tick keeps its record; one unseen for a day is forgotten."""
         seen = {f"{v}:{CC}/{k}": f"{p.cc_reserve}/{p.token_reserve}" for k, pools in books.items()
                 for v, p in pools.items()}
-        seen |= {self._other_key(o): f"{o['ra']}/{o['rb']}" for o in self.other_pools}
+        seen |= {self._other_key(o): o["mark"] for o in self.other_pools}
         for key, fp in seen.items():
             prev = self.pool_still.get(key)
             since = prev[1] if prev and prev[0] == fp else now
@@ -1485,7 +1498,11 @@ class Collector:
 
     @staticmethod
     def _other_key(o: dict) -> str:
-        return f"{o['venue']}:{m.key(o['a'])}/{m.key(o['b'])}"
+        return f"{o['venue']}:{m.key(o['a'])}/{m.key(o['b'])}{o['tag']}"
+
+    def _px(self, prices, k: str) -> Decimal | None:
+        """Token ``k`` in dollars: ``prices`` holds every token but CC, whose price is the tick's own."""
+        return self.cc_usd_last if k == CC else prices.get(k)
 
     def _mark_still(self, venue: str, k: str, pair: str, since: int, gap: Decimal, now: int) -> None:
         self.still[(venue, k)] = {"pair": pair, "since": since, "gap": r(gap, 6)}
@@ -1532,10 +1549,11 @@ class Collector:
         """Pools of two other tokens that stood still while their price ratio left the market's."""
         for o in self.other_pools:
             key, a, b = self._other_key(o), m.key(o["a"]), m.key(o["b"])
-            if key in candidates and prices.get(a) and prices.get(b) and o["ra"] > 0:
-                gap = (o["rb"] / o["ra"]) / (prices[a] / prices[b]) - 1
+            pa, pb = self._px(prices, a), self._px(prices, b)
+            if key in candidates and pa and pb and o["ra"] > 0:
+                gap = (o["rb"] / o["ra"]) / (pa / pb) - 1
                 if abs(gap) >= STILL_POOL_GAP:
-                    o["still"] = {"pair": f"{o['a']}/{o['b']}", "since": candidates[key], "gap": r(gap, 6)}
+                    o["still"] = {"pair": f"{o['a']}/{o['b']}{o['tag']}", "since": candidates[key], "gap": r(gap, 6)}
                     log.info("%s %s/%s not trading: still since %s, %+.2f%% off the market", o["venue"],
                              o["a"], o["b"], datetime.fromtimestamp(candidates[key], UTC).strftime("%H:%M"),
                              float(gap) * 100)
@@ -1553,6 +1571,10 @@ class Collector:
         quotes = [(self._venue_usd(v, p, cc_usd), m.amm_depth_usd(p, cc_usd)) for v, p in books.get(sym, {}).items()
                   if (v, sym) not in self.still]
         quotes += [(Decimal(str(i["price_usd"])), Decimal(str(i["depth_usd"]))) for i in ob.get(sym, {}).values()]
+        # a V7 pool against CC prices the token as its V4 CC pool does: at the venue's own CC price
+        for o, (mine, other, theirs) in self._token_others(sym):
+            if other == CC and not o.get("still"):
+                quotes.append((self.cc_at.get(o["venue"], cc_usd) * theirs / mine, m.cp_depth_usd(theirs * cc_usd)))
         return quotes
 
     def _prices(self, books, cc_usd, ob) -> dict[str, Decimal]:
@@ -1577,11 +1599,36 @@ class Collector:
         marked not trading is no market (``_still_others`` judges by ``base``)."""
         depth = {sym: sum(d for _, d in self._direct_quotes(sym, books, cc_usd, ob)) for sym in base}
         out = dict(base)
+
+        def through(sym, skip=None) -> list[tuple[Decimal, Decimal]]:
+            """(price, weight) of each pool of a token with no CC pool and no book, by the same thinner leg;
+            the pools against ``skip`` left out."""
+            got = []
+            for o, (mine, other, theirs) in self._token_others(sym):
+                px = self.cc_at.get(o["venue"], cc_usd) if other == CC else base.get(other)
+                if o.get("still") or other == skip or not px:
+                    continue
+                own = m.cp_depth_usd(theirs * px)
+                weight = own if other in (CC, USDCX) else min(own, depth.get(other, Decimal(0)))
+                if weight > 0:
+                    got.append((px * theirs / mine, weight))
+            return got
+        # tokens whose only markets are V7 pools (CNTN, SOLx on 26 Dec 2026)
+        only = {k for o in self.other_pools if o["cl"] and o["hop"] is not None and not o.get("still")
+                for k in (m.key(o["a"]), m.key(o["b"])) if k not in base and k != CC}
         for sym in base:
             if sym == USDCX:
                 continue
             cross = []
             for o, (mine, other, theirs) in self._token_others(sym):
+                if other in only and not o.get("still"):
+                    # one step further: SOLx/USDXLR prices SOLx, and SOLx/cXAU ($254K) then prices cXAU, whose
+                    # own pools held $32 and read $4,707 with gold at $3,614; never by a pool of ``sym`` itself
+                    legs = through(other, skip=sym)
+                    px = m.weighted_usd(legs)
+                    if px:
+                        cross.append((px * theirs / mine, min(m.cp_depth_usd(theirs * px), sum(d for _, d in legs))))
+                    continue
                 if o.get("still") or not base.get(other):
                     continue
                 weight = min(m.cp_depth_usd(theirs * base[other]), depth.get(other, Decimal(0)))
@@ -1589,7 +1636,16 @@ class Collector:
                     cross.append((base[other] * theirs / mine, weight))
             if cross:
                 out[sym] = m.weighted_usd(self._direct_quotes(sym, books, cc_usd, ob) + cross) or base[sym]
+        for sym in sorted(only):
+            if price := m.weighted_usd(through(sym)):
+                out[sym] = price
         return out
+
+    def _pool_only(self, books, ob, prices) -> list[str]:
+        """The tokens priced by V7 pools alone (``_with_other_pools``), while such a pool holds $1K or more."""
+        known = {*books, *book_only(books, ob), CC}
+        return sorted(k for k in prices if k not in known and any(
+            (self._other_tvl(o, prices) or 0) >= MIN_MARKET_USD for o, _ in self._token_others(k)))
 
     def _fresh(self, source: str, now: int, limit: int = VOLUME_MAX_AGE_S) -> bool:
         return now - self.sources.get(source, 0) <= limit
@@ -1633,6 +1689,8 @@ class Collector:
             rows.append({k: v[k] for k in ("id", "name", "kind")} | {
                 "note": note, "status": status,
                 "volume_24h_usd": r(vol, 2) if vol is not None else None})
+            if v.get("volume_scope") and vol is not None:  # what the venue's own figure leaves out
+                rows[-1]["volume_scope"] = v["volume_scope"]
             if v["id"] == "temple" and temple_live and self.slow.get("temple_volume"):
                 # Temple's own list of markets that settled in 24h, so a page can say how many we price
                 rows[-1]["markets_24h"] = sorted(self.slow["temple_volume"])
@@ -1787,7 +1845,29 @@ class Collector:
             books.setdefault(m.key(sym), {})["tradecraft"] = VenuePool(
                 "tradecraft", sym, cc_res, tok_res, st.realized_fee, share,
                 m.FORMULAS["tradecraft"](cc_res, tok_res, st.total_fee), "tradecraft", st.total_fee)
+        for st in tc_states:  # V4's own names, for the V7 pools of tokens Cantex does not list
+            for inst, s in zip(tc_inst.get(st.amm_id, ()), (st.token_a, st.token_b)):
+                names.setdefault((inst.admin, inst.id), s)
+        self._v7(cc_inst, {(i.admin, i.id): s for i, s in symbol_of.items()}, names)
         return books
+
+    def _v7(self, cc_inst, symbol_of: dict, names: dict) -> None:
+        """Tradecraft's V7 pools into ``other_pools``: priced from their liquidity by price range, beside the
+        V4 pool of the same pair, never in its place. A token is named by its instrument; one nobody else
+        names goes by its own id, unless another token already has that name (then it is no market)."""
+        taken = {m.key(s) for s in (*symbol_of.values(), *names.values(), CC)}
+
+        def name(i) -> tuple[str, bool]:
+            if i == cc_inst:
+                return CC, True
+            if s := symbol_of.get((i.admin, i.id)) or names.get((i.admin, i.id)):
+                return s, True
+            return i.id, m.key(i.id) not in taken
+        for p in self.tc_v7:
+            (a, known_a), (b, known_b) = name(p.a), name(p.b)
+            ra, rb = m.cl_reserves(p)
+            if ra > 0 and rb > 0:
+                self._other("tradecraft", a, b, ra, rb, None, named=known_a and known_b, fee=p.fee, cl=p)
 
     async def _reserve_venues(self, books, cx_states) -> None:
         """OneSwap and Pool Party CC pools into ``books``; each venue fails alone.
@@ -1893,15 +1973,21 @@ class Collector:
         return by_key, total
 
     def _other(self, venue: str, a: str, b: str, ra, rb, swap, named: bool = True, formula: str = "",
-               fee=Decimal(0), pool_id: str = "") -> None:
+               fee=Decimal(0), pool_id: str = "", cl=None) -> None:
         """A pool of two tokens other than CC: a market for the routes inside its venue (when both
         tokens are named), liquidity on its venue (``_other_json``) and, since 11 Dec 2026, a market of
         each of its tokens (``_with_other_pools``, ``_other_rows``). ``formula`` and ``fee`` rebuild its
         pricing from pools.json (``m.FORMULAS``, ``m.venue_hops``); ``pool_id`` is the venue's own name
-        for it, what its 24h volume is read by (Tradecraft's)."""
+        for it, what its 24h volume is read by (Tradecraft's). ``cl`` is a V7 pool: ``ra`` and ``rb`` are then
+        the constant-product reserves of its price and depth (``m.cl_reserves``), what it holds is
+        ``holds``, and its pair is named with ``tag`` beside the V4 pool of the same two tokens."""
+        hop = None
+        if named:
+            hop = m.cl_hop(venue, m.key(a), m.key(b), cl) if cl else m.Hop(venue, m.key(a), m.key(b), rb / ra, swap)
+        holds = cl.holdings if cl else (ra, rb)
         self.other_pools.append({"venue": venue, "a": a, "b": b, "ra": ra, "rb": rb, "formula": formula, "fee": fee,
-                                 "pool_id": pool_id,
-                                 "hop": m.Hop(venue, m.key(a), m.key(b), rb / ra, swap) if named else None})
+                                 "pool_id": pool_id, "hop": hop, "cl": cl, "holds": holds, "tag": " V7" if cl else "",
+                                 "mark": f"{cl.sqrt_price}/{holds[0]}/{holds[1]}" if cl else f"{ra}/{rb}"})
 
     @staticmethod
     def _sides(o: dict, sym: str) -> tuple | None:
@@ -1923,17 +2009,25 @@ class Collector:
                 out.append((o, s))
         return out
 
-    @staticmethod
-    def _other_tvl(p, prices) -> Decimal | None:
+    def _other_tvl(self, p, prices) -> Decimal | None:
         """A pool of two other tokens at our prices: both sides when both are priced, twice the priced
         side when one is, None when neither is."""
-        sides = [res * prices[m.key(t)] for t, res in ((p["a"], p["ra"]), (p["b"], p["rb"])) if m.key(t) in prices]
+        sides = [res * px for t, res in zip((p["a"], p["b"]), p["holds"]) if (px := self._px(prices, m.key(t)))]
         return sum(sides) if len(sides) == 2 else 2 * sides[0] if sides else None
+
+    def _other_depth(self, p, prices) -> Decimal | None:
+        """What such a pool trades within 1% of its price, in dollars; None when neither token has a price."""
+        for t, res in ((p["b"], p["rb"]), (p["a"], p["ra"])):
+            if px := self._px(prices, m.key(t)):
+                return m.cp_depth_usd(res * px)
+        return None
 
     def _other_json(self, prices) -> list[dict]:
         """Pools without CC (lp.json other_pools), valued by ``_other_tvl``."""
-        rows = [{"venue": p["venue"], "pair": f"{p['a']}/{p['b']}", "reason": "pairs two tokens, not CC",
+        rows = [{"venue": p["venue"], "pair": f"{p['a']}/{p['b']}{p['tag']}",
+                 "reason": "V7: concentrated liquidity" if p["cl"] else "pairs two tokens, not CC",
                  "tvl_usd": r(self._other_tvl(p, prices), 2),
+                 **({"version": "V7", "depth_1pct_usd": r(self._other_depth(p, prices), 2)} if p["cl"] else {}),
                  **({"not_trading_since": p["still"]["since"]} if p.get("still") else {})} for p in self.other_pools]
         return sorted(rows, key=lambda x: -(x["tvl_usd"] or 0))
 
@@ -2060,6 +2154,13 @@ class Collector:
         except Exception as exc:  # noqa: BLE001
             self._core_down("tradecraft", now, exc)
             tc_states, tc_pools = [], []
+        self.tc_v7 = []
+        if "tradecraft" not in self.down and (read_v7 := getattr(self.tradecraft, "v7_pools", None)):
+            try:  # its V7 pools fail alone: the V4 pools stand without them, and summary.json names what failed
+                self.tc_v7, unread = await _within(read_v7(), CORE_READ_S, "tradecraft v7")
+                self.sections_failed += [f"tradecraft_v7:{i.partition(' #')[0]}" for i in unread]
+            except Exception:  # noqa: BLE001
+                self._section_failed("tradecraft_v7")
         write_json(self.state / "core_out.json", self.core_out)
         self.unpriced = []
         slow = self.tick_no % SLOW_EVERY == 0 or not self.slow
@@ -2154,6 +2255,7 @@ class Collector:
         own = self._own_series()
 
         self.book_only = book_only(books, ob)
+        self.pool_only = self._pool_only(books, ob, prices)
         tokens = self._tokens(books, cc_usd, tickers, series, own, now_ms, ob, prices)  # a token at a time
         premium = self._premium(books, cc_usd, gecko, ob, prices, now, quiet=m.idle(tokens))  # likewise
         dollar = self._dollar_routes(books, hops, ob_books, prices, usdcx_usd)
@@ -2261,6 +2363,12 @@ class Collector:
                              "usd": r(self._other_tvl(o, prices), 2)}
                             for o in self.other_pools if o["hop"] is not None and o["formula"] and not o.get("still")
                             and (self._other_tvl(o, prices) or 0) >= MIN_MARKET_USD],
+            # Tradecraft's V7 pools a route can take: price, liquidity by tick and what each holds
+            # (m.cl_from_json); apart from ``other_pools``, which two reserves and a formula price
+            "cl_pools": [{"venue": o["venue"], "pair": f"{m.key(o['a'])}/{m.key(o['b'])}{o['tag']}", "version": "V7",
+                          **m.cl_to_json(o["cl"], m.key(o["a"]), m.key(o["b"])), "usd": r(self._other_tvl(o, prices), 2)}
+                         for o in self.other_pools if o["cl"] and o["hop"] is not None and not o.get("still")
+                         and (self._other_tvl(o, prices) or 0) >= MIN_MARKET_USD],
             # pools whose reserves stood still while their price left the market: listed above, priced
             # by nothing, in no route
             "not_trading": self._still_json()}
@@ -2541,6 +2649,11 @@ class Collector:
                             series[k] = [None] * len(series[k])
             steps.append({**s, "t": now})
 
+    def _pool_label(self, sym: str) -> str:
+        """The name of a token priced by V7 pools alone: its pool's own."""
+        o = self._token_others(sym)[0][0]
+        return o["a"] if m.key(o["a"]) == sym else o["b"]
+
     def _marketless(self, books, ob, cc_usd, prices) -> set[str]:
         """The tokens with no market left: no order book and no pool of ``MIN_MARKET_USD`` that trades. Their
         price is the ratio of a few hundred dollars (cBNB on 14 Dec 2026, its $51K pool on Tradecraft not
@@ -2604,7 +2717,7 @@ class Collector:
                 k = m.key(quote) if m.key(base) == CC else m.key(base)
                 temple_vol[k] = temple_vol.get(k, 0.0) + v
         out = []
-        for sym in [*books, *book_only(books, ob)]:
+        for sym in [*books, *book_only(books, ob), *self.pool_only]:
             try:  # one token that fails is left out of tokens.json this tick, not every token
                 out.append(self._token_row(sym, books, cc_usd, series, own, now_ms, ob, prices, vol_cx, pp_vol,
                                            temple_vol, tc_vol, tc_live, temple_live))
@@ -2675,7 +2788,7 @@ class Collector:
         # (OneSwap's CBTC pool counted in CBTC's liquidity and its "6 venues" on 1 Dec 2026)
         live = {v: x for v, x in venues.items() if "not_trading_since" not in x}
         return {
-            "symbol": _label(sym, books, ob),
+            "symbol": self._pool_label(sym) if sym in self.pool_only else _label(sym, books, ob),
             "key": sym,
             "image": self.slow.get("images", {}).get(sym),
             "price_usd": r(price, 8),
@@ -2718,10 +2831,14 @@ class Collector:
         and ``volume_24h_usd``; deepest first."""
         rows = []
         for o, (mine, other, theirs) in self._token_others(sym):
-            px = prices[other] * theirs / mine if prices.get(other) else None
-            side = theirs * prices[other] if prices.get(other) else mine * prices[sym]
+            theirs_usd = self._px(prices, other)
+            # against CC, at the venue's own CC price, as its V4 CC pools are read (``_venue_usd``)
+            unit = self.cc_at.get(o["venue"], theirs_usd) if other == CC else theirs_usd
+            px = unit * theirs / mine if unit else None
+            side = theirs * theirs_usd if theirs_usd else mine * prices[sym]
             vol = tc_vol.get(o["pool_id"]) if o["venue"] == "tradecraft" and tc_live else None
-            rows.append({"venue": o["venue"], "pair": f"{o['a']}/{o['b']}", "vs": other,
+            rows.append({"venue": o["venue"], "pair": f"{o['a']}/{o['b']}{o['tag']}", "vs": other,
+                         **({"version": "V7"} if o["cl"] else {}),
                          "price_usd": r(px, 8) if px is not None else None,
                          "depth_1pct_usd": r(m.cp_depth_usd(side), 2),
                          "liquidity_usd": r(self._other_tvl(o, prices), 2),
