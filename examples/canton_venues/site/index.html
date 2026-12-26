@@ -1050,7 +1050,7 @@ function renderToken() {
       <div class="stat"><div class="k">7d change</div><div class="v">${t.change_7d == null ? `<span class="muted" title="no price 7 days ago">–</span>` : chg(t.change_7d)}</div></div>
       <div class="stat" title="Dollars that trade within 1% of the market price, bids and asks together, on every venue that trades it"><div class="k">Depth ±1%</div><div class="v num">${money(t.depth_1pct_usd ?? t.liquidity_usd)}</div></div>
       ${hasPools ? `<div class="stat" title="The whole holdings of its pools at our prices: not what trades near the price"><div class="k">Pool reserves</div><div class="v num">${money(t.reserves_usd ?? 0)}</div></div>` : ""}
-      <div class="stat" title="Each venue's own 24h figure (Temple, Kora, Edel and Rocky report theirs; pools from their own records; OneSwap publishes none, nor does Tradecraft for its V7 pools yet)"><div class="k">Volume (24h)</div><div class="v num">${vol24(t)}</div></div>
+      <div class="stat" title="Each venue's own 24h figure (Temple, Kora, Edel and Rocky report theirs; pools from their own records; OneSwap publishes none)"><div class="k">Volume (24h)</div><div class="v num">${vol24(t)}</div></div>
       <div class="stat"><div class="k">${prem ? (prem.kind === "peg" ? "vs $1.00" : "vs " + esc(prem.reference)) : "Outside reference"}</div><div class="v ${prem ? tone(prem.premium) : "flat"}">${prem ? pct(prem.premium) : `<span class="muted" style="font-size:14px">${esc(refWhy(key))}</span>`}</div></div>
       <div class="stat" title="Venues that trade it now; a pool marked not trading does not count"><div class="k">Venues</div><div class="v">${nLive}</div></div>
     </div>

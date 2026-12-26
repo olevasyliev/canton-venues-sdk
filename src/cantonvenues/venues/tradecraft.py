@@ -297,6 +297,11 @@ class TradecraftAdapter(PoolDataAdapter):
         from .tradecraft_v7 import TradecraftV7
         return await TradecraftV7(self).pools()
 
+    async def v7_volumes_usd(self) -> dict[str, dict]:
+        """Each V7 pool's traded volume by window: ``tradecraft_v7.TradecraftV7.volumes_usd``."""
+        from .tradecraft_v7 import TradecraftV7
+        return await TradecraftV7(self).volumes_usd()
+
     async def _instruments_for(self, token_a: str, token_b: str) -> tuple[Instrument, Instrument]:
         cached_a, cached_b = self._instruments.get(token_a), self._instruments.get(token_b)
         if cached_a is not None and cached_b is not None:

@@ -12,7 +12,8 @@ Two kinds of series, each labelled on the page with where it comes from and sinc
 - ``market_days``: each day's volume per market where the venue's per-market figure is read and was
   until 30 Nov 2026 thrown away (the venue pages' Overview stacks its daily chart by market with it).
   Tradecraft: each pool's hourly history summed into the UTC day (``pool_days``, the same record as
-  its daily total, so a day's pools add up to it; the first read fills the last week). Kora and
+  its daily total, so a day's pools add up to it; the first read fills the last week), and from
+  26 Dec 2026 its V7 pools, which have no hourly history, by our reading (``record_v7_day``). Kora and
   Cantex: our first reading after midnight UTC of each market's own rolling 24-hour figure, taken in
   the tick of the hourly sample (``record_market_readings``): Kora's add up to the venue's reading of
   that day; Cantex's are its per-pool counters beside its own day record, so the page draws their
@@ -45,6 +46,7 @@ MISREAD = (("rocky", "spot_volume", 1798218000, 1798401600),)
 # DefiLlama protocol name -> our venue slug (venue_pages.LLAMA_NAMES, by row id)
 LLAMA_SLUG = {"Temple": "temple", "Cantex": "cantex", "Rocky Exchange Spot": "rocky", "Pool Party": "pool-party"}
 SOURCES = {"defillama": "DefiLlama's Canton DEX list", "tradecraft": "Tradecraft's own volume history"}
+V7_TAG = " V7"  # ends the name of a Tradecraft V7 pool in ``market_days``, as in lp.json
 
 
 def llama_daily(dex: dict, now: int) -> tuple[dict[str, list], list]:
@@ -195,6 +197,35 @@ def record_market_readings(state: dict, now: int, markets: dict[str, dict]) -> l
         set_market_days(state, slug, "venue_24h", {day: vals}, now)
         done.append(slug)
     return done
+
+
+def record_v7_day(state: dict, now: int, pools: dict[str, float]) -> bool:
+    """Tradecraft's V7 pools for the day that closed: our first reading after midnight UTC of each pool's own
+    24-hour figure (it publishes no hourly history for them, 26 Dec 2026), beside the V4 pools' hours of that day in
+    ``market_days``; ``with_v7`` adds it to the day's total. A day already read is left as it is."""
+    if now % 86400 >= READING_WINDOW_S:
+        return False
+    day = now - now % 86400 - 86400
+    vals = {k: v for k, v in pools.items() if v > 0}
+    if not vals or _v7_usd(state, day):
+        return False
+    set_market_days(state, "tradecraft", "tradecraft", {day: vals}, now)
+    row = next((p for p in ((state.get("daily") or {}).get("tradecraft") or {}).get("points") or [] if int(p[0]) == day), None)
+    if row is not None:  # the day's V4 hours were summed before this reading: its total takes the V7 pools now
+        row[1] = round(row[1] + _v7_usd(state, day), 2)
+    return True
+
+
+def _v7_usd(state: dict, day: int) -> float:
+    days = ((state.get("market_days") or {}).get("tradecraft") or {}).get("days") or {}
+    return sum(v for k, v in (days.get(str(int(day))) or {}).items() if k.endswith(V7_TAG))
+
+
+def with_v7(state: dict, days: Days) -> Days:
+    """Tradecraft's V4 days (``hourly_to_days``) with each day's V7 volume added, where it was read."""
+    out = Days([t, round(v + _v7_usd(state, t), 2)] for t, v in days)
+    out.cover = days.cover
+    return out
 
 
 def drop_misread(state: dict) -> int:

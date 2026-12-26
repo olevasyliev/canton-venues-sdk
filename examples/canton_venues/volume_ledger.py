@@ -47,7 +47,8 @@ SOURCES = {
 # where a venue's own day record comes from, as the ledger says it
 OWN_SOURCE = {"temple": "Temple's settled volume for the day",
               "cantex": "Cantex's volume in CC for the day, at the mean of our CC price readings that day",
-              "tradecraft": "Tradecraft's hourly volume history, summed into the day",
+              "tradecraft": "Tradecraft's hourly volume history, summed into the day; from 26 Dec 2026 with its V7 pools, by "
+                            "their 24-hour figures read just after midnight UTC",
               "rocky": "Rocky's daily candles over every spot book it lists or listed, from 20 Oct 2026 (its "
                        "candles for 16-19 Oct, around an outage, disagree with its own 24-hour counter)"}
 # what a reader needs to know before comparing a venue's figures

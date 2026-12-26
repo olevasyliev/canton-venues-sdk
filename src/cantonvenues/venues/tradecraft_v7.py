@@ -169,6 +169,14 @@ def parse_pool(row: dict, ticks: tuple[tuple[int, Decimal], ...]) -> Concentrate
     return pool
 
 
+def _volume(raw) -> Decimal | None:
+    try:
+        v = to_decimal(raw)
+    except (TypeError, ValueError, ArithmeticError):
+        return None
+    return v if v.is_finite() and v >= 0 else None
+
+
 class TradecraftV7:
     """The V7 routes, over a connected ``TradecraftAdapter``'s client (``adapter._get``)."""
 
@@ -180,6 +188,20 @@ class TradecraftV7:
         if not isinstance(raw, list):
             raise VenueRequestError(f"unexpected /v7/pools response: {str(raw)[:200]}")
         return raw
+
+    async def volumes_usd(self) -> dict[str, dict[str, Decimal | None]]:
+        """Traded volume in USD per pool id by lookback window ("1d" the last 24 hours), as the venue counts it
+        (``/v7/volume``, live since 26 Dec 2026): every pool it lists, the V4 routes' figures not among them. A
+        figure that is no number, or below 0, is None."""
+        raw = await self._get("/v7/volume")
+        if not isinstance(raw, list):
+            raise VenueRequestError(f"unexpected /v7/volume response: {str(raw)[:200]}")
+        out: dict[str, dict[str, Decimal | None]] = {}
+        for row in raw:
+            if not isinstance(row, dict) or not isinstance(row.get("volumeUsd"), dict) or "ammId" not in row:
+                raise VenueRequestError(f"unexpected /v7/volume row: {str(row)[:200]}")
+            out[row["ammId"]] = {w: _volume(v) for w, v in row["volumeUsd"].items()}
+        return out
 
     async def quote(self, sell: str, buy: str, amount: Decimal) -> dict:
         """The venue's own answer for selling ``amount`` of instrument id ``sell``: ``credit`` comes out,

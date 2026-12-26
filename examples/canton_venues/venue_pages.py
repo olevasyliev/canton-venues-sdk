@@ -159,7 +159,7 @@ CAVEATS = {
                "2 Nov 2026 were charged exactly that (2.00 CC each way on CC/USDCx)."],
     "tradecraft": ["Its V4 pools are priced from live reserves with Tradecraft's own pool formula; its V7 pools "
                    "from their liquidity at each price range. Both are checked against its own quotes every hour.",
-                   "Its 24h volume covers its V4 pools only: V7 volume is not published yet.",
+                   "Its 24h volume is every V4 and V7 pool's, as Tradecraft reports it (V7 from 26 Dec 2026).",
                    "No network fee at the venue: our own trades on 5 Nov 2026 returned exactly Tradecraft's "
                    "quote, its 0.30% pool fee and nothing more. The sender's wallet may charge for the "
                    "transfer (up to 1 CC in our trades)."],
@@ -420,13 +420,13 @@ def _cc_usd(data: dict) -> float | None:
     return (data.get("summary") or {}).get("cc_usd")
 
 
-def volume_note(row_id: str, cc_usd: float | None) -> str:
+def volume_note(row_id: str, cc_usd: float | None, scope: str | None = None) -> str:
     """How a volume figure was reached, in a few words (the log and tests; cards no longer carry
     it: the page's method notes say it in full, ``volume_method``)."""
     basis = VOLUME_BASIS.get(row_id)
     at = f" at {price(cc_usd)}" if cc_usd else ""
     if basis == "usd":
-        return "as the venue reports it" + (", V4 pools only" if row_id == "tradecraft" else "")
+        return "as the venue reports it" + (f", {scope}" if scope else "")
     if basis == "cc":
         return f"CC volume{at} per CC" if at else "CC volume, converted"
     if basis == "cc_leg":
@@ -436,12 +436,13 @@ def volume_note(row_id: str, cc_usd: float | None) -> str:
     return "converted by us"
 
 
-def volume_method(row_id: str, name: str, cc_usd: float | None) -> str:
-    """The same, as a sentence for the card's footer and the page."""
+def volume_method(row_id: str, name: str, cc_usd: float | None, scope: str | None = None) -> str:
+    """The same, as a sentence for the card's footer and the page. ``scope``: what the figure is cut to while a
+    part of it is unread (venues.json ``volume_scope``)."""
     basis = VOLUME_BASIS.get(row_id)
     at = f"at {price(cc_usd)} per CC" if cc_usd else "at our CC price"
     if basis == "usd":
-        return f"24h volume as {name} reports it, in dollars{', V4 pools only' if row_id == 'tradecraft' else ''}."
+        return f"24h volume as {name} reports it, in dollars{f', {scope}' if scope else ''}."
     if basis == "cc":
         return f"24h volume: {name}'s CC volume, converted {at}."
     if basis == "cc_leg":
@@ -632,13 +633,14 @@ def facts(data: dict) -> dict[str, dict]:
             i = ids[0]
             if main["kind"] != "Perpetuals":
                 f["spot_volume"] = main["volume_24h_usd"]
+                f["volume_scope"] = main.get("volume_scope")
                 f["spot_rank"], f["spot_n"] = _rank(spot_vol, i)
                 f["spot_share"] = (main["volume_24h_usd"] / spot_total
                                    if main["volume_24h_usd"] and spot_total else None)
                 f["kind_label"] = KIND_SHORT.get(main["kind"], main["kind"].lower())
                 f["kind_rank"], f["kind_n"] = _rank(kind_vol.get(main["kind"], {}), i)
                 if main["volume_24h_usd"]:
-                    f["method"].append(volume_method(i, v["name"], cc_usd))
+                    f["method"].append(volume_method(i, v["name"], cc_usd, main.get("volume_scope")))
             if main.get("order_rules"):  # Kora's taker delay and order caps, read every tick (4 Dec 2026)
                 f["method"].extend(order_rule_lines(v["name"], main["order_rules"]))
             if i == "cantex":
@@ -1097,7 +1099,7 @@ def _volume_head(f: dict) -> dict | None:
              if f.get("spot_rank") and f.get("spot_n", 0) > 1 else "")
     return {"rule": "read", "title": f"{f['name']} on Canton",
             "sub": f"{short_money(v)} of spot trades in the last 24 hours{place}"
-                   + (" (V4 pools only)" if f.get("id") == "tradecraft" else ""), "value": None,
+                   + (f" ({f['volume_scope']})" if f.get("volume_scope") else ""), "value": None,
             "big": short_money(v), "cap": "Spot traded in the last 24 hours"}
 
 
@@ -1237,7 +1239,7 @@ def stats(f: dict) -> list[dict]:
     out = []
     if f.get("spot_volume"):
         rank = ordinal_rank(f["spot_rank"], f["spot_n"])
-        out.append({"k": "Spot volume, 24h" + (", V4" if f["id"] == "tradecraft" else ""),
+        out.append({"k": "Spot volume, 24h" + (", V4" if f.get("volume_scope") else ""),
                     "v": short_money(f["spot_volume"]), "m": "spot_volume",
                     "n": rank or spot_share_text(f)})
     if f.get("perp_volume"):
@@ -1318,7 +1320,7 @@ METHOD_CANTON = "Ranked {what} across every Canton DEX with public market data."
 def metric_note(m: str, f: dict) -> str:
     """What one kind of card figure is, in a sentence, for the page's method notes."""
     if m == "spot_volume":
-        return volume_method(f["id"], f["name"], f.get("cc_usd"))
+        return volume_method(f["id"], f["name"], f.get("cc_usd"), f.get("volume_scope"))
     if m == "tokens":
         return token_facts(f)["note"]
     if m == "perp_volume":
@@ -2092,7 +2094,7 @@ def stats_row(f: dict) -> str:
     stands in when the Overview cannot be built."""
     st = []
     if f.get("spot_volume") is not None:
-        st.append(("Spot volume, 24h" + (", V4 pools only" if f["id"] == "tradecraft" else ""), money(f["spot_volume"])))
+        st.append(("Spot volume, 24h" + (f", {f['volume_scope']}" if f.get("volume_scope") else ""), money(f["spot_volume"])))
         if rank := page_rank(f["spot_rank"], f["spot_n"]):
             st.append(("Rank by spot volume", rank))
     elif "spot_rank" in f:

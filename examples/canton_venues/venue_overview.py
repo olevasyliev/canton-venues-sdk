@@ -79,7 +79,8 @@ LIVE = ("priced", "volume")
 OWN_CHART = {"temple": "Temple's own settled volume per UTC day",
              "cantex": "Cantex's own CC volume per UTC day, at the mean of our CC price readings that day",
              "rocky": "Rocky's own daily candles over every spot book it lists or listed",
-             "tradecraft": "Tradecraft's own hourly volume history, summed into UTC days"}
+             "tradecraft": "Tradecraft's own hourly volume history, summed into UTC days; from 26 Dec 2026 with its V7 "
+                           "pools, by their 24-hour figures read just after midnight UTC"}
 
 
 # === numbers =================================================================
@@ -903,7 +904,7 @@ def pool_card(p: dict, ctx: dict, tok: dict, vol_none: str) -> str:
     cost = (f"<dd>{cost_html(p['cost_buy_bps'], p['cost_sell_bps'])}</dd>"
             if p["cost_sell_bps"] is not None or p["cost_buy_bps"] is not None else none)
     if p.get("version"):
-        vol_none = "not published yet"
+        vol_none = "not read this hour"
     vol = f'<dd>{e(money(p["vol24"]))}</dd>' if p["vol24"] is not None else f'<dd class="none">{e(vol_none)}</dd>'
     return f"""<article class="mcard{' nt' if nt else ''}">
   <header>{marks}<b>{e(p["pair"])}</b>{flag}</header>
@@ -1584,8 +1585,8 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
             out.append(f"V7: {name}&#x27;s concentrated-liquidity pools, listed beside the V4 pool of the same pair. Each "
                        "holds different liquidity at different prices, read range by range every five minutes; reserves "
                        "are both sides at our prices, uncollected fees left out. A V7 pool can run out: a size it cannot "
-                       f"take whole has no cost here. {name} does not publish V7 volume yet, so its 24h volume is its V4 "
-                       "pools&#x27; alone. Its V7 quotes state no network fee; our own trades were on V4.")
+                       f"take whole has no cost here. Its 24h volume is {name}&#x27;s own figure for the pool, counted in "
+                       "the venue&#x27;s total. Its V7 quotes state no network fee; our own trades were on V4.")
         out.append(f"Price impact and cost of a $1K trade: priced on the pool&#x27;s reserves with {name}&#x27;s own "
                    f"formula, against the pool&#x27;s own mid. {e(_network_fee_line(rid, f['name'], 'swap'))}")
         out.append("The bar on a pool card: its two sides at our prices, even when the pool&#x27;s price is ours. "

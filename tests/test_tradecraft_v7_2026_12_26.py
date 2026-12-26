@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import market_archive  # noqa: E402
 import model as m  # noqa: E402
 import quotecheck  # noqa: E402
 import selfcheck as sc  # noqa: E402
+import venue_history as vh  # noqa: E402
 import venue_overview as vo  # noqa: E402
 from test_accuracy_batch1 import CC_I, INST, _tick, _Venue  # noqa: E402
 
@@ -119,6 +121,9 @@ def _wide(a: Instrument, b: Instrument, price: str, liq: str, name: str) -> Conc
 
 
 CNTN = Instrument("agent::1", "CNTN")
+# by the venue's id: its own 24h figures, one of them of a pool that holds nothing any more
+V7_VOLS = {"TC CNTN/USDCx #1 CL7": {"1d": D("2500.5")}, "TC cETH/USDM1 #1 CL7": {"1d": D(0)},
+           "TC CC/CBTC #1 CL7": {"1d": D(4000)}, "TC CC/GONE #9 CL7": {"1d": D(7)}}
 
 
 @pytest.fixture
@@ -131,7 +136,8 @@ def v7_tick(tmp_path, monkeypatch):
     real = collect.Collector.tick
 
     async def tick(self):
-        self.tradecraft = _Venue(pool_states=[], pools=[], v7_pools=(pools, ["TC HANDL/MOD #7 CL7"]))
+        self.tradecraft = _Venue(pool_states=[], pools=[], v7_pools=(pools, ["TC HANDL/MOD #7 CL7"]), v7_volumes_usd=V7_VOLS)
+        self.slow["tc_volume"], self.sources["tc_volume"] = {"TC HANDL/MOD LP": 1000.0}, int(time.time())
         return await real(self)
     monkeypatch.setattr(collect.Collector, "tick", tick)
     return _tick(tmp_path, monkeypatch)
@@ -141,9 +147,9 @@ def test_a_token_only_a_v7_pool_trades_is_listed_at_its_price(v7_tick):
     row = next(t for t in v7_tick["tokens"]["tokens"] if t["key"] == "CNTN")
     assert row["symbol"] == "CNTN" and row["price_usd"] == pytest.approx(1.28, rel=1e-6)
     (pool,) = row["other_pools"]
-    assert (pool["pair"], pool["version"], pool["volume_24h_usd"]) == ("CNTN/USDCx V7", "V7", None)
+    assert (pool["pair"], pool["version"], pool["volume_24h_usd"]) == ("CNTN/USDCx V7", "V7", 2500.5)
     assert row["depth_1pct_usd"] == pytest.approx(float(m.cp_depth_usd(D(50000) * D("1.28").sqrt())), rel=1e-4)
-    assert row["traded_24h"] is None  # its volume is not published: unknown, not "did not trade"
+    assert row["traded_24h"] is True and row["volume_24h_usd"] == 2500.5
 
 
 def test_v7_pools_reach_routes_prices_and_tables_under_their_own_name(v7_tick):
@@ -158,10 +164,99 @@ def test_v7_pools_reach_routes_prices_and_tables_under_their_own_name(v7_tick):
     assert {(h.a, h.b) for h in hops} == {("CNTN", "USDCX"), ("CETH", "USDM1"), ("CC", "CBTC")}
 
 
-def test_the_volume_says_it_is_v4_only_and_a_pool_that_would_not_read_is_named(v7_tick):
+def test_a_pool_that_would_not_read_is_named(v7_tick):
     assert "tradecraft_v7:TC HANDL/MOD" in v7_tick["summary"]["sections_failed"]
+
+
+def test_the_venues_volume_is_v4_and_v7_together(v7_tick):
     row = next(x for x in v7_tick["venues"]["venues"] if x["id"] == "tradecraft")
-    assert "V7 volume is not published yet" in row["note"]
+    assert row["volume_24h_usd"] == pytest.approx(1000 + 2500.5 + 4000 + 7) and "volume_scope" not in row
+    lp = {x["pair"]: x["volume_24h_usd"] for x in v7_tick["lp"]["other_pools"] if x.get("version")}
+    assert lp == {"CNTN/USDCx V7": 2500.5, "cETH/USDM1 V7": 0.0, "CC/CBTC V7": 4000.0}
+    cbtc = next(t for t in v7_tick["tokens"]["tokens"] if t["key"] == "CBTC")
+    assert next(x for x in cbtc["other_pools"] if x["pair"] == "CC/CBTC V7")["volume_24h_usd"] == 4000.0
+
+
+def _collector(tmp_path):
+    import collect
+    c = collect.Collector(tmp_path)
+    asyncio.run(c.http.aclose())
+    return c
+
+
+def test_with_v7_unread_the_total_is_v4s_and_says_so(tmp_path):
+    c, now = _collector(tmp_path), int(time.time())
+    c.slow.update(tc_volume={"TC CC/X LP": 100.0}, tc_v7_volume={"TC A/B #1 CL7": 50.0})
+    c.sources.update(tc_volume=now, tc_v7_volume=now)
+
+    def row():
+        return next(v for v in c._venues(1e6, None, [], now)["venues"] if v["id"] == "tradecraft")
+    assert row()["volume_24h_usd"] == 150.0 and "volume_scope" not in row()
+    c.sources["tc_v7_volume"] = now - 2 * 3600
+    assert row()["volume_24h_usd"] == 100.0 and row()["volume_scope"] == "V4 pools only"
+    c.sources.update(tc_volume=now - 2 * 3600, tc_v7_volume=now)  # V7's alone would read as the venue's
+    assert row()["volume_24h_usd"] is None and "volume_scope" not in row()
+
+
+def test_a_failed_or_partial_v7_read_never_passes_for_a_fresh_one(tmp_path):
+    c = _collector(tmp_path)
+    c.tc_v7 = [_wide(CNTN, INST["USDCx"], "1.28", "50000", "CNTN/USDCx"), _wide(CC_I, INST["CBTC"], "1", "2", "CC/CBTC")]
+    c.tradecraft = _Venue(v7_volumes_usd={"TC CNTN/USDCx #1 CL7": {"1d": D(5)}, "TC CC/CBTC #1 CL7": {"1d": None}})
+    asyncio.run(c._tc_v7_volume())
+    assert c.slow["tc_v7_volume"] == {"TC CNTN/USDCx #1 CL7": 5.0} and "tc_v7_volume" not in c.sources
+    c.tradecraft = _Venue(v7_volumes_usd={"TC CNTN/USDCx #1 CL7": {"1d": D(6)}, "TC CC/CBTC #1 CL7": {"1d": D(0)}})
+    asyncio.run(c._tc_v7_volume())
+    assert c.sources.pop("tc_v7_volume") >= time.time() - 5
+
+    class Down:
+        async def v7_volumes_usd(self):
+            raise VenueRequestError("503")
+    c.tradecraft = Down()
+    asyncio.run(c._tc_v7_volume())
+    assert "tc_v7_volume" not in c.sources and c.slow["tc_v7_volume"]["TC CNTN/USDCx #1 CL7"] == 6.0
+
+
+def test_the_venues_answer_reads_as_dollars_and_no_number_is_none():
+    class Api:
+        def __init__(self, raw):
+            self.raw = raw
+
+        async def _get(self, path, params=None):
+            assert path == "/v7/volume"
+            return self.raw
+    live = json.loads((Path(__file__).parent / "data" / "tradecraft_v7_volume_2026_12_26.json").read_text())
+    got = asyncio.run(TradecraftV7(Api(live)).volumes_usd())
+    assert len(got) == 26 and set(got) == set(ROWS)
+    assert float(sum(v["1d"] for v in got.values())) == pytest.approx(71685.68, abs=0.01)
+    odd = asyncio.run(TradecraftV7(Api([{"ammId": "x", "volumeUsd": {"1d": None, "2d": -1, "3d": "n/a", "7d": "2.5"}}])).volumes_usd())
+    assert odd == {"x": {"1d": None, "2d": None, "3d": None, "7d": D("2.5")}}
+    for bad in ({"error": "x"}, [{"ammId": "x"}], ["x"]):
+        with pytest.raises(VenueRequestError):
+            asyncio.run(TradecraftV7(Api(bad)).volumes_usd())
+
+
+DAY = 1798243200  # 26 Dec 2026, 00:00 UTC
+
+
+def test_a_day_takes_its_v7_volume_once_from_the_reading_after_midnight():
+    hours = [[DAY + h * 3600, 10.0] for h in range(24)]
+    state: dict = {}
+
+    def v4_read():
+        days = vh.with_v7(state, vh.hourly_to_days([hours]))
+        vh.set_daily(state, "tradecraft", "tradecraft", days, DAY + 86400 + 600)
+        vh.set_market_days(state, "tradecraft", "tradecraft", vh.pool_days([hours], ["CC/X"], days), DAY + 86400 + 600)
+    v4_read()
+    assert not vh.record_v7_day(state, DAY + 86400 + 7200, {"A/B V7": 5.0})  # too late to stand for the day
+    assert vh.record_v7_day(state, DAY + 86400 + 900, {"A/B V7": 5.5, "C/D V7": 0.0})
+    assert not vh.record_v7_day(state, DAY + 86400 + 1200, {"A/B V7": 9.0})
+    for _ in range(2):  # the V4 history is read again every hour for a week
+        assert state["daily"]["tradecraft"]["points"] == [[DAY, 245.5]]
+        assert state["market_days"]["tradecraft"]["days"][str(DAY)] == {"CC/X": 240.0, "A/B V7": 5.5}
+        v4_read()
+    late: dict = {}  # the V7 reading first, the V4 hours after it
+    assert vh.record_v7_day(late, DAY + 86400 + 60, {"A/B V7": 5.5})
+    assert list(vh.with_v7(late, vh.hourly_to_days([hours]))) == [[DAY, 245.5]]
 
 
 def test_the_self_check_recomputes_a_tick_with_v7_pools(v7_tick):

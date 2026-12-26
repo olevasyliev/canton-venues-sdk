@@ -261,10 +261,8 @@ VENUES = [
     {"id": "cantex", "name": "Cantex", "kind": "Spot AMM", "status": "priced",
      "note": "Reserves, volume and candles from the public API."},
     {"id": "tradecraft", "name": "Tradecraft", "kind": "Spot AMM", "status": "priced",
-     # Tradecraft publishes no 24h volume for its V7 pools yet (its word: from 28 Dec 2026), so the figure is V4's
-     "volume_scope": "V4 pools only",
-     "note": "Reserves and per-pool volume from the public API. The 24h volume covers its V4 pools; "
-             "V7 volume is not published yet."},
+     # ``volume_scope`` stands on its row only while its V7 pools' volume is unread (``_venues``)
+     "note": "Reserves and per-pool volume from the public API, V4 and V7 pools."},
     {"id": "rocky", "name": "Rocky", "kind": "Spot order book", "status": "priced",
      "note": "Order books and 24h tickers from the public API."},
     {"id": "rocky_perp", "name": "Rocky perps", "kind": "Perpetuals", "status": "priced",
@@ -424,6 +422,11 @@ def _tc_pool_name(st) -> str:
     return f"{a}/{b}"
 
 
+def _v7_pool_name(amm_id: str) -> str:
+    """A V7 pool's name as lp.json writes it, from the venue's id: "TC A/B #<id> CL7" -> "A/B V7"."""
+    return f"{amm_id.removeprefix('TC ').partition(' #')[0]}{venue_history.V7_TAG}"
+
+
 def _market_readings(venues: dict | None, lp_doc: dict | None) -> dict[str, dict[str, float]]:
     """Each venue's own 24-hour volume per market this tick, where it is read and was not kept before
     (30 Nov 2026): Kora's and Edel's per market (venues.json ``markets_24h_usd``, a total is their sum) and
@@ -514,7 +517,7 @@ class Collector:
         self.fail_times: list[int] = []  # ticks that failed, for summary.json failed_ticks_1h
         self.last_error: dict | None = None  # the last failed tick's error and time
         self.temple_cc_book = False  # Temple's CC/USDCx book read this tick (it weighs most in the CC price)
-        self.vol_seen: dict[str, dict] = {"tc": {}, "pp": {}}  # per-pool 24h volume, last good read and when
+        self.vol_seen: dict[str, dict] = {"tc": {}, "tc7": {}, "pp": {}}  # per-pool 24h volume, last good read and when
         self.started = int(time.time())
         self.usdcx_last = Decimal(1)  # CoinGecko's last good USDCx price
         self.temple_error: str | None = None  # why Temple's keyed books were not read, when they were not
@@ -658,6 +661,8 @@ class Collector:
             # with nothing said; now the total ages out after an hour and the watchdog tells
             if vols and not missing:
                 self.sources["tc_volume"] = self.fresh["tradecraft"] = int(time.time())
+        if self.tc_v7:
+            await self._tc_v7_volume()
         try:
             # the per-protocol daily breakdown feeds each venue page's volume history
             dex = await _within(self._json(f"{LLAMA}/overview/dexs/Canton", {"excludeTotalDataChart": "true"}),
@@ -692,7 +697,8 @@ class Collector:
                 async def tc_history() -> list:
                     return [await self.tradecraft.volume_history(st.token_a, st.token_b, "week") for st in tc_states]
                 hist = await _within(tc_history(), SLOW_PART_S, "tradecraft volume history")
-                days = venue_history.hourly_to_days(hist)
+                # its V7 pools have no hourly history: a day's V7 volume is our reading of it (``record_v7_day``)
+                days = venue_history.with_v7(self.vhist, venue_history.hourly_to_days(hist))
                 venue_history.set_daily(self.vhist, "tradecraft", "tradecraft", days, int(time.time()))
                 self.slow["tc_hist_t"] = time.time()
                 # the same hours by pool, kept per day from 30 Nov 2026 (read and summed away before): its
@@ -825,6 +831,32 @@ class Collector:
         if self.cc_inst is None:
             raise RuntimeError("CC's instrument is unknown: Cantex has not answered since the start")
         return self.cc_inst
+
+    async def _tc_v7_volume(self) -> None:
+        """Tradecraft's 24h volume per V7 pool, one call for all of them (its route went live on 26 Dec 2026), kept
+        apart from the V4 pools' so each ages on its own: V7 unread leaves the V4 total standing, marked."""
+        read = getattr(self.tradecraft, "v7_volumes_usd", None)
+        if read is None:
+            return
+        try:
+            got = {i: float(v["1d"]) for i, v in (await _within(read(), READ_S, "tradecraft v7 volume")).items()
+                   if v.get("1d") is not None}
+        except Exception as exc:  # noqa: BLE001
+            log.warning("tradecraft v7 volume: %r", exc)
+            return  # the last read stands for its hour
+        vols, missing = self._volume_seen("tc7", got, [p.pool_id for p in self.tc_v7])
+        for i in missing:
+            log.warning("tradecraft v7 volume: none for %s", i)
+        if vols:
+            self.slow["tc_v7_volume"] = vols
+            if not missing:
+                self.sources["tc_v7_volume"] = int(time.time())
+
+    def _tc_volumes(self, now: int) -> dict[str, float]:
+        """Tradecraft's 24h volume by its own pool id, V4's and V7's, each only while read in the last hour. The
+        two kinds are never the same id, and the venue counts neither in the other."""
+        return {k: v for s in ("tc_volume", "tc_v7_volume") if self._fresh(s, now)
+                for k, v in (self.slow.get(s) or {}).items()}
 
     def _volume_seen(self, venue: str, got: dict[str, float], pools: list[str]) -> tuple[dict[str, float], list[str]]:
         """Each pool's 24h volume: this read's, or its last good one while under an hour old. Returns
@@ -1668,7 +1700,8 @@ class Collector:
                 perp_vol[p["venue"]] = perp_vol.get(p["venue"], 0) + p["turnover_24h_usd"]
         # a 24h volume read over an hour ago is unknown, not shown as current (it froze for days before
         # 2026-10-14 when one pool or market stopped answering)
-        tc_vol = self.slow.get("tc_volume") if self._fresh("tc_volume", now) else None
+        # Tradecraft's V4 and V7 pools together; with V7 unread it is V4's alone and its row says so
+        tc_vol = self._tc_volumes(now) if self.slow.get("tc_volume") and self._fresh("tc_volume", now) else None
         own = {"cantex": cx_volume_usd, "tradecraft": sum(tc_vol.values()) if tc_vol else None,
                "rocky": rocky_spot_vol, **perp_vol}
         temple_live = self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S)
@@ -1700,8 +1733,8 @@ class Collector:
             rows.append({k: v[k] for k in ("id", "name", "kind")} | {
                 "note": note, "status": status,
                 "volume_24h_usd": r(vol, 2) if vol is not None else None})
-            if v.get("volume_scope") and vol is not None:  # what the venue's own figure leaves out
-                rows[-1]["volume_scope"] = v["volume_scope"]
+            if v["id"] == "tradecraft" and vol is not None and not self._fresh("tc_v7_volume", now):
+                rows[-1]["volume_scope"] = "V4 pools only"  # what the figure leaves out this tick
             if v["id"] == "temple" and temple_live and self.slow.get("temple_volume"):
                 # Temple's own list of markets that settled in 24h, so a page can say how many we price
                 rows[-1]["markets_24h"] = sorted(self.slow["temple_volume"])
@@ -1745,7 +1778,8 @@ class Collector:
                                                 else t.get("base_volume")) or 0) for t in cx)
         tc_cc = [st.amm_id for st in tc_states if CC in (st.token_a, st.token_b)]
         if tc_cc and self._fresh("tc_volume", now):
-            tc_vol = self.slow.get("tc_volume") or {}
+            tc_vol = self._tc_volumes(now)
+            tc_cc += [o["pool_id"] for o in self.other_pools if o["cl"] and CC in (m.key(o["a"]), m.key(o["b"]))]
             out["tradecraft"] = sum(tc_vol.get(a, 0.0) for a in tc_cc)
         if "poolparty" in self.live and self.slow.get("pp_volume") is not None:
             out["poolparty"] = self._pp_volume_usd(cc_usd)[1]  # the CC side of every CC pool, as its total
@@ -1878,7 +1912,7 @@ class Collector:
             (a, known_a), (b, known_b) = name(p.a), name(p.b)
             ra, rb = m.cl_reserves(p)
             if ra > 0 and rb > 0:
-                self._other("tradecraft", a, b, ra, rb, None, named=known_a and known_b, fee=p.fee, cl=p)
+                self._other("tradecraft", a, b, ra, rb, None, named=known_a and known_b, fee=p.fee, pool_id=p.pool_id, cl=p)
 
     async def _reserve_venues(self, books, cx_states) -> None:
         """OneSwap and Pool Party CC pools into ``books``; each venue fails alone.
@@ -2034,11 +2068,13 @@ class Collector:
         return None
 
     def _other_json(self, prices) -> list[dict]:
-        """Pools without CC (lp.json other_pools), valued by ``_other_tvl``."""
+        """Pools without CC (lp.json other_pools), valued by ``_other_tvl``; a V7 pool's row carries its volume."""
+        vols = self._tc_volumes(int(time.time()))
         rows = [{"venue": p["venue"], "pair": f"{p['a']}/{p['b']}{p['tag']}",
                  "reason": "V7: concentrated liquidity" if p["cl"] else "pairs two tokens, not CC",
                  "tvl_usd": r(self._other_tvl(p, prices), 2),
-                 **({"version": "V7", "depth_1pct_usd": r(self._other_depth(p, prices), 2)} if p["cl"] else {}),
+                 **({"version": "V7", "depth_1pct_usd": r(self._other_depth(p, prices), 2),
+                     "volume_24h_usd": r(vols.get(p["pool_id"]), 2)} if p["cl"] else {}),
                  **({"not_trading_since": p["still"]["since"]} if p.get("still") else {})} for p in self.other_pools]
         return sorted(rows, key=lambda x: -(x["tvl_usd"] or 0))
 
@@ -2431,6 +2467,9 @@ class Collector:
                     # in the tick of the hourly sample, so a day's markets add up to that day's reading
                     try:
                         venue_history.record_market_readings(self.vhist, now, _market_readings(venues, lp_doc))
+                        if self._fresh("tc_v7_volume", now):
+                            venue_history.record_v7_day(self.vhist, now, {
+                                _v7_pool_name(i): v for i, v in (self.slow.get("tc_v7_volume") or {}).items()})
                     except Exception:  # noqa: BLE001
                         self._section_failed("market_days")
                 if took or slow:
@@ -2717,7 +2756,7 @@ class Collector:
         now = now_ms // 1000
         tc_live = self._fresh("tc_volume", now)
         temple_live = self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S)
-        tc_vol = self.slow.get("tc_volume", {}) if tc_live else {}
+        tc_vol = self._tc_volumes(now)
         pp_vol, _ = self._pp_volume_usd(cc_usd)
         # Temple quotes everything in USDCx, which the settled-volume route already reports in dollars.
         # Its CC/USDCx market is credited to USDCx, as every CC/USDCx pool's volume is
@@ -2847,7 +2886,7 @@ class Collector:
             unit = self.cc_at.get(o["venue"], theirs_usd) if other == CC else theirs_usd
             px = unit * theirs / mine if unit else None
             side = theirs * theirs_usd if theirs_usd else mine * prices[sym]
-            vol = tc_vol.get(o["pool_id"]) if o["venue"] == "tradecraft" and tc_live else None
+            vol = tc_vol.get(o["pool_id"]) if o["venue"] == "tradecraft" and (tc_live or o["cl"]) else None
             rows.append({"venue": o["venue"], "pair": f"{o['a']}/{o['b']}{o['tag']}", "vs": other,
                          **({"version": "V7"} if o["cl"] else {}),
                          "price_usd": r(px, 8) if px is not None else None,

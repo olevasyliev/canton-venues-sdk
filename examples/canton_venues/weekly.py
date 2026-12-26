@@ -84,7 +84,7 @@ LLAMA_SLUG = {"temple": "Temple", "cantex": "Cantex", "rocky": "Rocky Exchange S
 # where a day's figure came from, as the page says it
 SOURCE = {"temple": "Temple's own settled volume", "cantex": "Cantex's own volume in CC, at our CC price that day",
           "rocky": "Rocky's own daily candles, every market",
-          "tradecraft": "Tradecraft's own hourly volume history", "reading": "our reading of its 24-hour volume "
+          "tradecraft": "Tradecraft's own volume history", "reading": "our reading of its 24-hour volume "
           "just after midnight UTC", "defillama": "an outside daily record of the closed day (small print)"}
 OWN_DAY = {"temple", "cantex", "rocky"}  # venues whose own API answers for an exact past day
 # Rocky's daily candles are its day record from 20 Oct 2026: they matched the outside record to 0.01%
