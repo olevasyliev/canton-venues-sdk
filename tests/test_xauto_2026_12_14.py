@@ -409,6 +409,23 @@ def test_tiles_keep_area_to_scale():
     assert max(x + w for x, _, w, _ in boxes) == pytest.approx(1128) and max(y + h for _, y, _, h in boxes) == pytest.approx(1096)
 
 
+def test_a_low_tile_keeps_its_text_inside(world):
+    """The week of 21 to 27 December: two assets of 4 and 5% share a row 129 high."""
+    s = build("week", world)
+    rows = [("Bitcoin", "", 80.52e6), ("Gold", "", 47.35e6), ("CC", "", 16.25e6), ("Silver", "", 10.85e6), ("Ether", "", 8.89e6), ("Solana", "", 7.1e6)]
+    s.d["tiles"], s.d["total"] = rows, 178.85e6
+    boxes = xcards.tiles([r[2] for r in rows])
+    assert 118 <= boxes[4][3] < 130
+    img = xcards.draw(s, {}).convert("RGB")
+    k = img.width / 1200
+    for x, y, w, h in boxes[4:]:
+        dark = [py for py in range(round(y * k), round((y + h) * k)) for px in range(round((x + 8) * k), round((x + w - 8) * k), 2)
+                if sum(img.getpixel((px, py))) < 200]
+        assert dark and max(dark) < (y + h - 14) * k
+    for x, y, w, h in boxes[4:]:  # nothing written on the edge between the tiles or below them
+        assert all(sum(img.getpixel((px, round((y + h + 3) * k)))) > 740 for px in range(round(x * k), round((x + w) * k), 3))
+
+
 def test_the_video_plays_and_ends_on_the_still(world, tmp_path):
     if xcards.ffmpeg() is None:
         pytest.skip("no ffmpeg on this machine")

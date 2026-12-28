@@ -17,6 +17,8 @@ Group=canton-mcp
 ExecStart=/opt/canton-venues/.venv/bin/python mcp_server.py --http --host 127.0.0.1 --port 8097
 Restart=always
 RestartSec=10
+# an agent holding a connection open kept a restart waiting for the default 90 s, 502 meanwhile (26 Dec 2026)
+TimeoutStopSec=5
 MemoryMax=200M
 CPUQuota=25%
 # Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. Internet-facing: it reads the web

@@ -354,13 +354,21 @@ def week(s, icons) -> Image.Image:
     for (name, key, v), (x, y, w, h) in zip(rows, tiles([r[2] for r in rows])):
         bg, fg = next((b, f) for lim, b, f in TILES if v / total >= lim)
         c.rect(x, y, x + w, y + h, bg, 4)
-        if w < 130 or h < 130:
+        if w < 130 or h < 118:
             raise Unfit(f"{name}: too small a tile")
         tx = x + 24 + (48 if c.icon(icons.get(key), x + 24, y + 25, 36) else 0)
         c.mid(tx, y + 22 + 20.9, name, c.fitted(name, 31, x + w - 10 - tx, 22, weight=600), fg, weight=600)
-        size = c.fitted(usd(v, 1), 54 if w > 330 else 40, w - 34, 28, weight=700)
-        c.mid(x + 24, y + 73.85 + size * 0.575, usd(v, 1), size, fg, weight=700, spacing=-0.5)
-        c.mid(x + 24, y + 73.85 + size * 1.15 + 20.25, f"{v / total:.0%}", 30, fg)
+        amount, part = usd(v, 1), f"{v / total:.0%}"
+        size = c.fitted(amount, 54 if w > 330 else 40, w - 34, 28, weight=700)
+        if h >= 121 + size * 1.15:
+            c.mid(x + 24, y + 73.85 + size * 0.575, amount, size, fg, weight=700, spacing=-0.5)
+            c.mid(x + 24, y + 73.85 + size * 1.15 + 20.25, part, 30, fg)
+            continue
+        # a low tile has no room for a third line: the share stands beside the amount
+        beside = c.width(part, 30) + 16
+        size = c.fitted(amount, 36, w - 34 - beside, 28, weight=700)
+        c.mid(x + 24, y + 90, amount, size, fg, weight=700, spacing=-0.5)
+        c.mid(x + 24 + c.width(amount, size, 700) + 16, y + 90, part, 30, fg)
     return c.done()
 
 
