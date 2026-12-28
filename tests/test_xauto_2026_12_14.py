@@ -682,14 +682,14 @@ class Bench:
     def __init__(self, tmp: Path, keys: Path, x: FakeX, chat: Chat):
         self.state, self.keys, self.x, self.chat, self.built = tmp / "state", keys, x, chat, []
 
-    def run(self, now=TUE, make=None, draw=None) -> str:
+    def run(self, now=TUE, make=None, draw=None, again=None) -> str:
         def build_(kind, mode, sid):
             self.built.append((kind, mode, sid))
             return make(kind, mode, sid) if make else story(kind, poll=["A", "B"]) if kind == "question" else story(kind)
         return xauto.Run(self.state, self.keys, None, now, xauto.Owner(self.chat),
                          lambda path: xclient.XClient(path, http=self.x, now=now.timestamp, sleep=lambda s: None),
                          build=build_, sleep=lambda s: None, draw=draw or (lambda s, icons: (b"png", b"mp4" if s.kind == "hours" else None)),
-                         icons=dict).go()
+                         icons=dict).go(again)
 
     def slots(self) -> dict:
         return json.loads((self.state / "xauto.json").read_text())["slots"]
@@ -889,6 +889,37 @@ def test_what_was_said_before_is_remembered_by_mode(bench, monkeypatch):
     monkeypatch.setenv("XAUTO", "live")
     bench.run(at("2026-12-22", "15:31:00"), lambda *_: story(value=2.0))
     assert xauto.Ledger(bench.state / "xauto.json").last("live")("depth", "", "k") == 2.0
+
+
+def test_a_skipped_slot_goes_out_once_more_on_the_owners_word(bench, monkeypatch):
+    monkeypatch.setenv("XAUTO", "live")
+    sid, late = "2026-12-15 15:30", TUE + timedelta(minutes=35)
+
+    def broken(*_):
+        raise xcards.Unfit("too small a tile")
+    assert bench.run(late, draw=broken) == "skipped" and bench.x.posts == []
+    hours = TUE + timedelta(hours=3)
+    assert bench.run(hours) == "nothing due" and bench.x.posts == []  # by itself it never comes back
+    assert bench.run(hours, draw=broken, again=sid) == "skipped" and "too small a tile" in bench.slots()[sid]["why"]
+    assert bench.run(hours, again=sid) == "posted" and len(bench.x.posts) == 1
+    assert bench.slots()[sid]["state"] == "posted" and "why" not in bench.slots()[sid]
+    assert bench.run(hours, again=sid) == "not a skipped slot" and len(bench.x.posts) == 1
+
+
+def test_again_is_for_a_slot_of_today_that_surely_gave_no_post(bench, monkeypatch):
+    monkeypatch.setenv("XAUTO", "live")
+    sid = "2026-12-15 15:30"
+    assert bench.run(TUE - timedelta(hours=1), again=sid) == "not a slot of today"  # its time has not come
+    assert bench.run(TUE, again=sid) == "not a skipped slot"  # not tried yet: the timer's own
+    ledger = xauto.Ledger(bench.state / "xauto.json")
+    for state in ("sending", "unknown", "posted", "failed", "refused", "draft"):
+        ledger.put(sid, kind="depth", mode="live", state=state)
+        assert bench.run(TUE + timedelta(hours=2), again=sid) == "not a skipped slot"
+    ledger.put(sid, state="skipped")
+    assert bench.run(TUE + timedelta(days=1), again=sid) == "not a slot of today"
+    (bench.keys / "STOP").touch()
+    assert bench.run(TUE + timedelta(hours=2), again=sid) == "off"
+    assert bench.x.posts == [] and bench.built == []
 
 
 def test_a_slot_nobody_ran_is_told_once(bench):

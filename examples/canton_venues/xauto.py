@@ -251,8 +251,8 @@ class Run:
     def now(self) -> datetime:
         return self.fixed or datetime.now(UTC)
 
-    def go(self) -> str:
-        """What happened, in a word, for the log and the tests."""
+    def go(self, again: str | None = None) -> str:
+        """What happened, in a word, for the log and the tests. ``again``: one slot of today, on the owner's word."""
         self.state.mkdir(parents=True, exist_ok=True)
         with alone(self.state / "xauto.lock") as free:
             if not free:
@@ -262,7 +262,21 @@ class Run:
             except (OSError, ValueError, AttributeError):
                 self.owner.say("X posts: the ledger cannot be read, so nothing is posted until it is looked at.")
                 return "no ledger"
-            return self._go()
+            return self._go() if again is None else self._again(again)
+
+    def _again(self, sid: str) -> str:
+        """A slot of today that gave no post, once more after its time: the same checks, the same single send.
+        Never one that went out, may have gone out, or was not tried yet."""
+        now, mode = self.now(), mode_now(self.keys)
+        self._close_open()
+        self.ledger.save()
+        kind = next((k for s, k, start in slots(now.astimezone(MADRID).date()) if s == sid and start <= now), None)
+        if mode == "off" or kind is None:
+            return "off" if mode == "off" else "not a slot of today"
+        if self.ledger.slots.get(sid, {}).get("state") not in ("skipped", "missed"):
+            return "not a skipped slot"
+        self.ledger.slots[sid].pop("why", None)
+        return self._slot(sid, kind, mode, now, True)
 
     def _go(self) -> str:
         now, mode = self.now(), mode_now(self.keys)
@@ -280,7 +294,9 @@ class Run:
         sid, kind, start = slot
         if self.ledger.slots.get(sid, {}).get("state") in DONE:
             return "done already"
-        final = (now - start).total_seconds() >= LAST_TRY_S
+        return self._slot(sid, kind, mode, now, (now - start).total_seconds() >= LAST_TRY_S)
+
+    def _slot(self, sid: str, kind: str, mode: str, now: datetime, final: bool) -> str:
         note = ""
         if mode == "live" and not (self.keys / "token.json").exists():
             mode, note = "dry", "X is not connected, so this is a draft."
@@ -432,6 +448,7 @@ def main() -> None:
     ap.add_argument("--keys", type=Path, help="where token.json and STOP are")
     ap.add_argument("--preview", type=Path, help="draw into this directory and send nothing")
     ap.add_argument("--kind", choices=list(NAME), action="append", help="with --preview: only these")
+    ap.add_argument("--again", metavar="SLOT", help="one slot of today that was skipped or missed, as 'YYYY-MM-DD HH:MM': make and send it now")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     for name in ("httpx", "httpcore"):  # their lines carry whole addresses
@@ -441,7 +458,7 @@ def main() -> None:
         return
     if not (a.state and a.keys):
         ap.error("--state and --keys are needed")
-    log.info("%s", Run(a.state, a.keys, a.api).go())
+    log.info("%s", Run(a.state, a.keys, a.api).go(a.again))
 
 
 if __name__ == "__main__":
