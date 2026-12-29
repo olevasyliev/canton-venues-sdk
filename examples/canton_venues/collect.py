@@ -202,6 +202,10 @@ STEPS = [
      "what": "Temple moved its books from USDCx to USDC on 29 Dec 2026, about 13:20 UTC. They count again from this "
              "step, USDC valued as USDCx while the two trade within 1% of each other; between the two, prices came from the "
              "other venues without Temple's books."},
+    {"id": "kora-trusd-books", "keys": ["CBTC", "EXAU"], "premium": True,
+     "what": "Kora's books in trUSD, its gold and CBTC markets since 16 Dec 2026, join each token's price, depth, volume "
+             "and every dollar comparison: trUSD at the price of Kora's own trUSD/USDCx book, and a trade against USDCx "
+             "as two orders, one on each book. Until this step they were in Kora's volume alone."},
 ]
 # Alerts our own method made, taken out of the site's feed (founder 2026-10-15): (time, key). Between the
 # CC price step and the per-venue valuation fix on 14.10, pool tokens were valued at the market CC price
@@ -242,6 +246,11 @@ EDEL_VOLUME_PUBLISHED = True
 # Order-book venues with a public API read by one reader (``_clob_spot``): their USDCx books are compared as
 # Temple's are, their CC/USDCx book joins the CC price, each book takes the taker fee its market states.
 CLOB = ("kora", "edel")
+# The tokens their books are quoted in that we read, in the order they are read: USDCx; USDC, which counts
+# as USDCx while the two trade within 1% of each other; trUSD, worth what the venue's own trUSD book says
+# (``_clob_read``). Kora moved gold and CBTC to trUSD on 16 Dec 2026: most of what it trades.
+CLOB_QUOTES = (USDCX, "USDC", *m.OWN_DOLLARS)
+CLOB_NOT_OPEN = "ENGINE_UNAVAILABLE"  # Kora's answer for a market it lists and has not opened (cSOL-trUSD, 29 Dec 2026)
 
 
 def _volume_published(venue: str) -> bool:
@@ -418,6 +427,14 @@ def _tc_swap(st):
         rin, rout = (st.reserve_a, st.reserve_b) if a_to_b else (st.reserve_b, st.reserve_a)
         return swap_output(rin, rout, amount, st.total_fee)
     return swap
+
+
+def _over_books(bs: list[dict]) -> dict:
+    """A token's quote on one venue over every book of it there: the price weighted by depth, the depths
+    added up, the deepest book named."""
+    top = max(bs, key=lambda b: b["depth_usd"])
+    return {**top, "price_usd": r(m.weighted_usd([(b["price_usd"], b["depth_usd"]) for b in bs]) or top["price_usd"], 8),
+            "depth_usd": r(sum(b["depth_usd"] for b in bs), 2), "books": len(bs)}
 
 
 def _book_name(held: dict, b) -> str:
@@ -1115,12 +1132,7 @@ class Collector:
             found.setdefault(k, []).extend(bs)
         # a token's depth on Rocky is every one of its books (CBTC: a USDCx and a USDC.B book, each
         # ~$35M within 1%, only the deeper one counted before 2026-10-14); the deepest is named
-        out: dict = {}
-        for k, bs in found.items():
-            top, depth = max(bs, key=lambda b: b["depth_usd"]), sum(b["depth_usd"] for b in bs)
-            out[k] = {**top, "price_usd": r(m.weighted_usd([(b["price_usd"], b["depth_usd"]) for b in bs])
-                                           or top["price_usd"], 8),
-                      "depth_usd": r(depth, 2), "books": len(bs)}
+        out: dict = {k: _over_books(bs) for k, bs in found.items()}
         # Volume per market from Rocky's own hourly candles while they are fresh; a market without one
         # takes its 24h ticker's figure only above 0, else its volume is unknown, not $0. On 2026-11-30
         # the ticker read "0" on every market and left out CC-USDCX and CBTC-USDM1: with the candles an
@@ -1321,13 +1333,13 @@ class Collector:
         return out, kept, cc, cc_book
 
     async def _clob_spot(self, name: str, books, usdcx_usd) -> tuple[dict, dict, m.BookVenue | None]:
-        """A public order book's USDCx books (Kora's, Edel's: ``CLOB``), in Temple's shape, plus its CC/USDCx
+        """A public order book's dollar books (Kora's, Edel's: ``CLOB``), in Temple's shape, plus its CC/USDCx
         book, which joins every CC/USDCx comparison and the CC price as Temple's does (``m.CCBook``).
 
         Each book takes the taker fee the venue states for that market (Kora: 2.5 bps on all seven,
         2026-11-23; Edel: 2.5 bps, 5 on EDELx, 2026-12-15); ``model.BOOK_TAKER_FEE[name]`` stands in only
-        for a market that states none. Books quoted in anything but USDCx (Kora's CBTC-eXAU, cETH-eXAU) are
-        left out: no book quoted in anything but a dollar token enters our routes, depth or prices yet. The
+        for a market that states none. Books quoted in anything but a dollar token (Kora's CBTC-eXAU,
+        cETH-eXAU, closed since) are left out of our routes, depth and prices. The
         venue's own 24h volume is read into ``self.clob_volume[name]`` and counted only under its switch
         (``_volume_published``).
         """
@@ -1353,15 +1365,28 @@ class Collector:
                 self.clob_rules[name] = await venue.order_rules()
             except Exception as exc:  # noqa: BLE001
                 log.warning("%s: order rules not read: %r", name, exc)
-        out, kept, cc_book, errors, tried = {}, {}, None, [], 0
-        for mk in markets:
-            if not mk.is_trading or m.key(mk.quote) != USDCX:
-                continue
-            k = m.key(mk.base)
+        found: dict[str, list[dict]] = {}
+        kept: dict[str, dict[str, m.BookVenue]] = {}
+        cc_book, cc_depth, errors, tried = None, Decimal(0), [], 0
+        # what a quote token is worth, and the dollars its own market here trades within 1%. trUSD is worth
+        # the mid of the venue's own book of it, so its books are read first: what a sale there really
+        # becomes, never $1 by its name. With no such market this tick (or under $1K in it) there is no way
+        # from trUSD to a dollar on the venue, and its trUSD books are not read, which the site then says
+        worth = {USDCX: usdcx_usd, **({"USDC": usdcx_usd} if self.usdc_par else {})}
+        way: dict[str, Decimal] = {}
+        listed = [(mk, m.key(mk.base), m.key(mk.quote)) for mk in markets if mk.is_trading]
+        for mk, k, q in sorted((x for x in listed if x[2] in CLOB_QUOTES),
+                               key=lambda x: (x[1] not in m.OWN_DOLLARS, CLOB_QUOTES.index(x[2]))):
             tried += 1
+            if q not in worth:
+                self._book_unread(name, mk.symbol)
+                errors.append(f"{mk.symbol}: no dollar price for {mk.quote}")
+                continue
             try:  # one book that fails is left out alone, not every book of the venue
                 book = await venue.order_book(mk.symbol)
             except Exception as exc:  # noqa: BLE001
+                if CLOB_NOT_OPEN in str(exc):  # no failed read; one that trades all the same is named (``_traded_unread``)
+                    continue
                 self._book_unread(name, mk.symbol)
                 errors.append(f"{mk.symbol}: {type(exc).__name__}: {exc}"[:120])
                 continue
@@ -1377,18 +1402,24 @@ class Collector:
                 continue
             self.watch.note(name, mk.symbol, book, time.time())
             fee = fees.get(mk.symbol, m.BOOK_TAKER_FEE[name])
-            depth = self._depth_backed(name, mk.symbol, book, k, USDCX, book.mid_price, usdcx_usd)
-            info = {"symbol": mk.symbol, "quote": USDCX, "price_usd": r(book.mid_price * usdcx_usd, 8),
-                    "depth_usd": r(depth, 2),
-                    "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2),
-                    "volume_24h_usd": None}
+            depth = self._depth_backed(name, mk.symbol, book, k, q, book.mid_price, worth[q])
             bv = m.BookVenue(name, mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
-                             tuple((lv.price, lv.size) for lv in book.asks), usdcx_usd, fee)
-            if k == CC:
-                cc_book = bv
+                             tuple((lv.price, lv.size) for lv in book.asks), worth[q], fee)
+            if k == CC:  # one CC book a venue, the deeper: another that trades is named as not read
+                if q not in m.OWN_DOLLARS and (cc_book is None or depth > cc_depth):
+                    cc_book, cc_depth = bv, depth
                 continue
-            out[k] = {name: info}
-            kept[k] = {name: bv}
+            if k in m.OWN_DOLLARS and depth >= MIN_MARKET_USD:
+                worth.setdefault(k, book.mid_price * worth[q])
+                way[k] = way.get(k, Decimal(0)) + depth
+            # a book against trUSD weighs what the thinner of the two trades within 1%, the book or trUSD's
+            # own, as a pool of two other tokens does (``_with_other_pools``)
+            found.setdefault(k, []).append({
+                "symbol": mk.symbol, "quote": q, "price_usd": book.mid_price * worth[q],
+                "depth_usd": min(depth, way.get(q, depth)),
+                "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2)})
+            kept.setdefault(k, {})[mk.symbol] = bv
+        out = {k: {name: {**_over_books(bs), "volume_24h_usd": None}} for k, bs in found.items()}
         if tried and not out and cc_book is None:  # every book failed or one-sided: the venue was not read
             raise ValueError(f"no usable book ({'; '.join(errors)[:200]})")
         self._moving(name)
@@ -1422,8 +1453,9 @@ class Collector:
         except Exception as exc:  # noqa: BLE001
             log.warning("%s volume: %r", name, exc)
         if _volume_published(name):
-            for k, v in out.items():
-                v[name]["volume_24h_usd"] = r(self.clob_volume[name].get(v[name]["symbol"]), 2)
+            for k, v in out.items():  # over every book of the token here
+                vols = [x for b in found[k] if (x := self.clob_volume[name].get(b["symbol"])) is not None]
+                v[name]["volume_24h_usd"] = r(sum(vols), 2) if vols else None
         self.clob_cc_book[name] = cc_book is not None
         self.fresh[name] = int(time.time())
         return out, kept, cc_book
@@ -2495,7 +2527,7 @@ class Collector:
             "t": now, "cc_usd": float(cc_usd),
             "pools": {k: {v: m.pool_to_json(p) for v, p in pools.items()} for k, pools in books.items()},
             # every dollar-quoted book by token and market (Rocky's in USDCx and USDC.B, Temple's in USDC,
-            # Kora's in USDCx; ``counts_as``: the token its quote counts as while the two trade within 1%,
+            # Kora's in USDCx and trUSD; ``counts_as``: the token its quote counts as while the two trade within 1%,
             # ``m.COUNTS_AS``); CC's own books on Temple and Kora sit under CC, so the MCP quote prices
             # CC/USDCx on them too. A market name another venue's book already holds is listed with its
             # venue in front (``_book_name``).
@@ -3339,8 +3371,8 @@ class Collector:
     @staticmethod
     def _traded_unread(venues: dict, read) -> dict[str, dict[str, float]]:
         """By venue, the markets that trade by its own report and whose book is in none of our figures, with
-        their 24h volume in dollars: quoted in a token we do not take as a dollar yet (Kora's gold and CBTC
-        against trUSD since 16 Dec 2026), or in another token (Rocky's EXAU-CBTC). Temple's: ``_temple_unread``.
+        their 24h volume in dollars: quoted in a token we do not take as a dollar (Kora's gold and CBTC against
+        trUSD, 16 to 29 Dec 2026), or in another token (Rocky's EXAU-CBTC). Temple's: ``_temple_unread``.
         ``read``: every book this tick's figures are made of, CC's own and the pegged ones among them."""
         have: dict[str, set] = {}
         for b in read:

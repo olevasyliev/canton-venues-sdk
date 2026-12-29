@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 import gaps
 import market_archive
 from crosscheck import TEMPLE, http_get
-from model import STABLES, metals_open
+from model import OWN_DOLLARS, STABLES, metals_open
 from xpost import LIMIT, LINK, x_len
 
 log = logging.getLogger("xfigures")
@@ -520,12 +520,41 @@ def _walk(levels: list, want: float, buying: bool) -> float | None:
     return None
 
 
-def _usdcx_books(pools: dict, key: str) -> dict[str, dict]:
-    """Each venue's order book for a token against USDCx, or USDC where it counts as USDCx (Temple's)."""
-    return {b["venue"]: b for b in ((pools.get("books") or {}).get(key) or {}).values()
-            if "USDCX" in (b.get("quote"), b.get("counts_as")) and b.get("bids") and b.get("asks")}
+def _dollar_books(pools: dict, key: str) -> dict[str, dict]:
+    """Each venue's order book for a token against a dollar: USDCx, USDC where it counts as USDCx (Temple's), or
+    a dollar token the venue trades for USDCx on another book of its own (Kora's trUSD), which comes along as
+    ``on``: a trade for USDCx is then an order on each."""
+    every = pools.get("books") or {}
+
+    def usdcx(k: str) -> dict[str, dict]:
+        return {b["venue"]: b for b in (every.get(k) or {}).values()
+                if "USDCX" in (b.get("quote"), b.get("counts_as")) and b.get("bids") and b.get("asks")}
+    out = usdcx(key)
+    for b in (every.get(key) or {}).values():
+        if b.get("quote") in OWN_DOLLARS and b["venue"] not in out and b.get("bids") and b.get("asks"):
+            if on := usdcx(b["quote"]).get(b["venue"]):
+                out[b["venue"]] = {**b, "on": on}
+    return out
 
 
+def _sold(b: dict, qty: float) -> float | None:
+    """Dollars a sale of ``qty`` brings on a book, its fee off, through its second book where it has one; None
+    when a book ends first."""
+    got = _walk(b["bids"], qty, False)
+    if got is None:
+        return None
+    got *= 1 - float(b["fee"])
+    return _sold(b["on"], got) if b.get("on") else got * float(b["quote_usd"])
+
+
+def _bought(b: dict, usd_in: float) -> float | None:
+    """The tokens ``usd_in`` dollars buy, as ``_sold``."""
+    pay = _bought(b["on"], usd_in) if b.get("on") else usd_in / float(b["quote_usd"])
+    got = None if pay is None else _walk(b["asks"], pay, True)
+    return None if got is None else got * (1 - float(b["fee"]))
+
+
+QUOTED = {"USDC": "USDC", "TRUSD": "trUSD"}  # how a card writes what a book is quoted in, else USDCx
 SIZES = (1_000, 10_000, 50_000, 100_000, 250_000, 500_000)
 # what a trade is priced on: token key -> its row in execution.json
 COST = {"CC": "USDCX", "CBTC": "CBTC:USD", "EXAU": "EXAU:USD", "CSOL": "CSOL:USD", "EXAG": "EXAG:USD"}
@@ -568,7 +597,7 @@ def cost(data: Data, last: Last, used=lambda s: 0, subject: str | None = None, *
     told: list[str] = []
     for key in [subject] if subject else rotate(list(COST), used):
         try:
-            return _cost(data, key, pairs.get(COST[key]), _usdcx_books(pools, key), prices.get(key), ex, last)
+            return _cost(data, key, pairs.get(COST[key]), _dollar_books(pools, key), prices.get(key), ex, last)
         except Hold as exc:
             told.append(f"{ASSET[key]}: {exc}")
     raise Odd("no token to price. " + "; ".join(told))
@@ -597,22 +626,20 @@ def _cost(data: Data, key: str, pair: dict | None, books: dict, price: float | N
             b = books.get(v)
             if b is None:
                 raise Odd(f"the best price at {usd(size)} is not on an order book")
-            # the pair's own middle price and unit: CC is priced in USDCx, a token in dollars
-            unit, mid = (b["quote_usd"], pair["market_mid"]) if pair["kind"] == "cc" else (1.0, price)
-            worth = size / unit
-            out = (_walk(b["bids"], worth / mid, False) if side == "sell"
-                   else _walk(b["asks"], worth if pair["kind"] == "cc" else size / b["quote_usd"], True))
+            # against the pair's own middle price: CC's is in USDCx, a token's in dollars
+            mid = pair["market_mid"] * b["quote_usd"] if pair["kind"] == "cc" else price
+            out = _sold(b, size / mid) if side == "sell" else _bought(b, size)
             if out is None:
                 raise Odd(f"{VENUE.get(v, v)}'s book does not hold {usd(size)}")
-            out *= (1 - float(b["fee"])) * (mid if side == "buy" else 1.0 if pair["kind"] == "cc" else b["quote_usd"])
-            agree(f"{side}ing {usd(size)}, hundredths of a percent", x, (1 - out / worth) * 1e4, 0.03, 0.3)
+            back = out if side == "sell" else out * mid
+            agree(f"{side}ing {usd(size)}, hundredths of a percent", x, (1 - back / size) * 1e4, 0.03, 0.3)
             bps[side].append(x)
             venues.add(v)
         sizes.append(size)
     if len(sizes) < 4:
         raise Odd(f"whole fills only up to {usd(sizes[-1]) if sizes else 'nothing'}")
     at = sizes.index(100_000)
-    past = [_sale_cost(_usdcx_books(r, key), p, 100_000) for r in data.archive() if (p := _then(r, key))]
+    past = [_sale_cost(_dollar_books(r, key), p, 100_000) for r in data.archive() if (p := _then(r, key))]
     if past and not 0.5 <= bps["sell"][at] * 10 / max(usual := statistics.median(past), 0.01) <= 2:
         was = f"${usual:,.0f}" if usual < 100_000 else "more than the books held"
         raise Odd(f"selling {usd(100_000)} costs ${bps['sell'][at] * 10:,.0f} now, {was} in the middle of the last day")
@@ -631,13 +658,20 @@ def _cost(data: Data, key: str, pair: dict | None, books: dict, price: float | N
 
 def _sale_cost(books: dict, price: float, size: float) -> float:
     """Dollars lost against ``price`` selling ``size`` on the best of the books; infinity when none holds it."""
-    got = [out * (1 - float(b["fee"])) * float(b["quote_usd"]) for b in books.values()
-           if (out := _walk(b["bids"], size / price, False)) is not None]
+    got = [out for b in books.values() if (out := _sold(b, size / price)) is not None]
     return size - max(got) if got else math.inf
 
 
 def _sells_within(b: dict, price: float, limit: float = 0.01) -> float:
     """The largest sale, in dollars at ``price``, a book takes at an average cost of ``limit`` or less."""
+    if b.get("on"):  # through two books: halved down to the largest size that still brings enough
+        def holds(q: float) -> bool:
+            return (got := _sold(b, q)) is not None and got >= (1 - limit) * price * q
+        lo, hi = 0.0, sum(float(q) for _, q in b["bids"])
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if holds(mid) else (lo, mid)
+        return lo * price
     unit = (1 - float(b["fee"])) * float(b.get("quote_usd") or 1)
     qty = got = 0.0
     for p, q in b["bids"]:
@@ -671,13 +705,13 @@ def depth(data: Data, last: Last, **_) -> Story:
         raise Odd("fewer than five tokens with $10K to sell within 1%")
     past = data.archive()
     for name, key, v, by_venue, price in top:
-        books = _usdcx_books(pools, key)
+        books = _dollar_books(pools, key)
         for venue, b in books.items():
             agree(f"{name} on {VENUE.get(venue, venue)}", float(by_venue.get(venue) or 0), _sells_within(b, price), 0.03, 3_000)
         if sum(float(by_venue.get(s) or 0) for s in books) < 0.8 * v:
             raise Odd(f"{name}: most of it is not on an order book we can check")
         _usual(f"{name} within 1%", sum(_sells_within(b, price) for b in books.values()),
-               [sum(_sells_within(b, p) for b in _usdcx_books(r, key).values()) for r in past if (p := _then(r, key))])
+               [sum(_sells_within(b, p) for b in _dollar_books(r, key).values()) for r in past if (p := _then(r, key))])
     table = "\n".join(f"{n} {usd(v)}" for n, _, v, *_ in top)
     if left := _left(ex, *(r[1] for r in top)):
         table += f"\n\nNot counted, because we could not read them: {left}."
@@ -717,7 +751,7 @@ BOOK_MIN = 150_000
 
 
 def _book_sides(pools: dict, key: str) -> tuple[list[float], list[float], dict[str, dict], list[float]]:
-    books = _usdcx_books(pools, key)
+    books = _dollar_books(pools, key)
     bids, asks, mids = [0.0] * 201, [0.0] * 201, []
     for b in books.values():
         mid, unit = (float(b["bids"][0][0]) + float(b["asks"][0][0])) / 2, float(b.get("quote_usd") or 1)
@@ -728,7 +762,7 @@ def _book_sides(pools: dict, key: str) -> tuple[list[float], list[float], dict[s
 
 
 def book(data: Data, last: Last, used=lambda s: 0, subject: str | None = None, **_) -> Story:
-    """The orders resting within 1% of the middle price, every venue's USDCx book added up, the next token in
+    """The orders resting within 1% of the middle price, every venue's dollar book added up, the next token in
     turn. Counted again level by level, each venue's middle price held against the token's published one,
     and the size against the last day's."""
     pools, prices = data.doc("pools"), _prices(data)
@@ -757,7 +791,7 @@ def book(data: Data, last: Last, used=lambda s: 0, subject: str | None = None, *
             continue
         sym = next(iter(books.values()))["symbol"] if n == 1 else next((b["symbol"] for v, b in books.items() if v == "temple"), None)
         token = (sym or key).replace("/", "-").partition("-")[0]
-        paid = " and ".join(sorted({"USDC" if b["quote"] == "USDC" else "USDCx" for b in books.values()}, reverse=True))
+        paid = gaps.listed(sorted({QUOTED.get(b["quote"], "USDCx") for b in books.values()}, reverse=True))
         if left := _left(pools, key):
             x.text += f"\n\nNot counted, because we could not read them: {left}."
         return checked(Story("book", x.title, f"{token} for {paid} on {on.replace(' Canton', '')}, by distance from the middle price",

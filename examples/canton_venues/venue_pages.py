@@ -127,11 +127,14 @@ CAVEATS = {
     "kora": ["Taker fee: the rate Kora's public API states for each market, read every tick (2.5 bps on all of "
              "them on 23 Nov 2026). No network fee per trade: Kora's own validator pays the network's traffic "
              "for its trades, seen on chain on 22-23 Nov 2026; Kora has not confirmed it to us.",
-             "Its books quoted in USDCx are read: CBTC, cETH, eXAU, eXAG and CC. Its CBTC/eXAU and cETH/eXAU books "
-             "are not compared yet.",
+             "Its gold and CBTC books are quoted in trUSD since 16 Dec 2026 (in USDCx until 14 Dec) and are in our prices, "
+             "depth and comparisons since 29 Dec. trUSD is worth what Kora's own trUSD/USDCx book says, not $1 by its "
+             "name; a trade against USDCx is two orders on Kora, one on each book, each with its price impact and fee.",
+             "A trUSD book weighs in a token's price by the thinner of the two: what rests on it within 1%, or on "
+             "Kora's trUSD/USDCx book. If that book cannot be read, its trUSD books are left out and the page says so.",
              "Its CC/USDCx book is in every CC/USDCx comparison and in the CC price (weighted by its depth), "
              "as Temple's is.",
-             "Volume is Kora's own 24h figure in dollars per market, its two eXAU-quoted books included."],
+             "Volume is Kora's own 24h figure in dollars per market."],
     "edel": ["Taker fee: the rate Edel's public API states for each market, read every tick (2.5 bps on seven "
              "markets and 5 bps on EDELx on 15 Dec 2026).",
              "Network fee per trade: our assumption, 1.5 CC, as for every venue whose fee we have not measured or "

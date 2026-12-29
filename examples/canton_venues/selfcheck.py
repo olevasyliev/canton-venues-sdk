@@ -751,7 +751,8 @@ def _markets(pools: dict, exit_view: bool = False) -> dict[str, list[dict]]:
 
 def _execution_coverage(s: dict, r: Result) -> None:
     """Each venue with a market for a pair (a CC pool for a CC pair, Temple's, Kora's and Rocky's CC
-    books for CC/USDCx, a USDCx book for a dollar pair) is compared on that pair, or named not trading;
+    books for CC/USDCx, a USDCx book for a dollar pair, or a book in a token the venue has a USDCx book
+    for, as Kora's in trUSD) is compared on that pair, or named not trading;
     a token two venues trade has its pair, or the pair is named failed."""
     e, pools = s.get("execution"), s.get("pools")
     if not isinstance(e, dict) or not isinstance(pools, dict) or _t(e) != _t(pools):
@@ -766,10 +767,13 @@ def _execution_coverage(s: dict, r: Result) -> None:
     for b in ((pools.get("books") or {}).get("CC") or {}).values():
         if b.get("bids") and b.get("asks") and (b.get("venue"), "CC/USDCx") not in still:
             want.setdefault("USDCX", set()).add(b.get("venue"))
+    def in_dollars(b: dict) -> bool:
+        return bool({b.get("quote"), b.get("counts_as")} & set(DOLLARS) and b.get("bids") and b.get("asks"))
     for k, books in (pools.get("books") or {}).items():
         if k != "CC":  # a book with an empty side is no market (model.book_hop)
-            want[f"{k}:USD"] = {b.get("venue") for b in books.values() if {b.get("quote"), b.get("counts_as")} & set(DOLLARS)
-                                and b.get("bids") and b.get("asks")}
+            want[f"{k}:USD"] = {b.get("venue") for b in books.values() if in_dollars(b) or (
+                b.get("bids") and b.get("asks") and any(x.get("venue") == b.get("venue") and in_dollars(x) for x in (
+                    (pools.get("books") or {}).get(b.get("quote")) or {}).values()))}
     for key, venues in sorted(want.items()):
         p = pairs.get(key)
         if p is None:

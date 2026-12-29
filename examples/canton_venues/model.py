@@ -865,13 +865,17 @@ def book_hop(b: BookVenue, base: str, quote: str) -> Hop:
 # in USDC and, for every comparison against USDCx, the venue's market there too, as USDC.B is in the
 # dollar pairs; what it pays out is USDC, and every answer names the market.
 COUNTS_AS = {"USDC": "USDCX"}
+# A dollar token that counts as no other: trUSD, which Kora quotes gold, CBTC and cSOL in (29 Dec 2026). A book in
+# it is a market in trUSD alone, and its way to USDCx is the second swap, on the venue's own trUSD/USDCx
+# book, at that book's price, depth and fee: no par is assumed.
+OWN_DOLLARS = ("TRUSD",)
 
 
 def quote_key(symbol: str) -> str:
-    """The quote token's key of a dollar book, from its market name (``CC/USDC``, ``CC-USDCx``): USDC
-    where the name says so, else USDCx, which every other book this is asked of is quoted in."""
+    """The quote token's key of a dollar book, from its market name (``CC/USDC``, ``CC-USDCx``): USDC or
+    trUSD where the name says so, else USDCx, which every other book this is asked of is quoted in."""
     q = key(symbol.replace("/", "-").rpartition("-")[2])
-    return q if q in COUNTS_AS else "USDCX"
+    return q if q in COUNTS_AS or q in OWN_DOLLARS else "USDCX"
 
 
 def book_hops(b: BookVenue, base: str, quote: str, counts_as: str | None = None) -> list[Hop]:
@@ -1137,10 +1141,13 @@ class DollarRoutes:
 
     @property
     def books(self) -> dict[str, Hop]:
-        """Venues with a one-order book route, and that book."""
+        """Venues that trade the token on an order book against a dollar, and that book: one order on it, or
+        two where it is quoted in a dollar token of the venue's own (Kora's CBTC-trUSD, by its trUSD book)."""
         out = {}
         for v, rs in self.routes.items():
-            hop = next((p[0] for r in rs for p in r.paths if len(p) == 1 and p[0].market), None)
+            hop = next((p[0] for r in rs for p in r.paths if len(p) == 1 and p[0].market), None) or next(
+                (h for r in rs for p in r.paths if all(x.market for x in p) and (via(p) in OWN_DOLLARS)
+                 for h in p if r.to in (h.a, h.b)), None)
             if hop is not None:
                 out[v] = hop
         return out
