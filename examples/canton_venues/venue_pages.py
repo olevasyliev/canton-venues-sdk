@@ -2530,6 +2530,7 @@ def mark_not_read(page: str, f: dict, info: dict, cv: int) -> str:
     page = _ZERO_DD.sub(r'\1<dd class="none">unknown</dd>', page)
     # words of a live page in a kept one: "none" for a volume we do not know, "can hit" of books not read
     page = page.replace('<div class="v num unk">none</div>', '<div class="v num unk">unknown</div>')
+    page = page.replace(e(f"none in {name}'s 24h report"), "unknown")
     page = re.sub(r"What a trader can hit (?:now )?on ", "What a trader could hit at our last read on ", page)
     page = re.sub(rf'\n  <section class="block">\n    <h2>Share {re.escape(e(name))}</h2>\n.*?\n  </section>',
                   lambda _: "\n" + share_html(f, info["head"], cv), page, count=1, flags=re.S)

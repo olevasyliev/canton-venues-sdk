@@ -1742,6 +1742,30 @@ def test_a_venue_that_does_not_answer_says_since_its_last_read(tmp_path):
             "below are from it.") in page
 
 
+def test_a_market_of_a_venue_with_no_volume_figure_reads_unknown_not_none(tmp_path):
+    """29 Dec 2026: Rocky's page, not read, still said "none in Rocky's 24h report" for each of its books."""
+    pytest.importorskip("PIL")
+    none = "none in Temple&#x27;s 24h report"
+    d = ov_data()
+    vp.build(tmp_path, d, T)
+    path = tmp_path / "venues" / "temple" / "index.html"
+    assert none in path.read_text()  # read, and its report leaves SBC/USDCx out
+    gone = json.loads(json.dumps(d))
+    gone["venues"]["venues"] = [{**v, "status": "unreachable"} if v["id"] == "temple" else v
+                                for v in gone["venues"]["venues"]]
+    vp.build(tmp_path, gone, T + 3600, cards=False)
+    page = path.read_text()
+    assert vp.NOT_READ_MARK in page and none not in page
+    # read, but with no 24h figure at all
+    blank = json.loads(json.dumps(d))
+    row = next(v for v in blank["venues"]["venues"] if v["id"] == "temple")
+    row["volume_24h_usd"] = None
+    row.pop("markets_24h_usd", None)
+    vp.build(tmp_path / "b", blank, T)
+    page = (tmp_path / "b" / "venues" / "temple" / "index.html").read_text()
+    assert vp.NOT_READ_MARK not in page and none not in page and '<dd class="none">unknown</dd>' in page
+
+
 def test_a_venue_held_by_the_publish_guard_is_read_and_not_marked(tmp_path):
     pytest.importorskip("PIL")
     import publish_guard as pg

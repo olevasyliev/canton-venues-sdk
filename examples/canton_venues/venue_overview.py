@@ -1338,7 +1338,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         cards, rest_rows = [], []
         if books:
             read = {b["symbol"] for b in books}
-            vol_none = f"none in {name}'s 24h report"
+            # with no 24h figure from the venue at all, a market missing from it is unknown, not "none"
+            vol_none = f"none in {name}'s 24h report" if vol is not None else "unknown"
             for b in books[:CARDS]:
                 cards.append(book_card(b, ctx, tok, name, _f(mk24.get(b["symbol"])), vol_none))
             for b in books[CARDS:]:
@@ -1360,7 +1361,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             big = [p for p in pools if p["liq"] >= FLOOR_USD]
             small_ps = [p for p in pools if p["liq"] < FLOOR_USD]
             vol_none = ("OneSwap publishes no volume" if rid == "oneswap" else "read, not published per pool"
-                        if rid == "tradecraft" else f"none in {name}'s 24h report")
+                        if rid == "tradecraft" else f"none in {name}'s 24h report" if vol is not None else "unknown")
             for p in big[:CARDS]:
                 cards.append(pool_card(p, ctx, tok, vol_none if p["kind"] == "cc" or rid == "oneswap"
                                        else "read, not published per pool"))
