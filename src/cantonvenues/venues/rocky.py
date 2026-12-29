@@ -199,7 +199,8 @@ class RockyAdapter(MarketDataAdapter):
 
         On 2026-10-28 the 24h ticker fell to $327 on CBTC-USDCX while its 1h and 1d klines still matched
         ``/trades`` exactly (23-28 Oct), so volume is read here, not from the ticker. From 2026-12-25 17:00
-        UTC new candles stopped counting too (``uncounted``).
+        UTC new candles stopped counting too (``uncounted``), and from 2026-12-27 every candle, old ones
+        included, leaves its volume blank: ``quote_volume`` is None there, never 0 and never a missing candle.
         """
         raw = await self._get("/klines", {"symbol": symbol, "interval": interval, "limit": limit})
         if not isinstance(raw, list):  # None too: a perp route's empty body is no candle series
@@ -207,7 +208,7 @@ class RockyAdapter(MarketDataAdapter):
         out = []
         for k in raw:
             try:  # one candle that will not parse is left out, not the whole series
-                out.append({"t": int(k[0]) // 1000, "quote_volume": to_decimal(k[7]), "trades": int(k[8]),
+                out.append({"t": int(k[0]) // 1000, "quote_volume": _maybe(k[7]), "trades": int(k[8]),
                             "high": _maybe(k[2]), "low": _maybe(k[3]), "close": to_decimal(k[4])})
             except (IndexError, TypeError, ValueError, ArithmeticError) as exc:
                 log.warning("rocky: candle skipped: %r", exc)

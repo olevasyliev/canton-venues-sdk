@@ -82,10 +82,14 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
             continue  # no public market data, or a testnet: never read, and listed so
         if v == "temple" and not temple_books:
             at = f"since {when(since[v], now)}" if since.get(v) else "right now"
+            what, been = f"not read {at}", f"are not read {at}"
+            if v in stale:  # answered, but the same books every time (feed_watch.py)
+                what = f"unchanged since {when(stale[v], now)}"
+                been = f"have not changed since {when(stale[v], now)}"
             vol = "Its 24-hour volume is read and counted." if r.get("volume_24h_usd") is not None else \
                 "Its 24-hour volume is not read either."
-            out.append(_entry(v, name, "books", ["prices"], since.get(v), f"{name}'s order books (not read {at})",
-                              f"{name}: its order books are not read {at}, so it is in no price, depth or "
+            out.append(_entry(v, name, "books", ["prices"], stale.get(v) or since.get(v), f"{name}'s order books ({what})",
+                              f"{name}: its order books {been}, so it is in no price, depth or "
                               f"comparison here. {vol}"))
         elif books.get(v):
             ms = [_market(s) for s in sorted(books[v])]
