@@ -89,10 +89,11 @@ SOURCE_MAX_AGE_S = {"gecko": 30 * 60, "candles": 3600, "tc_volume": 3600, "tc_v7
 SOURCE_NAME = {"gecko": "CoinGecko prices", "candles": "Cantex candles", "tc_volume": "Tradecraft volume",
                "tc_v7_volume": "Tradecraft's V7 volume (its total is V4 alone without it)",
                "temple_volume": "Temple settled volume", "llama": "DefiLlama TVL",
-               "temple_cc_book": "Temple's CC/USDCx book (CC is priced by the pools alone without it)"}
+               "temple_cc_book": "Temple's CC book (CC is priced by the pools alone without it)"}
 # this many failed ticks in an hour (of about 12) is a trouble: the watchdog sees every other tick at
 # most, so a tick failing every third time never failed "on two runs in a row" (2026-10-15 replay)
 FLAKY_TICKS_1H = 3
+UNREAD_NAMED = 3  # up to this many unread Temple markets each have their own line
 # trouble keys that are not a venue (a core venue's key is its bare id)
 NOT_VENUE = ("temple_book", "error", "flaky", "empty", "unreadable")
 NAMES = {"poolparty": "Pool Party", "oneswap": "OneSwap", "rocky_perp": "Rocky perps"}
@@ -184,7 +185,14 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
                                                + (f", since {_when(book_t)}." if book_t else "."))
     # a Temple market that trades while we read no book of it (BETH/USDCx, $30M over 11 days from 19 Oct
     # 2026, seen by hand): it is in Temple's volume only, in no price, depth, comparison or exit
-    for sym, v in sorted((summary.get("temple_unread") or {}).items()):
+    unread = sorted((summary.get("temple_unread") or {}).items())
+    if len(unread) > UNREAD_NAMED:  # many at once is one event at Temple, told once (29 Dec 2026: every
+        # pair moved from USDCx to USDC, sixteen lines in one message)
+        out["unread"] = (now_s, f"{len(unread)} of Temple's markets traded in 24h and we read no order book of them, so "
+                                f"prices, depth and exits come without them: {html.escape(', '.join(s for s, _ in unread[:12]))}"
+                                f"{' and more' if len(unread) > 12 else ''}. Temple may have renamed or moved its pairs.")
+        unread = []
+    for sym, v in unread:
         quote = html.escape(sym.partition("/")[2] or "its quote token")
         out[f"unread:{sym}"] = (now_s, f"Temple's {html.escape(sym)} traded {v:,.0f} {quote} in 24h, a market "
                                        "we do not read: in no price, depth or exit.")

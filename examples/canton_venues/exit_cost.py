@@ -38,6 +38,13 @@ DOLLAR = "USDCX"
 LADDER_USD = (1_000, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000)
 BANDS = (Decimal("0.01"), Decimal("0.02"), Decimal("0.05"))
 WORST_AT_USD = (10_000, 50_000)
+# The worst record, repaired once. On 29 Dec 2026 Temple's books moved from USDCx to USDC and went unread
+# from 13:23 UTC until this release, while the tick took Temple for read: SBC, whose market is there, was
+# recorded at 0.770 and 0.404. Put back from the market archive: the lowest of 9,785 readings from
+# 27 Oct 2026, both on 4 Dec, 23:10 UTC.
+REPAIR = {"id": "temple-usdc-2026-12-29", "from": 1798550334,
+          "tokens": {"SBC": {"10000": {"best": 0.795073, "venue": None, "t": 1796425849},
+                             "50000": {"best": 0.443734, "venue": None, "t": 1796425849}}}}
 GRID = [10 * 10 ** (k / 4) for k in range(29)]  # $10 to $100M, four steps a decade
 BISECT = 12  # halvings between the last grid size inside a band and the first outside: ~1/4000 of the step
 
@@ -146,8 +153,11 @@ def token_exit(raw: dict, hops: dict, k: str, symbol: str, price: Decimal, dolla
             capacity[f"{int(b * 100)}pct"]["limited_by"][v] = why
     for c in capacity.values():
         c["all_venues"] = round(sum(c["by_venue"].values()), 2)
-    return {"key": k, "symbol": symbol, "price_usd": float(price), "venues": venues, "ladder": ladder,
-            "capacity_usd": capacity}
+    # a venue whose way out pays USDC, counted as USDCx while the two trade within 1% (``m.COUNTS_AS``)
+    paid = {v: q for v in venues for p in m.venue_paths(hops[v], k, DOLLAR, m.MIN_MARKET_USD)[:1]
+            if (q := m.settles_in(p, DOLLAR))}
+    return {"key": k, "symbol": symbol, "price_usd": float(price), "venues": venues,
+            **({"settles_in": paid} if paid else {}), "ladder": ladder, "capacity_usd": capacity}
 
 
 def _partial(raw: dict, hops: dict, k: str, amount: Decimal, price: Decimal, dollar_usd: Decimal,
@@ -192,7 +202,10 @@ def build(raw: dict, tokens: list[dict], now: int) -> dict:
     raw, left_out = backed(raw)
     rows, hops = [], m.venue_hops(raw)
     cc = {"key": m.CC, "symbol": "CC", "price_usd": raw["cc_usd"]}
-    for t in [cc] + [t for t in tokens if t["key"] != DOLLAR]:
+    # USDC is the dollar itself here while a book of it counts as USDCx: no row, as USDCx has none
+    dollars = {DOLLAR} | {d["quote"] for vs in (raw.get("books") or {}).values() for d in vs.values()
+                          if d.get("counts_as") == DOLLAR}
+    for t in [cc] + [t for t in tokens if t["key"] not in dollars]:
         if not t.get("price_usd"):
             continue
         row = token_exit(raw, hops, t["key"], t["symbol"], Decimal(str(t["price_usd"])), dollar_usd)
@@ -216,6 +229,11 @@ class WorstRecord:
             self.data = json.loads(path.read_text())
         except (OSError, ValueError):
             self.data = {}
+        if self.data.get("tokens") and REPAIR["id"] not in self.data.get("repaired", []):
+            for k, by_size in REPAIR["tokens"].items():
+                have = self.data["tokens"].get(k) or {}
+                have.update({s: x for s, x in by_size.items() if s in have and have[s]["t"] >= REPAIR["from"]})
+            self.data.setdefault("repaired", []).append(REPAIR["id"])
 
     def update(self, exit_doc: dict) -> None:
         now = exit_doc["t"]

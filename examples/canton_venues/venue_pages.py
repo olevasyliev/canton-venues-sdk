@@ -107,7 +107,10 @@ CAVEATS = {
                "No network fee per trade: settlement is included, Temple's support said on 5 Nov 2026. Network "
                "fees come only with deposits and withdrawals, charged by the trader's wallet (5 to 12 CC, "
                "Temple's help center).",
-               "Temple's CC/USDCx book is in every CC/USDCx comparison and in the CC price (weighted by "
+               "Temple's books are quoted in USDC, the token Circle issues on Canton, since 29 Dec 2026 (in USDCx "
+               "before). USDC counts as USDCx, the same dollar, while the two trade within 1% of each other; what a "
+               "sale there pays is USDC.",
+               "Temple's CC/USDC book is in every CC/USDCx comparison and in the CC price (weighted by "
                "its depth), not in the token list."],
     "rocky": ["Taker fee 0.025% is the rate in Rocky's own example on its homepage; it publishes no fee "
               "schedule. No network fee per trade: Rocky settles from your deposited balance in 5-second "
@@ -679,7 +682,10 @@ def facts(data: dict) -> dict[str, dict]:
             # each spot market's own 24h volume, when the collector has it (Temple: settled volume per
             # market; Rocky: each book's turnover in dollars), for the card's largest-market tile
             if main.get("markets_24h_usd"):
-                f["book_volume"] = dict(main["markets_24h_usd"])
+                f["book_volume"] = {}
+                for k, x in main["markets_24h_usd"].items():  # a pair moved to the other dollar is one market
+                    now = model.moved_to(k, main["markets_24h_usd"]) if k.endswith("/USDCx") else None
+                    f["book_volume"][now or k] = f["book_volume"].get(now or k, 0) + (x or 0)
             # the venue's own market list, when the collector has one (Temple: every market that settled
             # in the last 24h), so a card can say how many of them we price
             listed = [s.partition("/")[0] for s in main.get("markets_24h") or []]

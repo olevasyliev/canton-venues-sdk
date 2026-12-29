@@ -728,7 +728,10 @@ def _markets(pools: dict, exit_view: bool = False) -> dict[str, list[dict]]:
             if (b.get("venue"), name) in still or (k == "CC" and (b.get("venue"), "CC/USDCx") in still):
                 continue
             quote = "USDC.B" if b.get("quote") == "USDCB" else b.get("quote")
-            out.setdefault(b.get("venue"), []).append({"kind": "book", "a": k, "b": quote, "book": b, "name": name})
+            # a USDC book is a market in USDC and, while it holds its peg, one in USDCx (``counts_as``)
+            for q in (quote, b.get("counts_as")):
+                if q:
+                    out.setdefault(b.get("venue"), []).append({"kind": "book", "a": k, "b": q, "book": b, "name": name})
     for o in pools.get("other_pools") or []:
         out.setdefault(o.get("venue"), []).append({"kind": "pool", "a": o.get("a"), "b": o.get("b"), "ra": o.get("ra"),
                                                   "rb": o.get("rb"), "formula": o.get("formula"), "fee": o.get("fee"),
@@ -758,7 +761,7 @@ def _execution_coverage(s: dict, r: Result) -> None:
             want.setdefault("USDCX", set()).add(b.get("venue"))
     for k, books in (pools.get("books") or {}).items():
         if k != "CC":  # a book with an empty side is no market (model.book_hop)
-            want[f"{k}:USD"] = {b.get("venue") for b in books.values() if b.get("quote") in DOLLARS
+            want[f"{k}:USD"] = {b.get("venue") for b in books.values() if {b.get("quote"), b.get("counts_as")} & set(DOLLARS)
                                 and b.get("bids") and b.get("asks")}
     for key, venues in sorted(want.items()):
         p = pairs.get(key)
@@ -900,6 +903,14 @@ def _book_depth_1pct(b: dict) -> float | None:
     return d * float(b.get("quote_usd") or 1)
 
 
+def _closed(market: str, read: set) -> bool:
+    """A dollar market whose token now trades there in the other dollar (Temple's CC/USDCx since 29 Dec 2026,
+    now CC/USDC): the last day of its volume is no unread book."""
+    base, _, quote = market.partition("/")
+    return quote.upper() in ("USDC", "USDCX") and any(
+        s != market and s.partition("/")[0] == base and s.partition("/")[2].upper() in ("USDC", "USDCX") for s in read)
+
+
 def _venue_depths(pools: dict, lp: dict, venues: dict | None = None, usd: dict | None = None) -> tuple[dict, dict, dict, dict]:
     """Per venue row id: dollars within 1% of mid (books and pools), markets, markets with $1K or more
     within 1% of mid, and the figure its by-token bar splits (book depth plus pool reserves). The rule of
@@ -935,7 +946,8 @@ def _venue_depths(pools: dict, lp: dict, venues: dict | None = None, usd: dict |
     for row in (venues or {}).get("venues") or []:
         v = row.get("id")
         if v in read:
-            n[v] += sum(1 for k, x in (row.get("markets_24h_usd") or {}).items() if k not in read[v] and (x or 0) > 0)
+            n[v] += sum(1 for k, x in (row.get("markets_24h_usd") or {}).items()
+                        if k not in read[v] and (x or 0) > 0 and not _closed(k, read[v]))
     return depth, n, k1, whole
 
 
@@ -1276,6 +1288,13 @@ def _hop(markets: list[dict], a: str, b: str) -> list[dict]:
     return [m for m in markets if {m["a"], m["b"]} == {a, b}]
 
 
+def _twice(combo) -> bool:
+    """One order book taken for both hops: a USDC book is listed in USDC and in USDCx, and in and out of
+    it is no trade."""
+    names = [m["name"] for m in combo if m.get("kind") == "book"]
+    return len(names) != len(set(names))
+
+
 def path_outs(markets: list[dict], tokens: list[str], amount: Decimal) -> list[Decimal | None] | None:
     """Every output along ``tokens`` on one venue's markets, one per way of picking a market for each
     hop (a venue can hold two markets of one pair: Rocky's CBTC in USDCx and in USDC.B); None for an
@@ -1285,6 +1304,8 @@ def path_outs(markets: list[dict], tokens: list[str], amount: Decimal) -> list[D
         return None
     outs: list[Decimal | None] = []
     for combo in itertools.product(*hops):
+        if _twice(combo):
+            continue
         x: Decimal | None = amount
         for frm, m in zip(tokens, combo):
             x = swap(m, frm, x)
@@ -1581,18 +1602,24 @@ def _recompute_exit(ex: dict, e: dict, pools: dict, tokens: dict, r: Result) -> 
             ms = markets.get(v) or []
             mids = {x for m in ms for x in (m["a"], m["b"]) if k in (m["a"], m["b"]) and x != k} - {"USDCX"}
             ways = [([k, "USDCX"], 1, None)] * len(_hop(ms, k, "USDCX")) + [
-                ([k, x, "USDCX"], 2, x) for x in sorted(mids) for _ in range(len(_hop(ms, k, x)) * len(_hop(ms, x, "USDCX")))]
+                ([k, x, "USDCX"], 2, x) for x in sorted(mids) for two in itertools.product(_hop(ms, k, x), _hop(ms, x, "USDCX"))
+                if not _twice(two)]
+            # a USDC book's second way, on through the venue's USDC/USDCx book: with no network fee on the
+            # venue the table's figure is the better of the two
+            round_way = [w for w in ways if w[2] == "USDC"]
+            ways = [w for w in ways if w[2] != "USDC"] or ways
             # a dollar pair's route may end in USDC.B where the venue has a market in it, with another
             # network fee (Cantex's CC/USDC.B 1.399 CC against CC/USDCx 2.0 CC); the exit table sells for
             # USDCx only: the fee is then not the one named (30 Nov 2026, $0.044 on a $1K CBTC sale)
             other_dollar = k != "CC" and any(x in (m["a"], m["b"]) for m in ms for x in DOLLAR_ALSO)
             fee = _fee_usd(e, pair, v, *ways[0][1:]) if len(ways) == 1 and not other_dollar else None
-            if fee is None:
+            if fee is None or (fee and round_way and round_way != ways):
                 r.count("skipped", len(row.get("ladder") or []))
                 continue
             for step in row.get("ladder") or []:
                 usd = _D(step["usd"])
-                (got,) = path_outs(ms, ways[0][0], CTX.divide(usd, _D(price)))
+                got = max((o for w in [ways[0], *round_way[:1]] for o in path_outs(ms, w[0], CTX.divide(usd, _D(price))) or []
+                           if o is not None), default=None)
                 pub = (step.get("by_venue") or {}).get(v)
                 r.count("recomputed")
                 mine = None if got is None else max(CTX.subtract(CTX.multiply(got, usdcx), _D(fee)), Decimal(0)) / usd

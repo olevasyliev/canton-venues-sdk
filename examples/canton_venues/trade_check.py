@@ -51,12 +51,12 @@ def no_fill_note(hops: list, sell: str, buy: str) -> str:
 
 
 def partial_json(took: Decimal, got: Decimal, path: tuple, fee: Decimal | None, amount: Decimal,
-                 sell_usd: Decimal | None, buy_usd: Decimal | None, names: dict) -> dict:
+                 sell_usd: Decimal | None, buy_usd: Decimal | None, names: dict, ends: tuple = ()) -> dict:
     """What a venue that cannot fill ``amount`` does fill (``model.venue_partials``), for a quote or a
     check: ``amount_in`` it takes and ``filled_share`` of the amount asked, ``filled_usd`` at our price
     of the sold token, ``amount_out`` before and ``after_network_fee`` (its route's fee charged whole),
     ``cost_bps`` before network fees against our prices of both tokens (best execution's ``cost_bps``),
-    ``swaps`` and ``via``. Fields without the prices they need are null (30 Nov 2026)."""
+    ``swaps`` and ``via``, and ``settles_in`` (``model.settles_in`` for ``ends``, the trade's two tokens). Fields without the prices they need are null (30 Nov 2026)."""
     via = m.via(path)
     return {"amount_in": _f(took), "filled_share": round(float(took / amount), 6),
             "filled_usd": round(float(took * sell_usd), 2) if sell_usd else None,
@@ -64,6 +64,7 @@ def partial_json(took: Decimal, got: Decimal, path: tuple, fee: Decimal | None, 
             "cost_bps": round(float((1 - got * buy_usd / (took * sell_usd)) * 10_000), 2)
             if sell_usd and buy_usd else None,
             "swaps": len(path), **({"via": names.get(via, via)} if via else {}),
+            **({"settles_in": q} if (q := m.settles_in(path, *ends)) else {}),
             "markets": [h.market or f"{names.get(h.a, h.a)}/{names.get(h.b, h.b)} pool" for h in path]}
 
 
@@ -140,12 +141,13 @@ def _priced(r: dict, s: str, b: str, amount: Decimal) -> dict | None:
     for v, (got, path, fee) in quotes.items():
         if got <= 0:
             rows[v] = {"amount_out": None, "note": no_fill_note(hops.get(v), s, b),
-                       **({"partial": partial_json(*parts[v], amount, _price(r, s), _price(r, b), names)}
+                       **({"partial": partial_json(*parts[v], amount, _price(r, s), _price(r, b), names, (s, b))}
                           if v in parts else {})}
             continue
         net[v] = got - fee if fee is not None else got
         rows[v] = {"amount_out": _f(got), "after_network_fee": _f(net[v]) if fee is not None else None,
-                   "swaps": len(path), "network_fee_basis": (r.get("fees", {}).get(v) or {}).get("basis")}
+                   "swaps": len(path), **({"settles_in": q} if (q := m.settles_in(path, s, b)) else {}),
+                   "network_fee_basis": (r.get("fees", {}).get(v) or {}).get("basis")}
     if not net:
         return None
     best = max(net, key=net.get)

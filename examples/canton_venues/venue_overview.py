@@ -61,7 +61,7 @@ MIN_CHART_DAYS = 3       # venue_pages.MIN_DAILY_POINTS: fewer days draw no char
 LIGHT = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
 DARK = ("#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263")
 SLOTS = len(LIGHT)
-NEUTRAL = {"USDCX"}      # the dollar side of the books: the neutral ink, not a slot
+NEUTRAL = {"USDCX", "USDC"}  # the dollar side of the books: the neutral ink, not a slot
 OTHER = "Other markets"
 # a pool's price against ours: quiet under this, coloured past it, bold past ``GAP_LOUD_BPS``
 GAP_QUIET_BPS = 10
@@ -586,7 +586,22 @@ def spot_days(slug: str, ctx: dict) -> list[dict]:
                                parts or md.get(str(d)), ctx))
     while out and out[0]["usd"] is None:
         out.pop(0)
-    return out
+    return one_dollar(out)
+
+
+def one_dollar(rows: list[dict]) -> list[dict]:
+    """A pair the venue moved from USDCx to USDC (Temple, 29 Dec 2026) is one market of the chart, under the
+    name it has now; ``moved`` marks a day where that joined or renamed anything."""
+    names = {k for r in rows for k in r.get("parts") or {}}
+    now = {k: k[:-1] for k in names if k.endswith("/USDCx") and k[:-1] in names}
+    for r in rows:
+        for field in ("parts", "share_of"):
+            if any(k in now for k in r.get(field) or {}):
+                by: dict[str, float] = {}
+                for k, v in r[field].items():
+                    by[now.get(k, k)] = by.get(now.get(k, k), 0.0) + v
+                r[field], r["moved"] = by, True
+    return rows
 
 
 def _with_parts(row: dict, parts: dict | None, ctx: dict) -> dict:
@@ -1189,7 +1204,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             # has, its books we do not read and its pools not trading included in the count
             read_books = {b["symbol"] for b in books}
             unread = [k for k, v in (row.get("markets_24h_usd") or {}).items()
-                      if books and k not in read_books and (_f(v) or 0) > 0]
+                      if books and k not in read_books and (_f(v) or 0) > 0 and not m.moved_to(k, read_books)]
             dead = [p for p in pools if p.get("since")]
             k1 = (sum(1 for p in pools if not p.get("since") and p["depth1"] >= FLOOR_USD)
                   + sum(1 for b in books if b["depth1"] >= FLOOR_USD))
@@ -1294,6 +1309,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                 if n_out:
                     sub += (f" {n_out} day{'' if n_out == 1 else 's'} there {'is' if n_out == 1 else 'are'} an outside "
                             "daily record of the closed day, where neither its own record nor our reading has it.")
+            if stacked and any(r.get("moved") for r in rows_d):
+                sub += f" Pairs that {e(name)} moved from USDCx to USDC are one market here, under today&#x27;s name."
             if slug == "temple":
                 sub += " Longer venue totals stay in History below."
             panel, cdata = chart_panel("vs", "Daily volume by market" if stacked else "Daily volume", rows_d, sub,
@@ -1317,9 +1334,11 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                 cards.append(book_card(b, ctx, tok, name, _f(mk24.get(b["symbol"])), vol_none))
             for b in books[CARDS:]:
                 rest_rows.append(_book_row(b, ctx, tok, _f(mk24.get(b["symbol"])), vol_none))
-            cross = [k for k in mk24 if k not in read and (_f(mk24[k]) or 0) > 0]
-            for k in sorted(cross, key=lambda k: -float(mk24[k])):
-                rest_rows.append(_unread_row(k, ctx, tok, float(mk24[k])))
+            others = [k for k in mk24 if k not in read and (_f(mk24[k]) or 0) > 0]
+            cross = [k for k in others if not m.moved_to(k, read)]
+            for k in sorted(others, key=lambda k: -float(mk24[k])):
+                # a closed market's last volume is still in the 24 hours
+                rest_rows.append(_unread_row(k, ctx, tok, float(mk24[k]), now=m.moved_to(k, read)))
             heading = (f'<h3 class="mh">Markets <span>{len(books)} order book{"" if len(books) == 1 else "s"}, '
                        "deepest first</span></h3>")
             table_head = ("<th class=\"l\">Market</th><th>Mid</th><th class=\"hide-sm\">Spread</th><th>Within 1%</th>"
@@ -1527,10 +1546,13 @@ def _book_row(b: dict, ctx: dict, tok: dict, vol: float | None, vol_none: str) -
             f'<td class="hide-sm">{e(money(vol)) if vol is not None else f"<span class=none>{e(vol_none)}</span>"}</td></tr>')
 
 
-def _unread_row(k: str, ctx: dict, tok: dict, vol: float, why: str = "book not read") -> str:
+def _unread_row(k: str, ctx: dict, tok: dict, vol: float, why: str = "book not read",
+                now: str | None = None) -> str:
+    """A market with volume and no book read; ``now``: the one it was closed for, said once in the row."""
     base = (split_market(k) or ("?", "?"))[0]
-    na = f'<span class="none">{e(why)}</span>'
-    return (f'<tr><td class="l"><i class="sw {_cls(tok, base)}"></i><b>{e(label(ctx, k))}</b></td><td>{na}</td>'
+    na = f'<span class="none">{"closed" if now else e(why)}</span>'
+    first = f'<span class="none">closed, now {e(label(ctx, now))}</span>' if now else na
+    return (f'<tr><td class="l"><i class="sw {_cls(tok, base)}"></i><b>{e(label(ctx, k))}</b></td><td>{first}</td>'
             f'<td class="hide-sm">{na}</td><td>{na}</td><td class="hide-sm">{na}</td><td class="hide-sm">{e(money(vol))}</td></tr>')
 
 
@@ -1598,7 +1620,7 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
                        "in the pool reserves figure; it is out of every price, depth figure and comparison.")
     mk24 = row.get("markets_24h_usd") or {}
     read = {b["symbol"] for b in books}
-    cross = [k for k in mk24 if books and k not in read and (_f(mk24[k]) or 0) > 0]
+    cross = [k for k in mk24 if books and k not in read and (_f(mk24[k]) or 0) > 0 and not m.moved_to(k, read)]
     if cross:
         out.append(f"Its {e(_names(cross, ctx))} book{'' if len(cross) == 1 else 's'} {'is' if len(cross) == 1 else 'are'} "
                    "not read: the depth and the depth by token here leave "

@@ -408,8 +408,8 @@ def _cc_row() -> dict:
             "liquidity_usd": _r(sum(x["liquidity_usd"] or 0 for x in venues.values()), 2) if venues else None,
             "volume_24h_usd": (s.get("cc_24h") or {}).get("volume_usd"),
             "venues": venues, "spark_7d": spark,
-            "note": "CC trades in every pool here. by_venue and liquidity_usd are its CC/USDCx markets, the "
-                    "ones its price is read from; volume_24h_usd is every market with CC on one side, per "
+            "note": "CC trades in every pool here. by_venue and liquidity_usd are its CC/USDCx markets (and "
+                    "Temple's CC/USDC, the same dollar), the ones its price is read from; volume_24h_usd is every market with CC on one side, per "
                     "venue in market_overview(); pools() lists every CC pool."}
 
 
@@ -454,8 +454,10 @@ def quote(
     """Best execution for selling `amount` of token `sell` (or `amount_usd` worth) for token `buy`, on
     every venue that can make the trade on its own markets in one or two swaps: an AMM pool (Cantex,
     Tradecraft, OneSwap, Pool Party), an order book (Temple, Rocky, Kora, Edel), or two of them in a row on the same
-    venue (Temple: CC to USDCx, then USDCx to CBTC; Pool Party: CC to USDC.B, then USDC.B to CBTC). The
-    same comparison as the site's best execution, at any size. Pool fees, book fees and price impact are
+    venue (Temple: CC to USDC, then USDC to CBTC; Pool Party: CC to USDC.B, then USDC.B to CBTC). The
+    same comparison as the site's best execution, at any size. A venue whose book is in USDC (Temple's,
+    since 29 Dec 2026) also answers for USDCx, the same dollar, while the two trade within 1% of each other:
+    it then carries `settles_in`: "USDC", the token really paid or received there. Pool fees, book fees and price impact are
     included; `after_network_fee` also takes off the venue's per-trade network fee on each swap (the fee
     table, with which fees are measured, documented or assumed, is in `network_fees`). A pool whose
     reserves have stood still while its price left the market is no market here (`not_trading`). A
@@ -515,7 +517,7 @@ def quote(
             part = {}
             if v in parts:
                 p_path = parts[v][2]
-                part = trade_check.partial_json(*parts[v], Decimal(str(amount)), usd(s, sell), out_usd, names)
+                part = trade_check.partial_json(*parts[v], Decimal(str(amount)), usd(s, sell), out_usd, names, (s, b))
                 if p_shown := [{"market": h.market, "sides": over[(v, h.market)]["over_supply"],
                                 "supply": over[(v, h.market)].get("supply")} for h in p_path if (v, h.market) in over]:
                     part["book_shows_more_than_exists"] = p_shown
@@ -527,6 +529,7 @@ def quote(
                   "supply": over[(v, h.market)].get("supply")} for h in path if (v, h.market) in over]
         by_venue[v] = {"amount_out": _r(got, 10), "swaps": len(path),
                        **({"via": names.get(via, via)} if via else {}),
+                       **({"settles_in": q} if (q := m.settles_in(path, s, b)) else {}),
                        "markets": [h.market or f"{names.get(h.a, h.a)}/{names.get(h.b, h.b)} pool" for h in path],
                        "after_network_fee": _r(got - fee, 10) if fee is not None else None,
                        **({"book_shows_more_than_exists": shown} if shown else {})}
@@ -650,7 +653,8 @@ def exit_cost(
     when its prices are stale. `age_s` and `stale` say how old the figures are (stale: over 15
     minutes, or the last refresh failed). A ladder step where a venue cannot take the whole sale
     (`by_venue` null) carries `partial` for it when it takes part: `filled_usd`, `filled_share` of
-    the size and `keeps`, the share of that part's value it keeps."""
+    the size and `keeps`, the share of that part's value it keeps. `settles_in` names a venue that pays
+    USDC, counted as USDCx while the two trade within 1% of each other."""
     d = load("exit")
     row = next((x for x in d["tokens"] if x["key"] == m.key(symbol)), None)
     if row is None:
@@ -665,6 +669,7 @@ def exit_cost(
             v: {"usdcx_after_network_fee": x.get("after_network_fee"),
                 "share_of_value": None if x.get("after_network_fee") is None
                 else round(float(Decimal(str(x["after_network_fee"])) * usdcx / value), 6),
+                **({"settles_in": x["settles_in"]} if x.get("settles_in") else {}),
                 # a venue that cannot take the whole sale: what it takes, as quote() says it (30 Nov 2026)
                 **({"partial": x["partial"]} if x.get("partial") else {})}
             for v, x in q["by_venue"].items()},

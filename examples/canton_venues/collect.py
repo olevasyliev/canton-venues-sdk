@@ -74,6 +74,7 @@ log = logging.getLogger("venues")
 
 USDCX = "USDCX"
 USDCX_GECKO = "xreserve-bridged-usdc-canton"
+USDC_GECKO = "usd-coin"
 SLOW_EVERY = 3
 # read every tick; one that does not answer is left out of that tick, the rest is published
 CORE = ("cantex", "tradecraft")
@@ -111,6 +112,7 @@ PAIR_FEE_MAX_AGE_S = 3 * 3600
 READ_S = 30
 CORE_READ_S = 45  # Cantex and Tradecraft: several requests each, and a timeout takes a core venue out
 TEMPLE_READ_S = 45
+TEMPLE_WAIT_S = 2.0  # before a Temple book refused for too many requests is asked again
 SLOW_PART_S = 60  # each part of the slow refresh (Cantex's candles alone may wait 40 s on the socket)
 TICK_WARN_S = 240  # a tick this long is logged as a warning: the next one is due at 300 s
 # A feed whose own as-of time is older than this is frozen and read as a failed read: on 30 Nov 2026
@@ -191,6 +193,12 @@ STEPS = [
     {"id": "cxau-from-v7", "keys": ["CXAU"], "premium": False, "drops_keys": True,
      "what": "cXAU priced by Tradecraft's SOLx/cXAU V7 pool ($203K) instead of pools holding $32: from $4,707 to "
              "$3,728, with gold at $3,614; its samples from before are dropped, so no chart reads it as a move."},
+    # 29 Dec 2026: the last USDCx book was read at 13:18 UTC; until this step's time CC and Temple's tokens
+    # were priced by the other venues alone. Real markets, so those samples stay.
+    {"id": "temple-usdc-books", "keys": ["CC", "CBTC", "BETH", "CHYPE", "CSOL", "EXAU", "EXAG", "SBC"], "premium": True,
+     "what": "Temple moved its books from USDCx to USDC on 29 Dec 2026, about 13:20 UTC. They count again from this "
+             "step, USDC valued as USDCx while the two trade within 1% of each other; between the two, prices came from the "
+             "other venues without Temple's books."},
 ]
 # Alerts our own method made, taken out of the site's feed (founder 2026-10-15): (time, key). Between the
 # CC price step and the per-venue valuation fix on 14.10, pool tokens were valued at the market CC price
@@ -208,6 +216,9 @@ STILL_POOL_GAP = Decimal("0.01")
 # why a CC pool is read but not quoted (lp.json unpriced_pools)
 UNNAMED = "token not named by any venue we price"
 SECOND_POOL = "a second pool for the same token"
+# Temple's quote tokens that are dollars: USDCx until 29 Dec 2026, USDC (issued on Canton by Circle) since
+TEMPLE_DOLLARS = (USDCX, "USDC")
+TEMPLE_CLOSED = "Symbol not supported"  # what Temple answers for the book of a market it lists and has closed
 # Rocky quote asset (upper-cased; the venue mixes cases) -> our token key
 ROCKY_QUOTES = {"USDCX": USDCX, "USDC.B": "USDC.B"}
 # Rocky quote tokens that are dollars with no USDCx market on Rocky to turn them into USDCx (USDM1: five
@@ -447,7 +458,7 @@ def _cc_books_json(collector, cc_books: dict) -> dict:
     """Every venue's CC/USDCx book for pools.json, each under its market name (``_book_name``)."""
     held: dict = {}
     for b in cc_books.values():
-        held[_book_name(held, b)] = (b, USDCX)
+        held[_book_name(held, b)] = (b, m.quote_key(b.symbol))
     return {name: collector._book_json(b, q) for name, (b, q) in held.items()}
 
 
@@ -472,6 +483,9 @@ def _gecko_usd(gecko: dict, gid: str, now: int) -> float | None:
 
 
 class Collector:
+    usdc_par = True  # USDC trades within 1% of USDCx: Temple's books in it count as USDCx (m.COUNTS_AS)
+    usdc_usd: Decimal | None = None  # USDC in dollars at CoinGecko, this tick
+
     def __init__(self, out: Path, state: Path | None = None) -> None:
         self.out = out
         # records kept off the web root: the hourly best-execution history (exec_history.py)
@@ -942,9 +956,13 @@ class Collector:
         return m.book_depth_usd(() if "bids" in over else book.bids, () if "asks" in over else book.asks,
                                 mid, quote_usd)
 
+    def _counts_as(self, quote_key: str) -> str | None:
+        """The dollar token a book's quote counts as this tick (``m.COUNTS_AS``), None off its peg."""
+        return m.COUNTS_AS.get(quote_key) if self.usdc_par else None
+
     def _book_json(self, b: m.BookVenue, quote_key: str) -> dict:
         """``m.book_to_json`` plus the sides that show more than exists, with the supplies that said so."""
-        d = m.book_to_json(b, quote_key)
+        d = m.book_to_json(b, quote_key, self._counts_as(quote_key))
         if over := self.over.get((b.venue, b.symbol)):
             d["over_supply"], d["supply"] = over["sides"], over["supply"]
         return d
@@ -1180,8 +1198,8 @@ class Collector:
         return True
 
     async def _temple_spot(self, books, usdcx_usd) -> tuple[dict, dict, dict | None, m.BookVenue | None]:
-        """Temple's USDCx books, in the same shape as Rocky's, plus its CC/USDCx quote for the premium
-        and its CC/USDCx book, which joins every CC/USDCx comparison (``m.CCBook``).
+        """Temple's dollar books (USDC since 29 Dec 2026, USDCx before), in the same shape as Rocky's, plus its
+        CC quote for the premium and its CC book, which joins every CC/USDCx comparison (``m.CCBook``).
 
         Needs TEMPLE_API_KEY; without it Temple stays volume-only (settled volume needs no key).
         Volume is not taken from here: the keyless settled-volume route already counts it.
@@ -1192,6 +1210,7 @@ class Collector:
         temple = await self._venue("temple")
         self.temple_priced = self.temple_cc_book = False
         self.temple_read = set()
+        self.usdc_par = True
         if temple is None or not temple.has_key:
             return {}, {}, None, None
         try:  # every book within one limit: past it, Temple is not read this tick, as when it errors
@@ -1203,11 +1222,12 @@ class Collector:
             return {}, {}, None, None
 
     async def _temple_read(self, temple, usdcx_usd) -> tuple[dict, dict, dict | None, m.BookVenue | None]:
-        out, kept, cc, cc_book, errors = {}, {}, None, None, []
-        for t in await temple.tickers():
-            base, _, quote = t.symbol.partition("/")
-            k = m.key(base)
-            if quote != "USDCx":
+        out, kept, cc, cc_book, errors, read = {}, {}, None, None, [], []
+        # each token's USDC book first, its USDCx one only where that was not read: Temple still lists the
+        # pairs it closed on 29 Dec 2026, and asked for all of them it answers "too many requests" (HTTP 429)
+        listed = [(t, m.key(b), m.key(q)) for t in await temple.tickers() for b, _, q in [t.symbol.partition("/")]]
+        for t, k, q in sorted((x for x in listed if x[2] in TEMPLE_DOLLARS), key=lambda x: x[2] == USDCX):
+            if any(k == have for _, have, _, _ in read):
                 continue
             book = None
             for attempt in range(2):  # one book that fails is asked again, then left out alone (one
@@ -1215,8 +1235,12 @@ class Collector:
                     book = await temple.order_book(t.symbol, 0)  # every level: 200 a side cut large sizes short
                     break
                 except Exception as exc:  # noqa: BLE001
+                    if TEMPLE_CLOSED in str(exc):  # listed still, closed (its USDCx books since 29 Dec 2026):
+                        break                      # no failed read; one that trades anyway is ``_temple_unread``
                     if attempt:
                         errors.append(f"{t.symbol}: {type(exc).__name__}: {exc}"[:120])
+                    elif "429" in str(exc):
+                        await asyncio.sleep(TEMPLE_WAIT_S)
             if book is None or book.mid_price is None:
                 continue
             if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
@@ -1225,21 +1249,33 @@ class Collector:
             if self._stale_book("temple", t.symbol, book):  # a frozen book is no market either
                 errors.append(f"{t.symbol}: book stamped over {BOOK_MAX_AGE_S // 60} min ago")
                 continue
-            depth = self._depth_backed("temple", t.symbol, book, k, USDCX, book.mid_price, usdcx_usd)
-            info = {"symbol": t.symbol, "quote": USDCX, "price_usd": r(book.mid_price * usdcx_usd, 8),
+            read.append((t, k, q, book))
+        # USDC is worth USDCx, the same dollar, while the two trade within 1% of each other: on Temple's
+        # USDC/USDCx book with $1K or more near its mid, else by CoinGecko's prices of both, else par. Past
+        # that its books are valued at that rate and count as nothing but USDC (``m.COUNTS_AS``).
+        usdc = next((b.mid_price for _, k, q, b in read if k == "USDC" and q == USDCX
+                     and m.book_depth_usd(b.bids, b.asks, b.mid_price, usdcx_usd) >= MIN_MARKET_USD),
+                    self.usdc_usd / usdcx_usd if self.usdc_usd else Decimal(1))
+        self.usdc_par = abs(usdc - 1) <= Decimal("0.01")
+        for t, k, q, book in read:
+            quote_usd = usdcx_usd if q == USDCX or self.usdc_par else usdc * usdcx_usd
+            depth = self._depth_backed("temple", t.symbol, book, k, q, book.mid_price, quote_usd)
+            info = {"symbol": t.symbol, "quote": q, "price_usd": r(book.mid_price * quote_usd, 8),
                     "depth_usd": r(depth, 2),
                     "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2),
                     "volume_24h_usd": None}
             bv = m.BookVenue("temple", t.symbol, tuple((lv.price, lv.size) for lv in book.bids),
-                             tuple((lv.price, lv.size) for lv in book.asks), usdcx_usd,
+                             tuple((lv.price, lv.size) for lv in book.asks), quote_usd,
                              m.BOOK_TAKER_FEE["temple"])
             self.temple_read.add(t.symbol)
             if k == CC:
-                cc, cc_book = info, bv
+                if q == USDCX or self.usdc_par:  # off its peg, a book in USDC is no CC/USDCx market
+                    cc, cc_book = info, bv
                 continue
             out[k] = {"temple": info}
             kept[k] = {"temple": bv}
-        self.temple_priced, self.temple_cc_book = bool(out), cc_book is not None
+        # USDC's own book prices no token: on 29 Dec 2026 it alone still answered, and Temple passed for read
+        self.temple_priced, self.temple_cc_book = bool(set(out) - {"USDC"}), cc_book is not None
         now = int(time.time())
         if self.temple_priced:  # the keyed read, stamped apart from the keyless settled volume
             self.sources["temple_book"] = now
@@ -1787,12 +1823,12 @@ class Collector:
         if self.temple_cc_book:
             out.setdefault("temple", None)
         if self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S):
-            # Temple reports each market's volume in its quote token: USDCx counts as dollars (as in its
-            # venue total), CC at our CC price
-            got = [v if m.key(q) == USDCX else v * cc
+            # Temple reports each market's volume in its quote token: USDCx and USDC count as dollars (as in
+            # its venue total), CC at our CC price
+            got = [v if m.key(q) in TEMPLE_DOLLARS else v * cc
                    for s, v in (self.slow.get("temple_volume") or {}).items()
                    for b, _, q in [s.partition("/")]
-                   if (m.key(b) == CC and m.key(q) == USDCX) or m.key(q) == CC]
+                   if (m.key(b) == CC and m.key(q) in TEMPLE_DOLLARS) or m.key(q) == CC]
             if got:
                 out["temple"] = sum(got)
         # Rocky's books this tick, each one's turnover in dollars the same way as its venue total
@@ -1811,7 +1847,7 @@ class Collector:
 
     async def _gecko(self) -> dict:
         ids = sorted({g for g, _ in m.REFERENCES.values() if not g.startswith("spot:")}
-                     | {USDCX_GECKO} | set(PERP_SPOT.values()))
+                     | {USDCX_GECKO, USDC_GECKO} | set(PERP_SPOT.values()))
         try:
             got = await _within(self._json(GECKO, {"ids": ",".join(ids), "vs_currencies": "usd",
                                                    "include_24hr_change": "true", "include_last_updated_at": "true"}),
@@ -2237,6 +2273,8 @@ class Collector:
         await self._reserve_venues(books, cx_states)
         candidates = self._still_since(books, now)
         usdcx_usd = self._usdcx(gecko)
+        got = _num((gecko.get(USDC_GECKO) or {}).get("usd"))
+        self.usdc_usd = got if got is not None and got > 0 else None
         stable = books.get(USDCX)
         if not stable:
             raise RuntimeError("no CC/USDCx pool on any venue")
@@ -2273,11 +2311,11 @@ class Collector:
         for src in (t_ob, k_ob, e_ob):
             for k, v in src.items():
                 ob.setdefault(k, {}).update(v)
-        for src in (t_books, k_books, e_books):  # Temple's, Kora's and Edel's token books, in USDCx, in Rocky's shape
+        for src in (t_books, k_books, e_books):  # Temple's, Kora's and Edel's token books, in Rocky's shape
             for k, v in src.items():
                 for b in v.values():
                     held = ob_books.setdefault(k, {})
-                    held[_book_name(held, b)] = (b, USDCX)
+                    held[_book_name(held, b)] = (b, m.quote_key(b.symbol))
         try:  # each perp venue fails alone inside; a failure of the whole leaves perps.json as it was
             perps = await self._perps(gecko, cc_usd, now)
         except Exception:  # noqa: BLE001
@@ -2392,8 +2430,9 @@ class Collector:
         pools_doc = {
             "t": now, "cc_usd": float(cc_usd),
             "pools": {k: {v: m.pool_to_json(p) for v, p in pools.items()} for k, pools in books.items()},
-            # every dollar-quoted book by token and market (Rocky's in USDCx and USDC.B, Temple's and
-            # Kora's in USDCx); CC's own books on Temple and Kora sit under CC, so the MCP quote prices
+            # every dollar-quoted book by token and market (Rocky's in USDCx and USDC.B, Temple's in USDC,
+            # Kora's in USDCx; ``counts_as``: the token its quote counts as while the two trade within 1%,
+            # ``m.COUNTS_AS``); CC's own books on Temple and Kora sit under CC, so the MCP quote prices
             # CC/USDCx on them too. A market name another venue's book already holds is listed with its
             # venue in front (``_book_name``).
             # ``over_supply``: its sides that show more than exists (supply.py), out of depth and exit
@@ -2759,12 +2798,13 @@ class Collector:
         temple_live = self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S)
         tc_vol = self._tc_volumes(now)
         pp_vol, _ = self._pp_volume_usd(cc_usd)
-        # Temple quotes everything in USDCx, which the settled-volume route already reports in dollars.
-        # Its CC/USDCx market is credited to USDCx, as every CC/USDCx pool's volume is
+        # Temple's dollar markets, in USDCx to 29 Dec 2026 and in USDC since (a token's day can hold both),
+        # which the settled-volume route already reports in dollars. A CC market is credited to its dollar
+        # token, as every CC/USDCx pool's volume is
         temple_vol: dict[str, float] = {}
         for s, v in ((self.slow.get("temple_volume") or {}) if temple_live else {}).items():
             base, _, quote = s.partition("/")
-            if quote == "USDCx":
+            if m.key(quote) in TEMPLE_DOLLARS:
                 k = m.key(quote) if m.key(base) == CC else m.key(base)
                 temple_vol[k] = temple_vol.get(k, 0.0) + v
         out = []
@@ -2989,13 +3029,15 @@ class Collector:
                 usd = p.depth_usd() if isinstance(p, m.CCBook) else 2 * min(
                     p.cc_reserve * self.cc_usd_last,
                     p.token_reserve * prices[k] if prices.get(k) else p.cc_reserve * self.cc_usd_last)
+                if isinstance(p, m.CCBook) and (q := m.quote_key(p.book.symbol)) != USDCX:
+                    hops.setdefault(v, []).append(dataclasses.replace(m.book_hop(p.book, CC, q), usd=usd))
                 hops.setdefault(v, []).append(dataclasses.replace(m.pool_hop(p), usd=usd))
         for p in self.other_pools:
             if p["hop"] is not None and not p.get("still") and (tvl := self._other_tvl(p, prices) or 0) >= MIN_MARKET_USD:
                 hops.setdefault(p["venue"], []).append(dataclasses.replace(p["hop"], usd=tvl))
         for k, bs in ob_books.items():
             for b, quote in bs.values():
-                hops.setdefault(b.venue, []).append(m.book_hop(b, k, quote))
+                hops.setdefault(b.venue, []).extend(m.book_hops(b, k, quote, self._counts_as(quote)))
         return hops
 
     def _cc_routes(self, books, hops) -> dict[str, dict]:
@@ -3194,11 +3236,13 @@ class Collector:
     def _temple_unread(self) -> dict[str, float]:
         """Temple's markets that traded in its last settled-volume read and had no book read this tick,
         each with its 24h volume in its quote token. Only while Temple's keyed books are read at all:
-        with none read, the watchdog's own Temple trouble says so."""
+        with none read, the watchdog's own Temple trouble says so. A market whose token is read in the other
+        dollar (``m.moved_to``) is closed, not unread: its last day of volume is still in the 24 hours."""
         if not self.temple_priced and not self.temple_cc_book:
             return {}
         vol = self.slow.get("temple_volume") or {}
-        return {s: r(v, 2) for s, v in sorted(vol.items()) if v and v > 0 and s not in self.temple_read}
+        return {s: r(v, 2) for s, v in sorted(vol.items()) if v and v > 0 and s not in self.temple_read
+                and not m.moved_to(s, self.temple_read)}
 
     def _summary(self, cc_usd, cx_volume, gecko, series, now_ms, books, now, took, cc_24h=None, tokens=()) -> dict:
         # CC's change from our own samples of the price shown beside it (depth-weighted, Temple's book

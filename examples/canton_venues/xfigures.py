@@ -145,7 +145,9 @@ class Data:
             iso = lambda t: datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             raw = self._outside("Temple", TEMPLE, {"start_time": iso(a), "end_time": iso(b)})
             try:
-                out = {m["symbol"]: float(m["quote_volume"]) for m in raw["markets"]}
+                out: dict[str, float] = {}
+                for m in raw["markets"]:
+                    out[_dollar(m["symbol"])] = out.get(_dollar(m["symbol"]), 0.0) + float(m["quote_volume"])
                 total = float(raw["total_volume_usd"])
             except (KeyError, TypeError, ValueError):
                 raise NotReady("Temple's volume came without its markets") from None
@@ -257,6 +259,13 @@ def _days(a: date, n: int) -> list[date]:
 def last_week(today: date) -> list[date]:
     """The last whole Monday to Sunday before ``today``."""
     return _days(today - timedelta(days=today.weekday() + 7), 7)
+
+
+def _dollar(symbol: str) -> str:
+    """Temple's market under one name through the move of 29 Dec 2026: its CC/USDC is the CC/USDCx it was
+    before, so a token's days join up and no moved pair reads as a new listing."""
+    base, _, quote = symbol.partition("/")
+    return f"{base}/USDCx" if quote == "USDC" else symbol
 
 
 def _base(symbol: str) -> tuple[str, str]:
@@ -511,9 +520,9 @@ def _walk(levels: list, want: float, buying: bool) -> float | None:
 
 
 def _usdcx_books(pools: dict, key: str) -> dict[str, dict]:
-    """Each venue's order book for a token against USDCx."""
+    """Each venue's order book for a token against USDCx, or USDC where it counts as USDCx (Temple's)."""
     return {b["venue"]: b for b in ((pools.get("books") or {}).get(key) or {}).values()
-            if b.get("quote") == "USDCX" and b.get("bids") and b.get("asks")}
+            if "USDCX" in (b.get("quote"), b.get("counts_as")) and b.get("bids") and b.get("asks")}
 
 
 SIZES = (1_000, 10_000, 50_000, 100_000, 250_000, 500_000)
@@ -728,7 +737,8 @@ def book(data: Data, last: Last, used=lambda s: 0, subject: str | None = None, *
             continue
         sym = next(iter(books.values()))["symbol"] if n == 1 else next((b["symbol"] for v, b in books.items() if v == "temple"), None)
         token = (sym or key).replace("/", "-").partition("-")[0]
-        return checked(Story("book", x.title, f"{token} for USDCx on {on.replace(' Canton', '')}, by distance from the middle price",
+        paid = " and ".join(sorted({"USDC" if b["quote"] == "USDC" else "USDCx" for b in books.values()}, reverse=True))
+        return checked(Story("book", x.title, f"{token} for {paid} on {on.replace(' Canton', '')}, by distance from the middle price",
                              f"{', '.join(sorted(VENUE.get(v, v) for v in books))}, {_when(pools['t'])}", x.text,
                              {"bids": bids, "asks": asks, "near": bids[20] + asks[20]}, x.key, x.value, subject=key,
                              series="Order book"))
@@ -842,7 +852,7 @@ def _canton_price(data: Data, key: str, symbol: str, rows: list[tuple[int, float
     ours = {t: float(p) for t, p in zip(h["t"], h["usd"][key]) if p}
     off = []
     for r in data.archive():
-        b = (r["books"].get(key) or {}).get(symbol)
+        b = next((x for n, x in (r["books"].get(key) or {}).items() if _dollar(n) == symbol), None)
         near = min(ours, key=lambda t: abs(t - r["t"]), default=None)
         if b and b["bids"] and b["asks"] and near is not None and abs(near - r["t"]) <= 600:
             off.append((float(b["bids"][0][0]) + float(b["asks"][0][0])) / 2 * float(b["quote_usd"]) / ours[near] - 1)
@@ -985,8 +995,9 @@ def new(data: Data, last: Last, subject: str | None = None, **_) -> Story:
     ledger = next((v for v in data.doc("volume", fresh=30 * HOUR)["venues"] if v["slug"] == "temple"), {"days": []})
     for rec in ledger["days"]:
         d = date.fromisoformat(rec["day"])
-        if d >= opened and (rec.get("markets_usd") or {}).get(sym):
-            agree(f"{base} on {rec['day']}", run[(d - opened).days], float(rec["markets_usd"][sym]), 0.01, 100)
+        if d >= opened and any(_dollar(s) == sym and x for s, x in (rec.get("markets_usd") or {}).items()):
+            agree(f"{base} on {rec['day']}", run[(d - opened).days],
+                  sum(float(x) for s, x in rec["markets_usd"].items() if _dollar(s) == sym), 0.01, 100)
     if n < 5 or total < 500_000:
         raise Nothing(f"{base}: too early or too small to say")
     best = max(range(n), key=lambda i: run[i])

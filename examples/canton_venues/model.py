@@ -778,9 +778,9 @@ class CCBook:
         return self.book.sell_base_fill(amount) if sell_cc else self.book.buy_base_fill(amount)
 
 
-def book_to_json(b: BookVenue, quote_key: str) -> dict:
+def book_to_json(b: BookVenue, quote_key: str, counts_as: str | None = None) -> dict:
     return {"venue": b.venue, "symbol": b.symbol, "quote": quote_key, "quote_usd": float(b.quote_usd),
-            "fee": float(b.fee), "bids": [[str(p), str(q)] for p, q in b.bids],
+            **({"counts_as": counts_as} if counts_as else {}), "fee": float(b.fee), "bids": [[str(p), str(q)] for p, q in b.bids],
             "asks": [[str(p), str(q)] for p, q in b.asks]}
 
 
@@ -858,6 +858,50 @@ def book_hop(b: BookVenue, base: str, quote: str) -> Hop:
     return Hop(b.venue, base, quote, (b.bids[0][0] + b.asks[0][0]) / 2, swap, b.symbol, b.fee, fill=fill)
 
 
+# A dollar token a book is quoted in and the one it counts as while the two trade within 1% of each other
+# (``counts_as`` in pools.json).
+# Temple moved every book from USDCx to USDC on 29 Dec 2026: USDC is the token Circle issues on Canton
+# itself, USDCx the one backed by USDC on Ethereum, two instruments of one dollar. Such a book is a market
+# in USDC and, for every comparison against USDCx, the venue's market there too, as USDC.B is in the
+# dollar pairs; what it pays out is USDC, and every answer names the market.
+COUNTS_AS = {"USDC": "USDCX"}
+
+
+def quote_key(symbol: str) -> str:
+    """The quote token's key of a dollar book, from its market name (``CC/USDC``, ``CC-USDCx``): USDC
+    where the name says so, else USDCx, which every other book this is asked of is quoted in."""
+    q = key(symbol.replace("/", "-").rpartition("-")[2])
+    return q if q in COUNTS_AS else "USDCX"
+
+
+def book_hops(b: BookVenue, base: str, quote: str, counts_as: str | None = None) -> list[Hop]:
+    """An order book as hops to its quote token and to the token that quote counts as, in that order."""
+    return [book_hop(b, base, q) for q in (quote, counts_as) if q]
+
+
+def settles_in(path: tuple, *ends: str) -> str | None:
+    """The dollar token a route really takes or pays where it answers for the one that token counts as:
+    "USDC" for a sale "for USDCx" on Temple's CC/USDC book. None for every other route."""
+    for h in path:
+        if h is not None and h.market and (q := quote_key(h.market)) in COUNTS_AS \
+                and COUNTS_AS[q] in ends and COUNTS_AS[q] in (h.a, h.b):
+            return q
+    return None
+
+
+def moved_to(symbol: str, read) -> str | None:
+    """The market in ``read`` that a market of the same token in the other dollar now trades as: Temple's
+    CC/USDCx, closed on 29 Dec 2026, is its CC/USDC. For a day its 24h volume holds both names."""
+    base, _, quote = symbol.partition("/")
+    for a, b in COUNTS_AS.items():
+        if key(quote) in (a, b):
+            twin = next((s for s in read if s != symbol and s.partition("/")[0] == base
+                         and key(s.partition("/")[2]) in (a, b)), None)
+            if twin:
+                return twin
+    return None
+
+
 # a pool of two other tokens holding less than this is no market for a route (the site's $1K floor)
 MIN_MARKET_USD = Decimal(1_000)
 
@@ -886,7 +930,8 @@ def venue_hops(raw: dict) -> dict[str, list[Hop]]:
     for base, by_market in (raw.get("books") or {}).items():
         for d in by_market.values():
             try:
-                hops.setdefault(d["venue"], []).append(book_hop(book_from_json(d), base, d["quote"]))
+                hops.setdefault(d["venue"], []).extend(
+                    book_hops(book_from_json(d), base, d["quote"], d.get("counts_as")))
             except ValueError:
                 continue
     return hops
@@ -941,11 +986,14 @@ def _input_for(path: tuple, frm: str, target: Decimal, hi: Decimal) -> Decimal:
 def venue_paths(hops: list[Hop], frm: str, to: str, floor: Decimal = Decimal(0)) -> list[tuple[Hop, ...]]:
     """Every way from ``frm`` to ``to`` on one venue's markets, in one swap or two (one-swap first).
     A pool under ``floor`` dollars is no market here, except a CC pool asked directly (a venue's own
-    CC pool for the token was compared before routes existed, and the pages set thin ones aside)."""
+    CC pool for the token was compared before routes existed, and the pages set thin ones aside).
+    No route takes one book twice: a USDC book is also a market in USDCx (``COUNTS_AS``), and in and out
+    of it would turn one dollar token into the other at its whole depth, a trade it does not offer."""
     deep = [h for h in hops if h.usd is None or h.usd >= floor]
     one = [(h,) for h in hops if {h.a, h.b} == {frm, to} and (h in deep or CC in (h.a, h.b))]
     two = [(h1, h2) for h1 in deep if frm in (h1.a, h1.b) and h1.to(frm) not in (frm, to)
-           for h2 in deep if h2 is not h1 and {h2.a, h2.b} == {h1.to(frm), to}]
+           for h2 in deep if h2 is not h1 and {h2.a, h2.b} == {h1.to(frm), to}
+           and not (h1.market and h1.market == h2.market)]
     return one + two
 
 

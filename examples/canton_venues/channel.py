@@ -62,6 +62,9 @@ TICK_S = 300                  # the collector's reading interval
 PEG_MIN_COVER = 0.8
 WEEK_S = 7 * 86400
 MIN_EXEC_HOURS = 24           # less history than this and the execution post waits
+# Temple's pairs moved from USDCx to USDC on 29 Dec 2026: from 13:23 UTC until its USDC books were read the
+# hours said Temple was read while no book of it was compared. Left out like any hour it was not read in
+TEMPLE_UNREAD = (1798550334, 1798550334 + 6 * 3600)
 EXEC_PAIR = "USDCX"           # CC against USDCx, the pair every CC venue quotes
 EXEC_SIZES = (1_000, 10_000, 50_000)
 # 30 Nov 2026: an hour missing a venue that normally competes (Temple's book unread, Rocky down) was
@@ -287,6 +290,8 @@ def execution_stats(samples: list[dict], checked: set[str] | None = None) -> dic
         # ``read`` (the venues read that tick, from 30 Nov 2026) where the sample has it: a venue read
         # but quoting nothing on the pair is a real absence, not a gap
         got = set(s["read"]) if isinstance(s.get("read"), list) else _compared(s)
+        if TEMPLE_UNREAD[0] <= s["t"] < TEMPLE_UNREAD[1] and "temple" not in _compared(s):
+            got.discard("temple")
         return deep <= got
 
     kept = [s for s in samples if complete(s)]

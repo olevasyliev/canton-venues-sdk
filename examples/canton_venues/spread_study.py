@@ -206,7 +206,7 @@ async def sample(c: Collector) -> dict:
     await c._reserve_venues(books, cx)
     left_out = mark_not_trading(c, books, not_trading(c))
     _, t_books, _, cc_book = await c._temple_spot(books, Decimal(1))
-    # Temple's CC/USDCx book prices CC, as on the site; the CC pairs below stay pool to pool, since the
+    # Temple's CC book prices CC, as on the site; the CC pairs below stay pool to pool, since the
     # study fingerprints pool reserves, and the dollar routes are each venue's best inside it
     cc_markets = {v: p for v, p in books[USDCX].items() if (v, USDCX) not in c.still} or dict(books[USDCX])
     if cc_book is not None and cc_book.bids and cc_book.asks:
@@ -216,7 +216,7 @@ async def sample(c: Collector) -> dict:
     ob, ob_books, _ = await c._rocky_spot(books, cc_usd, Decimal(1))
     for k, v in t_books.items():
         for b in v.values():
-            ob_books.setdefault(k, {})[b.symbol] = (b, USDCX)
+            ob_books.setdefault(k, {})[b.symbol] = (b, m.quote_key(b.symbol))
     prices = c._prices(books, cc_usd, ob)
     hops = c._hops(books, cc_markets, ob_books, prices)
     routes = []
