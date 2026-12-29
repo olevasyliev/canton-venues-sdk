@@ -57,7 +57,7 @@ def test_a_gap_is_asked_again_and_a_gap_that_holds_is_told():
     assert not any(r["ok"] for r in rows) and rows[0]["gap_bp"] == pytest.approx(5.0, abs=0.01)
     rec = qc.summarise(rows, {}, {}, 1)
     text = _told(rec, rec)[1]
-    assert "tradecraft: 6 of 6 trades off the venue's own quote 2 checks in a row, largest 5.0 bp" in text
+    assert "Tradecraft: 6 of 6 trades off the venue's own quote 2 checks in a row, largest 5.0 bp" in text
     assert text.endswith("open a Canton session so it gets looked at.")
 
 
@@ -267,10 +267,9 @@ def test_one_failed_check_is_not_told_and_a_day_without_answers_is_told_once():
     day = qc.DOWN_REPEATS
     sent = _told(gap, *[down] * (day + 1), ok, ok)
     assert sent[:day] == [None] * day and sent[day + 1] is None and sent[-1] is None
-    assert f"cantex: not checked (VenueRequestError: API error 429); its quote engine has not answered " \
-           f"{day} hourly checks in a row" in sent[day]
+    assert f"Cantex has not quoted us a price on {day} hourly checks in a row (its error: 429)." in sent[day]
     assert "Nothing for you to do" in sent[day] and "disagree" not in sent[day]
-    assert sent[day + 2] == "<b>cantonvenues.com quote check</b>\ncantex: agrees again, 72 of 72 trades"
+    assert sent[day + 2] == "<b>cantonvenues.com quote check</b>\nCantex: agrees again, 72 of 72 trades"
 
 
 def test_a_venue_that_refuses_to_quote_is_not_called_a_disagreement():
@@ -292,12 +291,30 @@ def test_a_venue_that_refuses_to_quote_is_not_called_a_disagreement():
     refused = qc.summarise([], {"oneswap": why}, {}, 1)
     sent = _told(*[refused] * qc.DOWN_REPEATS)
     assert sent[:-1] == [None] * (qc.DOWN_REPEATS - 1)
-    assert "oneswap: not checked (HTTP 400 on /swapv2/api/rt/pool/rt-u8y4x7/quote: network fee unavailable" in sent[-1]
+    assert "OneSwap has not quoted us a price on" in sent[-1] and "(its error: 400)" in sent[-1]
+    assert "swapv2" not in sent[-1]  # the reason in full is in quotecheck.json
     assert "disagree" not in sent[-1] and "may be off" not in sent[-1] and "mozilla" not in sent[-1]
     # a gap that holds on one venue while another does not answer: each says its own thing
     both = _told(*[_record(cantex="gap", tradecraft="down")] * qc.DOWN_REPEATS)
     assert "disagree" in both[1] and "Nothing for you to do" not in both[1]
     assert "Nothing for you to do" in both[-1] and "disagree" not in both[-1]
+
+
+def test_an_error_page_is_not_a_reason():
+    """29 Dec 2026 18:22 UTC: OneSwap's 403 carried its ledger node's error page, and the owner read its markup."""
+    import httpx
+    req = httpx.Request("POST", "https://api.oneswap.cc/swapv2/api/rt/pool/rt-rz8w3m/quote")
+    page = '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"\n "http://www.w3.org/TR/html4/strict.dtd">\n<html>'
+    said = {"error": f"POST /v2/interactive-submission/prepare -> 403: {page}"}
+
+    def why(**kw):
+        return qc._why(httpx.HTTPStatusError("x", request=req, response=httpx.Response(403, request=req, **kw)))
+    assert why(json=said) == ("HTTP 403 on /swapv2/api/rt/pool/rt-rz8w3m/quote: "
+                              "POST /v2/interactive-submission/prepare -> 403")
+    assert why(text=page) == "HTTP 403 on /swapv2/api/rt/pool/rt-rz8w3m/quote: a web page"
+    sent = _told(*[qc.summarise([], {"oneswap": why(json=said)}, {}, 1)] * qc.DOWN_REPEATS)[-1]
+    assert sent.startswith("<b>cantonvenues.com quote check</b>\nOneSwap has not quoted us a price on ")
+    assert "(its error: 403)." in sent and "DOCTYPE" not in sent and "/v2/" not in sent
 
 
 def test_a_different_trade_off_on_each_check_is_not_told_and_the_same_trade_twice_is():
@@ -310,7 +327,7 @@ def test_a_different_trade_off_on_each_check_is_not_told_and_the_same_trade_twic
         return qc.summarise(rows, {}, {}, 1)
     assert _told(rec("CC->cETH"), rec("HANDL->CC"), rec("CC->CBTC"), rec()) == [None] * 4
     sent = _told(rec("CC->cETH"), rec("CC->cETH", "HANDL->CC"), rec("CC->cETH"), rec("HANDL->CC"), rec())
-    assert "cantex: 1 of 3 trades off the venue's own quote 2 checks in a row, largest 3.3 bp (CC-&gt;cETH $100)" in sent[1]
+    assert "Cantex: 1 of 3 trades off the venue's own quote 2 checks in a row, largest 3.3 bp (CC-&gt;cETH $100)" in sent[1]
     # told once; a gap on another trade does not close the incident, a clean check does
     assert sent[2] is None and sent[3] is None and "agrees again, 3 of 3" in sent[4]
 
@@ -359,4 +376,4 @@ def test_the_run_keeps_the_count_between_checks_and_sends_only_when_it_is_reache
     asyncio.run(qc.run(api, state, dry=False))
     assert sent == [] and json.loads((state / qc.ALERTS).read_text())["streak"]["tradecraft"] == 1
     asyncio.run(qc.run(api, state, dry=False))
-    assert len(sent) == 1 and "tradecraft: not checked" in sent[0] and "2 hourly checks in a row" in sent[0]
+    assert len(sent) == 1 and "Tradecraft has not quoted us a price on 2 hourly checks in a row" in sent[0]

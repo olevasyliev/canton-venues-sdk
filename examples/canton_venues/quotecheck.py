@@ -45,6 +45,7 @@ import html
 import json
 import logging
 import os
+import re
 import statistics
 import time
 from decimal import Decimal
@@ -76,6 +77,15 @@ UNCHECKED = {"poolparty": "it publishes no quote",
              "edel": "an order book: the book we walk is its own"}
 
 
+NAMES = {"tradecraft": "Tradecraft", "tradecraft_v7": "Tradecraft V7", "cantex": "Cantex", "oneswap": "OneSwap"}
+
+
+def _no_page(said: str) -> str:
+    """An error page's markup is not a reason: the text before it stands, or "a web page"."""
+    text = re.split(r"<!doctype|<html", said, maxsplit=1, flags=re.IGNORECASE)
+    return said if len(text) == 1 else text[0].strip().rstrip(":").rstrip() or "a web page"
+
+
 def _why(exc: BaseException) -> str:
     """Why a venue was not checked, in the venue's own words where it gave any: an HTTP error names the
     status, the path and the error the venue's body carries, not httpx's boilerplate with its link."""
@@ -86,7 +96,7 @@ def _why(exc: BaseException) -> str:
             said = body.get("error") or body.get("message") if isinstance(body, dict) else None
         except ValueError:
             said = None
-        said = said or resp.text.strip() or resp.reason_phrase
+        said = _no_page(str(said or resp.text.strip() or resp.reason_phrase))
         try:
             where = f" on {resp.request.url.path}"
         except RuntimeError:  # a response built without its request
@@ -371,28 +381,30 @@ def alerts(record: dict, prev: dict) -> tuple[str | None, dict]:
         streak[v] = streak.get(v, 0) + 1 if down else 0
         held = [r for r in record["rows"] if r["venue"] == v and not r["ok"] and trades[_trade(r)] >= REPEATS]
         if v not in told and down and streak[v] >= DOWN_REPEATS:
-            lines.append(f"{down}; its quote engine has not answered {streak[v]} hourly checks in a row")
+            code = re.search(r"\b[45]\d\d\b", s.get("why") or "")
+            lines.append(f"{NAMES.get(v, v)} has not quoted us a price on {streak[v]} hourly checks in a row"
+                         + (f" (its error: {code[0]})" if code else "") + ".")
             told.add(v)
             downs = True
         elif v not in told and held:
             worst = max(abs(r["gap_bp"]) for r in held if r["gap_bp"] is not None) if any(
                 r["gap_bp"] is not None for r in held) else 0.0
-            lines.append(f"{v}: {len(held)} of {s['checked']} trades off the venue's own quote {REPEATS} checks "
+            lines.append(f"{NAMES.get(v, v)}: {len(held)} of {s['checked']} trades off the venue's own quote {REPEATS} checks "
                          f"in a row, largest {worst:.1f} bp ("
                          + html.escape(", ".join(_said(r) for r in held[:4])) + ")")
             told.add(v)
             gaps = True
         elif v in told and s.get("status") == "ok":
             told.discard(v)
-            lines.append(f"{v}: agrees again, {s['agree']} of {s['checked']} trades")
+            lines.append(f"{NAMES.get(v, v)}: agrees again, {s['agree']} of {s['checked']} trades")
     text = "<b>cantonvenues.com quote check</b>\n" + "\n".join(lines) if lines else None
     if gaps:
         text += ("\nOur pool math and the venue's quote engine disagree: a price on the site may be off. "
                  "What to do: open a Canton session so it gets looked at.")
     if downs:
-        text += ("\nNothing was compared, so nothing is known to be off: the site prices the venue's pools "
-                 "from their reserves as before, and a pool that stops trading drops out on its own. Nothing "
-                 "for you to do: one message when it answers again.")
+        text += ("\nWe use those quotes only to check our own prices, so for now they go unchecked there. The site "
+                 "still prices its pools from their reserves, and a pool that stops trading drops out on its own. "
+                 "Nothing for you to do: one message when it answers again.")
     return text, {"streak": streak, "trades": trades, "told": sorted(told)}
 
 

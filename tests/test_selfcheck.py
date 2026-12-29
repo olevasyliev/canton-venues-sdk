@@ -495,6 +495,7 @@ def test_pool_partys_frozen_feed_is_told_once_and_never_again_while_it_lasts():
     # read fresh again: one message
     fresh = snapshot()
     fresh["summary"]["optional_down"] = {}
+    fresh["summary"]["not_read"] = []
     msgs, st = sc.evaluate(sc.run_checks(fresh), st, T + 49 * 3600, env={"SELFCHECK_DAILY": "0"})
     (kind, text, _), = msgs
     assert kind == "cleared" and "Pool Party's feed, after" in text
@@ -678,6 +679,34 @@ def test_the_dry_run_prints_and_keeps_and_sends_nothing(tmp_path):
     assert "totals: fail" in got.stdout and "recompute: pass" in got.stdout
     assert "The 24h spot volume total (the home page headline): published $1.00" in got.stdout
     assert list(state.iterdir()) == []
+
+
+def test_a_venue_left_out_is_not_told_as_right_again():
+    """29 Dec 2026 16:40 UTC: Rocky and Pool Party were left out and named as not read, and the owner was
+    told that Rocky's volume and Pool Party's feed were "right again"."""
+    def finding(figure):
+        return {"figure": figure, "published": "y", "expected": "z", "where": "w", "since": T, "told": T}
+    prev = {"collector:volume_partial:rocky": finding("Rocky's 24h volume"),
+            "collector:stale_feeds:poolparty": finding("Pool Party's feed"),
+            "totals:priced_share": finding("The priced share")}
+    results = {"collector": sc.Result(unread={"rocky", "poolparty"}), "totals": sc.Result()}
+    (kind, text, keys), = sc.evaluate(results, {"findings": prev}, T + 7200, {sc.DAILY_ENV: "0"})[0]
+    right, left_out = text.split("\n\n")
+    assert kind == "cleared" and set(keys) == set(prev)
+    assert right == "<b>cantonvenues.com self-check: right again</b>\n• The priced share, after 2.0 h."
+    assert left_out.startswith("<b>cantonvenues.com self-check: still not read, now left out</b>\n")
+    assert "Rocky's 24h volume" in left_out and "Pool Party's feed" in left_out and "right" not in left_out
+    del prev["totals:priced_share"]  # nothing agrees again: the good news is not there at all
+    (_, text, _), = sc.evaluate(results, {"findings": prev}, T + 7200, {sc.DAILY_ENV: "0"})[0]
+    assert "right again" not in text
+
+
+def test_the_collector_check_knows_which_venues_are_named_as_not_read():
+    s = snapshot()
+    s["summary"]["not_read"] = [{"venue": "rocky", "missing": "all"}, {"venue": "edel", "missing": "books"},
+                                {"venue": "kora", "missing": "volume"}]
+    assert sc.run_checks(s)["collector"].unread == {"rocky", "collector:stale_feeds:rocky",
+                                                    "collector:stale_feeds:edel"}
 
 
 @pytest.mark.parametrize("name", ["new_text", "cleared_text", "daily_text"])

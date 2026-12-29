@@ -130,6 +130,7 @@ class Result:
     counts: dict[str, int] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     keep: set[str] = field(default_factory=set)  # key prefixes this run could not judge: kept as they were
+    unread: set[str] = field(default_factory=set)  # venues, or whole keys, the site names as not read
 
     def add(self, *args, **kw) -> None:
         self.findings.append(Finding(*args, **kw))
@@ -2042,6 +2043,8 @@ def check_collector(s: dict) -> Result:
     names = {x.get("id"): x.get("name") for x in (s.get("venues") or {}).get("venues") or []} \
         if isinstance(s.get("venues"), dict) else {}
     named = {x.get("venue") for x in sm.get("not_read") or [] if x.get("missing") in ("all", "books")}
+    r.unread |= {x.get("venue") for x in sm.get("not_read") or [] if x.get("missing") == "all"}
+    r.unread |= {f"collector:stale_feeds:{v}" for v in named}
     for feed, as_of in sorted(stale.items()):
         venue, _, market = feed.partition(":")
         if not market and venue in named:  # out, and said so beside every figure (``_gaps_said`` holds the pages
@@ -2185,11 +2188,22 @@ def new_text(found: list[dict]) -> str:
     return "\n".join([head, *lines]) + ACT
 
 
-def cleared_text(gone: list[dict], now: float) -> str:
-    lines = [f"• {_esc(f['figure'])}, after {_ago(now - f.get('since', now))}." for f in gone[:MAX_LINES]]
-    if len(gone) > MAX_LINES:
-        lines.append(f"and {len(gone) - MAX_LINES} more.")
-    return "<b>cantonvenues.com self-check: right again</b>\n" + "\n".join(lines)
+def cleared_text(gone: list[dict], now: float, unread: list[dict] | None = None) -> str:
+    """``gone``: figures that agree again. ``unread``: figures no longer published, their venue named as
+    not read. On 29 Dec 2026 the owner read "right again: Pool Party's feed", which had only been left out."""
+    parts = []
+    if gone:
+        lines = [f"• {_esc(f['figure'])}, after {_ago(now - f.get('since', now))}." for f in gone[:MAX_LINES]]
+        if len(gone) > MAX_LINES:
+            lines.append(f"and {len(gone) - MAX_LINES} more.")
+        parts.append("<b>cantonvenues.com self-check: right again</b>\n" + "\n".join(lines))
+    if unread:
+        lines = [f"• {_esc(f['figure'])}" for f in unread[:MAX_LINES]]
+        if len(unread) > MAX_LINES:
+            lines.append(f"and {len(unread) - MAX_LINES} more.")
+        parts.append("<b>cantonvenues.com self-check: still not read, now left out</b>\n" + "\n".join(lines)
+                     + "\nThe venue does not give it, and the site says so beside the figures. Nothing for you to do.")
+    return "\n\n".join(parts)
 
 
 def daily_text(state: dict, now: float) -> str:
@@ -2223,6 +2237,7 @@ def evaluate(results: dict[str, Result], state: dict, now: float,
     check that could not judge a key keeps it as it was."""
     prev = dict(state.get("findings") or {})
     keep = {p for res in results.values() for p in res.keep}
+    unread = {p for res in results.values() for p in res.unread}
     cur: dict[str, dict] = {}
     for res in results.values():
         for f in res.findings:
@@ -2245,7 +2260,9 @@ def evaluate(results: dict[str, Result], state: dict, now: float,
     if fresh:
         messages.append(("new", new_text([cur[k] for k in fresh]), fresh))
     if gone:
-        messages.append(("cleared", cleared_text([prev[k] for k in gone], now), gone))
+        out = [k for k in gone if k in unread or unread & set(k.split(":"))]
+        messages.append(("cleared", cleared_text([prev[k] for k in gone if k not in out], now,
+                                                 [prev[k] for k in out]), gone))
     for k in fresh:
         findings[k]["told"] = now
     history = list(state.get("history") or [])
