@@ -137,3 +137,13 @@ def test_the_twentieth_message_says_so_and_the_rest_are_only_kept(tmp_path, monk
     real = time.time
     monkeypatch.setattr(contact.time, "time", lambda: real() + DAY)
     assert contact.ping_number() == 1
+
+
+def test_a_visitor_behind_cloudflare_is_counted_by_his_own_address():
+    """Cloudflare in front (29 Dec 2026): without this every visitor would share the limits of the few Cloudflare
+    addresses the site sees. The header counts only when it comes from Cloudflare's own ranges."""
+    server = re.sub(r"#.*", "", CONF[CONF.index("server {"):CONF.index("location")])
+    ranges = re.findall(r"set_real_ip_from (\S+);", server)
+    assert len(ranges) == len(set(ranges)) == 22 and not {"0.0.0.0/0", "::/0"} & set(ranges)
+    assert {"104.16.0.0/13", "172.64.0.0/13", "2400:cb00::/32", "2606:4700::/32"} <= set(ranges)
+    assert server.count("real_ip_header CF-Connecting-IP;") == 1 and "real_ip_recursive" not in server
