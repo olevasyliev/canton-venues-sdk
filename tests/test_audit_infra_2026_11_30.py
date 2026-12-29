@@ -108,14 +108,15 @@ def _location(*match: str) -> dict[str, list[str]]:
 
 
 def test_the_vhost_parses_and_its_version_moved_on():
-    assert CONF.splitlines()[0] == "# conf-version: 14"
+    assert CONF.splitlines()[0] == "# conf-version: 15"
     assert len([w for w, _ in TREE if w == ["server"]]) == 1  # the old nip.io address stays with the old box (25 Dec 2026)
 
 
 def test_every_limit_counts_an_ipv4_address_or_an_ipv6_slash_64():
     zones = _top("limit_req_zone") + _top("limit_conn_zone")
     assert {z[2].split(":")[0].removeprefix("zone=") for z in zones} == {
-        "venues_contact_net", "venues_compute_net", "venues_mcp", "venues_conn_compute", "venues_conn_mcp"}
+        "venues_contact_net", "venues_compute_net", "venues_mcp", "venues_conn_compute", "venues_conn_mcp",
+        "venues_files", "venues_histories", "venues_conn_files"}
     assert all(z[1] == "$venues_client" for z in zones), zones
     (m,) = [kids for w, kids in TREE if w == ["map", "$binary_remote_addr", "$venues_client"]]
     entries = {w[0]: w[1] for w, _ in m}
@@ -210,7 +211,7 @@ def _vhost(tmp_path: Path, previous: str | None = OLD_VHOST, **env: str):
 def test_a_new_version_gets_tls_before_nginx_ever_reloads_it(tmp_path):
     r, vhost, calls = _vhost(tmp_path, CERTBOT_TLS="1")
     assert r.returncode == 0, r.stderr
-    assert vhost.read_text().startswith("# conf-version: 14") and vhost.read_text().count("listen 443 ssl;") == 1
+    assert vhost.read_text().startswith("# conf-version: 15") and vhost.read_text().count("listen 443 ssl;") == 1
     assert [c.split()[0] for c in calls] == ["nginx", "certbot", "nginx", "systemctl"]
     assert calls[1].startswith("certbot --nginx -d cantonvenues.com -d www.cantonvenues.com")
     assert calls[-1] == "systemctl reload nginx"
@@ -227,7 +228,7 @@ def test_a_new_version_gets_tls_before_nginx_ever_reloads_it(tmp_path):
 @pytest.mark.parametrize("env, why", [
     ({"CERTBOT_FAIL": "1"}, "certbot did not add TLS for cantonvenues.com"),
     ({}, "certbot left 0 IPv4 443 listener(s) for 1 server block(s)"),
-    ({"NGINX_FAIL_IF": "conf-version: 14"}, "the new vhost does not pass nginx -t"),
+    ({"NGINX_FAIL_IF": "conf-version: 15"}, "the new vhost does not pass nginx -t"),
 ])
 def test_a_failed_install_puts_the_working_vhost_back_and_exits_1(tmp_path, env, why):
     r, vhost, calls = _vhost(tmp_path, **env)
@@ -244,7 +245,7 @@ def test_a_reload_the_running_nginx_refuses_puts_the_working_vhost_back(tmp_path
     """30 Nov 2026, conf-version 12: nginx -t passed, the master refused the reload (a zone's key had
     changed) and kept the old config, and the script said it was live."""
     (tmp_path / "error.log").write_text("2026/11/01 00:00:00 [emerg] 1#1: an old one\n")
-    r, vhost, calls = _vhost(tmp_path, CERTBOT_TLS="1", RELOAD_REFUSED_IF="conf-version: 14")
+    r, vhost, calls = _vhost(tmp_path, CERTBOT_TLS="1", RELOAD_REFUSED_IF="conf-version: 15")
     assert r.returncode == 1 and "nginx refused the new config on reload" in r.stderr
     assert "previously it used" in r.stderr and vhost.read_text() == OLD_VHOST
     assert calls[-2:] == ["nginx -t", "systemctl reload nginx"]

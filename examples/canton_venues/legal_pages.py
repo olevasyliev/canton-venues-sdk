@@ -18,6 +18,7 @@ from pathlib import Path
 from venue_pages import SITE, _shell, _write
 
 UPDATED = "24 November 2026"
+TERMS_UPDATED = "29 December 2026"
 
 PAGE_CSS = """
 .legal { max-width: 760px; padding-bottom: 24px; }
@@ -58,7 +59,7 @@ PRIVACY = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Privacy</p>
 TERMS = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Terms</p>
   <article class="legal">
     <h1>Terms of use</h1>
-    <p class="upd">Updated {UPDATED}</p>
+    <p class="upd">Updated {TERMS_UPDATED}</p>
     <p>Canton Venues is run by Oleksii Vasyliev. Using the site, the API or the MCP server means you accept these terms.</p>
 
     <h2>What this is</h2>
@@ -68,7 +69,7 @@ TERMS = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Terms</p>
     <p>Figures are computed automatically and can be wrong, late or incomplete; each page states its method and sources. Check a price on the venue itself before you trade. The service is provided as is, without warranty, and to the extent the law allows, its operator is not liable for losses that come from using it.</p>
 
     <h2>Using the data</h2>
-    <p>The open API, the MCP server and the site are free to use for any purpose, including in commercial products. Please credit Canton Venues (cantonvenues.com) where you show the data. Keep within the limits (computed answers such as quotes and trade checks: 30 a minute per IP address), and don't try to get around them or overload the service. Paid plans (<a href="/pricing/">pricing</a>) are set out in a short written agreement we send with the payment details, for each customer; they never take anything away from the free API.</p>
+    <p>The open API, the MCP server and the site are free to use for any purpose, including in commercial products. Please credit Canton Venues (cantonvenues.com) where you show the data. Keep within the limits (per IP address: 10 pages or files a second, 30 computed answers such as quotes and trade checks a minute, 50 checks a day of trades older than eight days), and don't try to get around them or overload the service. Paid plans (<a href="/pricing/">pricing</a>) are set out in a short written agreement we send with the payment details, for each customer; they never take anything away from the free API.</p>
 
     <h2>Venues</h2>
     <p>Venue names and marks belong to their owners. A venue listed here has not necessarily endorsed Canton Venues, and no venue can pay for its place in the rankings.</p>

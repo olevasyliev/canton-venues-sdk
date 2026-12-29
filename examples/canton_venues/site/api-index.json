@@ -109,7 +109,7 @@
     {
       "name": "check",
       "url": "https://cantonvenues.com/api/v1/check?sell=CC&buy=USDCx&amount_in=10000&amount_out=975&time=2026-10-27T21:30:00Z&venue=cantex",
-      "about": "a trade you made, priced again on every venue from the market as we read it at the five-minute ticks either side of its time (record since 27 Oct 2026); the best venue after its network fee and how far your fill fell short of it in bp; venue optional. Nothing is executed or stored"
+      "about": "a trade you made, priced again on every venue from the market as we read it at the five-minute ticks either side of its time (record since 27 Oct 2026; trades older than eight days: 50 checks a day per IP address, then HTTP 429); the best venue after its network fee and how far your fill fell short of it in bp; venue optional. Nothing is executed or stored"
     }
   ],
   "mcp": {

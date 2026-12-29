@@ -9,6 +9,8 @@ Environment=PYTHONUNBUFFERED=1
 Environment=VENUES_API_DIR=/var/www/canton-venues/api/v1
 # the collector's market archive, for check_trade and /check (market_archive.py)
 Environment=VENUES_STATE_DIR=/var/www/canton-venues-state
+# checks of trades older than eight days, a day per address (mcp_server.py OLD_CHECKS, 29 Dec 2026)
+Environment=VENUES_OLD_CHECKS=50
 # its call log, in a directory of its own (deploy.sh makes it, owned by canton-mcp)
 Environment=VENUES_CALL_LOG=/var/www/canton-venues-state/mcp/mcp-calls.jsonl
 # a user of its own since 25 Dec 2026: it owns nothing but the call log's directory and can read no key

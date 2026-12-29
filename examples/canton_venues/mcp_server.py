@@ -23,12 +23,15 @@ Served over HTTP, the same answers are plain GET routes too: ``/quote`` (``quote
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import logging
 import math
 import os
+import threading
 import time
 import unicodedata
+from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
@@ -109,7 +112,61 @@ def _record_call(ctx, ok: bool) -> None:
         pass
 
 
+# 29 Dec 2026: a check answers from the market archive, one trade at a time. Anyone may check any trade; past
+# OLD_CHECKS a day per address, one older than OLD_DAYS (what the open history.json holds) is refused.
+# 0, the default, is no limit: a copy of this server on its own archive. The hosted one sets it in
+# deploy/canton-venues-mcp.service
+OLD_DAYS = 8
+OLD_CHECKS = int(os.getenv("VENUES_OLD_CHECKS", "0"))
+OLD_CLIENTS_MAX = 50_000  # addresses remembered in a day; past it the count starts again
+_old: dict = {"day": None, "n": {}}
+_old_lock = threading.Lock()
+_client: ContextVar[str | None] = ContextVar("client", default=None)
+
+
+class OldChecksSpent(ToolError):
+    """This address has used the day's checks of old trades."""
+
+
+def _host(request) -> str | None:
+    client = getattr(request, "client", None)
+    return client.host if client else None
+
+
+def _who(host: str | None) -> str:
+    """Who a count is for, as nginx counts: an IPv4 address, or the /64 an IPv6 address sits in."""
+    try:
+        ip = ipaddress.ip_address(host or "")
+    except ValueError:
+        return host or "unknown"
+    return str(ip) if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
+
+
+def _count_old_check(when, host: str | None) -> None:
+    """Count a check of a trade older than OLD_DAYS; raises OldChecksSpent past the day's OLD_CHECKS."""
+    if not OLD_CHECKS:
+        return
+    try:
+        t = trade_check.parse_time(when)
+    except trade_check.CheckError:
+        return  # check() says what is wrong with it
+    now = time.time()
+    if t >= now - OLD_DAYS * trade_check.DAY:
+        return
+    who, day = _who(host), int(now // trade_check.DAY)
+    with _old_lock:
+        if _old["day"] != day or len(_old["n"]) >= OLD_CLIENTS_MAX:
+            _old.update(day=day, n={})
+        n = _old["n"][who] = _old["n"].get(who, 0) + 1
+    if n > OLD_CHECKS:
+        raise OldChecksSpent(
+            f"trades older than {OLD_DAYS} days: {OLD_CHECKS} checks a day per address, and today's are used "
+            f"(they start again at midnight UTC). Newer trades are not counted. The whole archive as files is "
+            f"part of Pro: {SITE}/pricing/")
+
+
 async def log_calls(ctx, call_next):
+    _client.set(_host(getattr(ctx, "request", None)))
     if CALL_LOG is None or ctx.method not in ("tools/call", "initialize"):
         return await call_next(ctx)
     ok = False
@@ -640,6 +697,7 @@ def check_trade(
     reading says why (`note`) and, when it filled part, what (`partial`, as quote() gives it); only
     venues that fill it whole are compared. Nothing is executed or stored."""
     if STATE_DIR:
+        _count_old_check(time, _client.get())
         try:
             return trade_check.check(Path(STATE_DIR) / "market", sell, buy, amount_in, amount_out, time, venue)
         except trade_check.CheckError as e:
@@ -695,6 +753,10 @@ async def check_route(request: Request) -> JSONResponse:
         return JSONResponse({"error": f"missing {', '.join(missing)}"}, status_code=400)
     if not STATE_DIR:
         return JSONResponse({"error": "this server has no market archive (VENUES_STATE_DIR)"}, status_code=503)
+    try:
+        _count_old_check(q["time"], _host(request))
+    except OldChecksSpent as e:
+        return JSONResponse({"error": str(e)}, status_code=429)
     return await anyio.to_thread.run_sync(lambda: _json(
         trade_check.check, Path(STATE_DIR) / "market", q["sell"], q["buy"], q["amount_in"], q["amount_out"],
         q["time"], q.get("venue")))

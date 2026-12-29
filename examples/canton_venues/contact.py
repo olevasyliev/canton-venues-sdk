@@ -13,7 +13,8 @@ who asks and how to reach them.
 
     python contact.py --port 8098 --log /opt/canton-venues/contact.jsonl
 
-nginx proxies ``POST /api/contact`` here and rate-limits it per IP.
+nginx proxies ``POST /api/contact`` here and rate-limits it per IP. Every message is kept, and the first
+PINGS_A_DAY of a UTC day are forwarded (29 Dec 2026).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -43,6 +45,11 @@ PLAN_NAMES = {"pro": "Pro, $199 a month", "partner": "Data partner, price by agr
 # characters at most, the register form), and escaping makes a character at most 6 ("&quot;"), so a
 # message is at most ~32K, 9 parts (nginx also caps the body at 16k, as MAX_BODY does here).
 CHUNK = 4000
+PINGS_A_DAY = 20
+LAST_PING = (f"\n\nThis is form message {PINGS_A_DAY} today. More of them until midnight UTC are saved on the server "
+             "and not sent here. If it looks like a flood, open a Canton session.")
+_pings = {"day": None, "n": 0}
+_pings_lock = threading.Lock()
 # a tag (the header's <b>...</b>, whole in the first part) or an entity is never cut
 _ATOM = re.compile(r"<[^>]*>|&#?\w+;|.", re.S)
 
@@ -131,12 +138,22 @@ def split_text(text: str, limit: int = CHUNK) -> list[str]:
     return [f"({i}/{len(parts)}) {p}" for i, p in enumerate(parts, 1)]
 
 
-def notify(entry: dict) -> bool:
-    """Forward one entry to the owner's chat; True when every part went out."""
+def ping_number() -> int:
+    """Which of the day's (UTC) forwarded messages this one is; counted since the service started."""
+    day = int(time.time() // 86400)
+    with _pings_lock:
+        if _pings["day"] != day:
+            _pings.update(day=day, n=0)
+        _pings["n"] += 1
+        return _pings["n"]
+
+
+def notify(entry: dict, note: str = "") -> bool:
+    """Forward one entry to the owner's chat, ``note`` under it; True when every part went out."""
     token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("CONTACT_CHAT_ID")
     if not (token and chat):
         return False
-    parts = split_text(notify_text(entry))
+    parts = split_text(notify_text(entry) + note)
     for i, text in enumerate(parts, 1):
         try:  # over IPv4: the server's IPv6 route to Telegram stalls, which held the visitor ~10 s (tgapi)
             status = tgapi.call(token, "sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML",
@@ -188,7 +205,11 @@ class Handler(BaseHTTPRequestHandler):
             # forwarded, and the visitor is told it failed only when neither worked
             stored = False
             log.error("%s not written (%s): forwarding only", self.log_path, type(exc).__name__)
-        if not notify(entry) and not stored:
+        n = ping_number()
+        told = n <= PINGS_A_DAY and notify(entry, LAST_PING if n == PINGS_A_DAY else "")
+        if n > PINGS_A_DAY:
+            log.warning("message %d today: kept in the file, not forwarded", n)
+        if not told and not stored:
             return self._reply(500, {"ok": False, "error": "not saved, please try again later"})
         self._reply(200, {"ok": True})
 

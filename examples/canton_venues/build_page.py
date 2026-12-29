@@ -66,7 +66,7 @@ STARTS = [
               '    "amount_out": 985, "venue": "cantex",\n'
               '    "time": "2026-10-28T07:05:00Z"}).json()\n'
               'print(c["best_venue"], c["shortfall_bps"])',
-        "note": "<code>time</code> as ISO (2026-10-28T07:05:00Z) or unix seconds; the record starts 27 Oct 2026.",
+        "note": "<code>time</code> as ISO (2026-10-28T07:05:00Z) or unix seconds; the record starts 27 Oct 2026. Trades older than eight days: 50 checks a day per IP.",
     },
     {
         "id": "risk",
