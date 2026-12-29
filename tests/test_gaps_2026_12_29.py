@@ -98,9 +98,9 @@ def test_the_priced_share_leaves_out_the_books_we_do_not_read():
     import collect
     rows = [row("temple", "Temple", vol=16e6, markets_24h_usd={"CC/USDC": 1.0, "SBC/USDC": 5.0}),
             row("kora", "Kora", vol=9e6, markets_24h_usd={"CC-USDCx": 1e6, "eXAU-trUSD": 8e6, "BETH-USDC": 0.0})]
-    books = {"CC": {"kora": (NS(venue="kora", symbol="CC-USDCx"), "USDCX"), "temple": (NS(venue="temple", symbol="CC/USDC"), "USDC")}}
+    books = [NS(venue="kora", symbol="CC-USDCx"), NS(venue="temple", symbol="CC/USDC")]
     assert collect.Collector._traded_unread({"venues": rows}, books) == {"kora": {"eXAU-trUSD": 8e6}}
-    assert collect.Collector._traded_unread({"venues": rows}, {}) == {}  # no book read: said as the venue's own gap
+    assert collect.Collector._traded_unread({"venues": rows}, []) == {}  # no book read: said as the venue's own gap
     r = selfcheck.Result()
     doc = {"venues": rows, "spot_volume_24h_usd": 25e6, "spot_priced_share": 0.68}
     pools = {"books": {"CC": {"kora": {"venue": "kora", "symbol": "CC-USDCx"}}}}
@@ -205,6 +205,9 @@ def test_the_self_check_finds_a_gap_nobody_named(ticked):
     assert "collector:not_read:edel:markets" in mine(snap)
     snap["summary"]["not_read"].append({"venue": "edel", "name": "Edel", "missing": "markets", "affects": [], "short": ""})
     assert "collector:not_read:edel:markets" not in mine(snap)
+    # and a book our figures do use, called unread: the first tick live said it of CC on Kora and Edel
+    snap["summary"]["not_read"][-1]["markets"] = ["CC/USDCx", "eXAU/trUSD"]
+    assert "collector:not_read:used:edel" in mine(snap)
     snap = selfcheck.load(www / "api" / "v1", www, sleep=lambda _s: None)
     snap["pools"]["not_read"] = []
     snap["page_state"]["temple"]["gaps"] = ""
@@ -305,3 +308,20 @@ def test_every_corrected_week_says_what_it_first_said():
     assert "first said $165.9M, with Temple at 60.0% of it" in text and "Cantex and Edel are counted" in text
     assert "a day of its volume; we hold those days now, and Cantex is counted" in wk.CORRECTED["2026-12-27"]
     assert "did not say that Rocky was not counted" in wk.CORRECTED["2026-10-25"]
+
+
+def test_a_tick_calls_no_book_unread_that_it_priced(tmp_path, monkeypatch):
+    """CC's own books and Rocky's pegged ones are kept apart from the other tokens' books in a tick."""
+    import collect
+    seen = {}
+    was = collect.Collector._traded_unread
+
+    def spy(venues, read):
+        seen["read"] = {(b.venue, b.symbol) for b in read}
+        return was(venues, read)
+    monkeypatch.setattr(collect.Collector, "_traded_unread", staticmethod(spy))
+    docs = _tick(tmp_path, monkeypatch)
+    kept = {(x["venue"], x["symbol"]) for part in ("books", "pegged_books") for bs in docs["pools"][part].values()
+            for x in bs.values()}
+    assert kept and seen["read"] == kept
+    assert ("temple", "CC/USDCx") in kept or any(s.startswith("CC") for _, s in kept)  # CC's own book is among them

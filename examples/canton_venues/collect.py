@@ -2439,7 +2439,8 @@ class Collector:
             self._section_failed("venues")
             venues = None
         try:  # what the figures below leave out, said in every file they go to (29 Dec 2026)
-            self.not_read = self._gaps(venues, now, ob_books)
+            self.not_read = self._gaps(venues, now, [
+                *cc_books.values(), *(b for vs in (*ob_books.values(), *self.rocky_pegged.values()) for b, _ in vs.values())])
         except Exception:  # noqa: BLE001
             self._section_failed("gaps")
         left = gaps.of(self.not_read, "prices")
@@ -3305,7 +3306,7 @@ class Collector:
         if symbol not in held:
             held.append(symbol)
 
-    def _gaps(self, venues: dict | None, now: int, ob_books: dict | None = None) -> list[dict]:
+    def _gaps(self, venues: dict | None, now: int, read: list | tuple = ()) -> list[dict]:
         """What this tick's figures leave out (gaps.build). With no venue rows this tick, the last list
         stands: the files it goes with keep their last content too."""
         if venues is None:
@@ -3320,7 +3321,7 @@ class Collector:
         for s in self._temple_unread():
             if s not in books.setdefault("temple", []):
                 books["temple"].append(s)
-        unread = self._traded_unread(venues, ob_books)
+        unread = self._traded_unread(venues, read)
         if unread and (total := venues.get("spot_volume_24h_usd")) and venues.get("spot_priced_share"):
             # the volume of a book we do not read is not on a market we price: it said 100% with a third outside
             venues["spot_priced_share"] = r(venues["spot_priced_share"]
@@ -3336,14 +3337,14 @@ class Collector:
         return out
 
     @staticmethod
-    def _traded_unread(venues: dict, ob_books: dict | None) -> dict[str, dict[str, float]]:
+    def _traded_unread(venues: dict, read) -> dict[str, dict[str, float]]:
         """By venue, the markets that trade by its own report and whose book is in none of our figures, with
         their 24h volume in dollars: quoted in a token we do not take as a dollar yet (Kora's gold and CBTC
-        against trUSD since 16 Dec 2026), or in another token (Rocky's EXAU-CBTC). Temple's: ``_temple_unread``."""
+        against trUSD since 16 Dec 2026), or in another token (Rocky's EXAU-CBTC). Temple's: ``_temple_unread``.
+        ``read``: every book this tick's figures are made of, CC's own and the pegged ones among them."""
         have: dict[str, set] = {}
-        for vs in (ob_books or {}).values():
-            for b, _ in vs.values():
-                have.setdefault(b.venue, set()).add(b.symbol)
+        for b in read:
+            have.setdefault(b.venue, set()).add(b.symbol)
         return {v["id"]: u for v in venues["venues"] if v["id"] != "temple" and have.get(v["id"]) and (
             u := {s: float(x) for s, x in (v.get("markets_24h_usd") or {}).items()
                   if (x or 0) > 0 and s not in have[v["id"]] and not m.moved_to(s, have[v["id"]])})}

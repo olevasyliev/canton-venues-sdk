@@ -913,7 +913,8 @@ def _book_depth_1pct(b: dict) -> float | None:
 def _kept_books(pools: dict | None) -> dict[str, set]:
     """The order books our figures are made of, by venue (pools.json)."""
     out: dict[str, set] = {}
-    for bs in ((pools or {}).get("books") or {}).values():
+    pools = pools or {}
+    for bs in [*(pools.get("books") or {}).values(), *(pools.get("pegged_books") or {}).values()]:
         for x in bs.values():
             out.setdefault(x.get("venue"), set()).add(x.get("symbol"))
     return out
@@ -2098,6 +2099,10 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
             if key not in have:
                 r.add(f"collector:not_read:{key[0]}:{key[1]}", what, "not said", "named in what the figures leave out",
                       "api/v1/summary.json not_read", **hold)
+    for x in said:  # and nothing is called unread that our figures do use (CC's book on Kora, for one tick on 29 Dec 2026)
+        if x.get("missing") == "markets" and (used := set(x.get("markets") or ()) & kept.get(x.get("venue"), set())):
+            r.add(f"collector:not_read:used:{x['venue']}", f"{x.get('name')}'s {', '.join(sorted(used))}", "said to be not read",
+                  "read: it is in this tick's figures", "api/v1/summary.json not_read against pools.json", **hold)
     for name in GAP_FILES:
         doc = s.get(name)
         if not isinstance(doc, dict) or _t(doc) != _t(sm):
