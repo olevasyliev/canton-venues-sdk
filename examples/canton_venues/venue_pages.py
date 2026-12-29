@@ -1864,7 +1864,7 @@ def venue_series(slug: str, f: dict, hist: dict, own_days: list[dict] | None = N
     # counter: venue_overview.spot_days, the volume ledger's) win from their first day; an outside daily
     # record fills only the days before it, and the chart says where one ends and the other begins. Until
     # 1 Dec 2026 the outside record drew Rocky at about $0 a day since October beside its own $190K a day
-    own = {r["t"]: r["usd"] for r in own_days or [] if r.get("usd")}
+    own = {r["t"]: r["usd"] for r in own_days or [] if r.get("usd") is not None}
     first_own = min(own) if own else None
     outside = daily.get("source") == "defillama"
     if outside and first_own is not None:

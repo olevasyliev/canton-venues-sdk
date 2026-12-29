@@ -582,7 +582,7 @@ def spot_days(slug: str, ctx: dict) -> list[dict]:
             src = r.get("source")
             usd = r.get("usd") if src in ("venue_day", "venue_24h") else None
             parts = ((cache.get(slug) or {}).get(str(d)) or {}).get("markets") if src == "venue_day" else None
-        out.append(_with_parts({"t": d, "usd": usd or None, "src": src if usd else None},
+        out.append(_with_parts({"t": d, "usd": usd, "src": src if usd is not None else None},
                                parts or md.get(str(d)), ctx))
     while out and out[0]["usd"] is None:
         out.pop(0)
@@ -649,14 +649,14 @@ def seven_days(slug: str, ctx: dict) -> dict:
     led = ctx.get("ledger")
     if led:
         lrows = led["rows"].get(slug) or {}
-        held = [lrows[d]["usd"] for d in days if (lrows.get(d) or {}).get("usd")]
+        held = [lrows[d]["usd"] for d in days if (lrows.get(d) or {}).get("usd") is not None]
         srcs = {(lrows.get(d) or {}).get("source") for d in days if (lrows.get(d) or {}).get("usd")}
         return {"days": days, "usd": sum(held) if len(held) == 7 else None, "held": len(held),
                 "ledger_t": led["t"], "listed": slug in led["rows"],
                 # every day from our midnight reading of its rolling 24-hour counter (Kora), not a day record
-                "counter": bool(srcs) and srcs <= {"venue_24h"}}
+                "counter": bool(srcs) and (srcs <= {"venue_24h"} or slug in volume_ledger.FILLED and "venue_24h" in srcs)}
     rows = volume_ledger.venue_days(ctx["hist"], ctx["days"], slug, days)
-    held = [r["usd"] for r in rows if r.get("usd")]
+    held = [r["usd"] for r in rows if r.get("usd") is not None]
     return {"days": days, "usd": sum(held) if len(held) == 7 else None, "held": len(held), "ledger_t": None,
             "listed": False}
 
@@ -1004,7 +1004,7 @@ def chart_block(cid: str, rows: list[dict], series: list[str], ser_cls: dict, st
         key = f"{cid}{r}"
         data[key] = [{"day": day_short(x["t"]), "usd": x["usd"], "parts": x.get("parts") if stacked else None,
                       "shares": x.get("share_of") if stacked and x.get("shares") else None} for x in rs]
-        held = [x for x in rs if x["usd"]]
+        held = [x for x in rs if x["usd"] is not None]
         tot = sum(x["usd"] for x in held)
         gaps = len(rs) - len(held)
         span = (f"{day_short(rs[0]['t'])} to {day_short(rs[-1]['t'])}, {len(rs)} closed UTC days"
@@ -1043,7 +1043,7 @@ def table_view(rows: list[dict], series: list[str], stacked: bool) -> str:
             else:
                 v = r["parts"].get(k)
                 cells += f'<td>{"" if not v else e(money(v))}</td>'
-        tot = f"<b>{e(money(r['usd']))}</b>" if r["usd"] else '<span class="muted">no record</span>'
+        tot = f"<b>{e(money(r['usd']))}</b>" if r["usd"] is not None else '<span class="muted">no record</span>'
         body.append(f'<tr><td class="l">{e(day_short(r["t"]))}</td>{cells}<td>{tot}</td></tr>')
     shares = any(r.get("shares") for r in rows) and stacked
     note = ('<p class="sub" style="margin:6px 0 0">Days split by share: each market\'s share of the '
@@ -1280,6 +1280,9 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             else:
                 sub = (f"Our reading of {e(name)}&#x27;s own 24-hour volume just after each midnight UTC, kept "
                        f"since {e(day_long(first))}.")
+                if n_own := srcs.count("venue_day"):
+                    sub += (f" {n_own} day{'' if n_own == 1 else 's'} that reading missed or fell short of "
+                            f"{'is' if n_own == 1 else 'are'} from its own daily candles.")
             first_part = next((r["t"] for r in rows_d if r.get("parts")), None)
             if stacked:
                 sub += f" Split by market from {e(day_long(first_part))}."

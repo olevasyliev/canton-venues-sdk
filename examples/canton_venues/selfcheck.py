@@ -639,7 +639,7 @@ def _weekly_coverage(s: dict, r: Result) -> None:
     same_run = abs((_t(vol) or 0) - (t or 0)) < 3600
     for x in vol["venues"]:
         by = {d.get("t"): d.get("usd") for d in x.get("days") or []}
-        have = [d for d in days if by.get(d)]
+        have = [d for d in days if by.get(d) is not None]
         if not have:
             continue
         r.count("in_weekly")
@@ -657,7 +657,7 @@ def _weekly_coverage(s: dict, r: Result) -> None:
             continue
         if slug in counted and same_run:
             daily = counted[slug].get("daily") or []
-            off = [(d, a, by.get(d)) for d, a in zip(days, daily) if not by.get(d) or not _close(a, by[d], LEDGER_REL)]
+            off = [(d, a, by.get(d)) for d, a in zip(days, daily) if by.get(d) is None or not _close(a, by[d], LEDGER_REL)]
             if off:
                 d, a, b = off[0]
                 pa, pb = money_pair(a, b)
@@ -988,7 +988,7 @@ def _seven_days(sp: dict, slug: str, name: str, where: str, vol: dict, ledger: d
         return
     days = sp.get("days_7d") or []
     held = ledger.get(slug) or {}
-    want = sum(held[x] for x in days) if len(days) == 7 and all(held.get(x) for x in days) else None
+    want = sum(held[x] for x in days) if len(days) == 7 and all(held.get(x) is not None for x in days) else None
     r.count("compared", 2)
     if not _same(sp.get("volume_7d"), want, 1e-9, 0.011):
         a, b = money_pair(sp.get("volume_7d"), want)
@@ -1760,14 +1760,16 @@ def _zeros(s: dict, r: Result) -> None:
                   "null where a venue cannot fill", "api/v1/execution.json")
     w = s.get("weekly")
     if isinstance(w, dict):
-        zero = [x.get("name") for x in w.get("venues") or [] if any(d == 0 for d in x.get("daily") or [])]
+        # a day marked still had no trade: the venue's own zero, and its pools never moved (weekly.stood_still)
+        zero = [x.get("name") for x in w.get("venues") or []
+                if sum(d == 0 for d in x.get("daily") or []) > len(x.get("still_days") or [])]
         if zero:
             r.add("consistency:zero:weekly", "Days on the weekly card", f"$0 for {', '.join(zero)}",
                   "a figure, or the venue left out (a zero counts as missing)", "api/v1/weekly.json",
                   "weekly", _t(w))
     vol = s.get("volume")
     if isinstance(vol, dict):
-        zero = [x.get("name") for x in vol.get("venues") or [] if any(d.get("usd") == 0 for d in x.get("days") or [])]
+        zero = [x.get("name") for x in vol.get("venues") or [] if any(d.get("usd") == 0 and not d.get("still") for d in x.get("days") or [])]
         if zero:
             r.add("consistency:zero:volume", "Days in the volume ledger", f"$0 for {', '.join(zero)}",
                   "a figure, or null when the day has no record", "api/v1/volume.json")

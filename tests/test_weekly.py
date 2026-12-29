@@ -178,10 +178,12 @@ def test_fetch_days_reads_each_venue_day_once_with_a_24_hour_window_and_fails_al
     assert {p["start_time"][11:] for _, p in t} == {"00:00:01Z"} and {p["end_time"][11:] for _, p in t} == {"00:00:00Z"}
     assert len(cache["temple"]) == 13 and str(END - 3 * DAY) not in cache["temple"]  # 4 Oct failed twice
     assert len(cache["cantex"]) == 14 and all("usd" not in r for r in cache["cantex"].values())
-    # read again at 07:00: only the days not yet final (read under six hours after they closed)
+    # read again at 07:00: only the days not yet final (read under six hours after they closed; Temple's
+    # under 72, as late settlement moves them)
     calls.clear()
     wk.fetch_days(cache, {}, END + 7 * 3600, get)
-    assert {p["start_time"][:10] for _, p in calls} == {"2026-10-06", "2026-10-04"}
+    assert {p["start_time"][:10] for u, p in calls if u == cx.TEMPLE} == {"2026-10-06", "2026-10-05", "2026-10-04"}
+    assert {next(iter(p.values()))[:10] for u, p in calls if u != cx.TEMPLE} == {"2026-10-06"}
 
 
 def _built(tmp_path, h=None, now=NOW, guard=None):
@@ -335,3 +337,148 @@ def test_the_collector_stamps_when_it_read_each_daily_record():
     state = {}
     vh.set_daily(state, "temple", "defillama", [[START, 1.0]], NOW)
     assert state["daily"]["temple"] == {"source": "defillama", "t": NOW, "points": [[START, 1.0]]}
+
+
+# === 29 Dec 2026: one missing day took a whole venue out of the shares =======
+
+def _iso_day(t: int) -> str:
+    return wk._iso(t)
+
+
+def _kora(days: list[int], volumes: dict[str, dict[int, float]], price: dict[str, float], listed: list[str]):
+    """Kora's public API as repair_days asks it: its listed markets and each market's daily candles."""
+    def get(url, params):
+        if url == f"{wk.KORA}/markets":
+            return {"markets": [{"symbol": s} for s in listed]}
+        if url.startswith(f"{wk.KORA}/exchange/candlesticks/"):
+            sym = url.rsplit("/", 1)[1]
+            p = price[sym]
+            return {"candles": [{"openTime": _iso_day(t), "o": str(p), "h": str(p * 1.1), "l": str(p * 0.9), "c": str(p),
+                                 "v": str(volumes[sym].get(t, 0))} for t in days]}
+        raise OSError("not asked here")
+    return get
+
+
+def _kora_hist(readings: list[float]) -> tuple[dict, list[int]]:
+    h = hist()
+    days = [START + n * DAY for n in range(7)]
+    h["hourly"] = {"t": [t + DAY + 25 * 60 for t in days], "venues": {"kora": {"spot_volume": readings}}}
+    return h, days
+
+
+def test_a_day_our_reading_fell_short_of_is_the_venues_own_candles():
+    """14 Dec 2026: Kora closed six markets at noon and its 24h counter forgot their morning, so our reading
+    was $0.16M of a $2.2M day, the guard threw it out and the card gave Temple 90% of a week it had 76% of."""
+    h, days = _kora_hist([6e6, 0.16e6] + [6e6] * 5)
+    h["market_days"] = {"kora": {"days": {str(days[0]): {"CBTC-USDCx": 5e6, "CC-USDC": 1e6}}}}
+    assert "kora" in {x["slug"] for x in wk.week(h, NOW)["left_out"]}
+    volumes = {"CC-USDC": {t: 1e7 for t in days}, "CBTC-USDCx": {t: 20.0 for t in days},
+               "eXAU-USDC": {t: 100.0 for t in days}, "CETH-eXAU": {days[1]: 100.0}}
+    price = {"CC-USDC": 0.1, "CBTC-USDCx": 50_000.0, "eXAU-USDC": 4000.0, "CETH-eXAU": 0.75}
+    get = _kora(days, volumes, price, ["CC-USDC", "eXAU-USDC", "CETH-eXAU"])
+    cache = wk.repair_days({}, h, FINAL, get)
+    # $1M of CC, $1M of the closed CBTC market, $0.4M of gold, 75 oz of gold's worth of ETH at $4,000
+    assert set(cache["kora"]) == {str(days[1])}  # the days our reading holds are left as read
+    assert abs(cache["kora"][str(days[1])]["usd"] - (1e6 + 1e6 + 4e5 + 3e5)) < 1
+    w = wk.week(h, FINAL, cache)
+    kora = next(v for v in w["venues"] if v["slug"] == "kora")
+    assert kora["src"] == ["reading", "kora"] + ["reading"] * 5 and abs(kora["total"] - (36e6 + 2.7e6)) < 1
+    assert "Kora's own daily candles" in wk.venue_note(kora, w["days"])
+
+
+def test_a_reading_within_ten_percent_of_the_candles_stands_and_an_unread_day_waits_for_its_reading():
+    h, days = _kora_hist([6e6] * 6 + [None])
+    volumes = {"CC-USDC": {t: 6.5e7 for t in days}}
+    get = _kora(days, volumes, {"CC-USDC": 0.1}, ["CC-USDC"])
+    assert wk.repair_days({}, h, END + 20 * 60, get)["kora"] == {}  # 00:20: the reading may still come
+    assert set(wk.repair_days({}, h, FINAL, get)["kora"]) == {str(days[6])}
+
+
+def test_a_venue_that_does_not_answer_keeps_the_days_it_has():
+    h, days = _kora_hist([6e6, None] + [6e6] * 5)
+    held = {"kora": {str(days[1]): {"usd": 5e6, "markets": {"CC-USDC": 5e6}, "t": NOW}}}
+
+    def down(url, params):
+        raise OSError("503")
+
+    assert wk.repair_days(json.loads(json.dumps(held)), h, FINAL, down)["kora"] == held["kora"]
+
+
+def test_a_market_priced_in_a_token_without_its_dollar_market_leaves_the_day_out():
+    days = [START, START + DAY]
+    get = _kora(days, {"CC-USDC": {t: 1e7 for t in days}, "CETH-eXAU": {days[1]: 100.0}},
+                {"CC-USDC": 0.1, "CETH-eXAU": 0.75}, ["CC-USDC", "CETH-eXAU"])
+    assert set(wk.candle_days(get, "kora", set(), START, NOW)) == {days[0]}  # never a day read short
+
+
+def test_edels_candles_are_read_by_the_venues_own_shape():
+    def get(url, params):
+        if url == f"{wk.EDEL}/markets":
+            return [{"symbol": "AAPLe/USDCx"}]
+        assert url == f"{wk.EDEL}/markets/AAPLe%2FUSDCx/candles" and params == {"timeframe": "1d"}
+        return [[START * 1000, 300, 320, 280, 300, 10], [END * 1000, 300, 300, 300, 300, 99]]
+
+    assert wk.candle_days(get, "edel", set(), START, NOW) == {START: {"AAPLe/USDCx": 3000.0}}  # today is not closed
+
+
+def _archive(tmp_path, t: int, reserves: list[str]) -> Path:
+    import gzip
+    with gzip.open(tmp_path / f"{_iso_day(t)[:10]}.jsonl.gz", "wt") as f:
+        for r in reserves:
+            f.write(json.dumps({"pools": {"USDCX": {"cantex": {"cc_reserve": r, "token_reserve": "5"},
+                                                    "tradecraft": {"cc_reserve": str(len(r)), "token_reserve": "1"}}}}) + "\n")
+    return tmp_path
+
+
+def test_a_day_without_a_trade_counts_as_zero_only_when_the_pools_prove_it(tmp_path):
+    """24 Dec 2026: Cantex's own record gives 0 CC and its pools did not move in 288 readings, yet the
+    whole venue was left off the card."""
+    h = hist(skip={"cantex": [START + DAY]})
+    days = [START + n * DAY for n in range(7)]
+    cache = {"cantex": {str(t): {"cc": 0.0 if t == days[1] else 4e7, "t": FINAL, **({} if t == days[1] else {"usd": 4e6})}
+                        for t in days}}
+
+    def none(url, params):
+        raise OSError("not asked here")
+
+    def left(c):
+        return {x["slug"]: x for x in wk.week(h, FINAL, c)["left_out"]}
+
+    for reserves in (["7"] * 150 + ["8"] * 138, ["7"] * 40):  # a pool moved; too few readings to say
+        c = wk.repair_days(json.loads(json.dumps(cache)), h, FINAL, none, _archive(tmp_path, days[1], reserves))
+        assert "still" not in c["cantex"][str(days[1])] and left(c)["cantex"]["known_usd"] == 24e6
+    c = wk.repair_days(json.loads(json.dumps(cache)), h, FINAL, none, _archive(tmp_path, days[1], ["7"] * 288))
+    w = wk.week(h, FINAL, c)
+    cantex = next(v for v in w["venues"] if v["slug"] == "cantex")
+    assert cantex["daily"][1] == 0.0 and cantex["total"] == 24e6 and cantex["still"] == [days[1]]
+    assert any(n.startswith("Cantex did not trade on 1 Oct") for n in wk.notes(w))
+    api = next(v for v in wk._api(w, FINAL)["venues"] if v["slug"] == "cantex")
+    assert api["still_days"] == [days[1]]
+
+
+def test_a_left_out_venue_says_what_its_other_days_add_up_to(tmp_path):
+    h, days = _kora_hist([6e6, None] + [6e6] * 5)
+    w = _built(tmp_path, h, FINAL)
+    kora = next(x for x in w["left_out"] if x["slug"] == "kora")
+    assert kora["known_days"] == 6 and kora["known_usd"] == 36e6
+    page = (tmp_path / "weekly" / "index.html").read_text()
+    assert "Not in these shares, for missing days: Kora ($36.0M on 6 of 7 days)" in page
+    assert "Not in the total: Kora, no daily figure for 1 Oct ($36.0M on 6 of 7 days)" in page.replace("&#x27;", "'")
+    assert json.loads((tmp_path / "api" / "v1" / "weekly.json").read_text())["left_out"][0]["known_usd"] == 36e6
+
+
+def test_temples_day_is_read_again_for_three_days():
+    """Late settlement moves a closed day: 6 Dec 2026 read $11.11M after six hours, $11.45M later."""
+    assert wk.FINAL_AFTER["temple"] == 72 * 3600
+    asked = []
+
+    def get(url, params):
+        asked.append((url, params))
+        return {"total_volume_usd": 36e6} if url == cx.TEMPLE else {"data": {"volume_cc": "1000"}}
+
+    cache = wk.fetch_days({}, {}, FINAL, get)
+    asked.clear()
+    wk.fetch_days(cache, {}, FINAL + DAY, get)
+    # 4 Oct was last read 55 hours after it closed, 3 Oct 79 hours after
+    assert {p["start_time"][:10] for u, p in asked if u == cx.TEMPLE} == {
+        "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07"}

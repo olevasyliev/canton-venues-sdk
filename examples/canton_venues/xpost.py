@@ -84,7 +84,10 @@ def weekly(w: dict | None, now: datetime) -> XPost | None:
     if w.get("change") is not None:
         line += f", {'up' if w['change'] >= 0 else 'down'} {abs(w['change']) * 100:.1f}% on the same venues the week before"
     shares = [f"{tag(v.get('slug', ''), v['name'])} {s}" for v, s in zip(w["venues"], w.get("shares_shown") or [])]
-    out = [x["name"] for x in w.get("left_out") or []]
+    # a venue that would have moved the shares is named with what it did on the days it has
+    big = 0.05 * (w.get("total_usd") or 0)
+    out = [x["name"] + (f" ({money(x['known_usd'])} on {x['known_days']} of 7 days)" if (x.get("known_usd") or 0) >= big > 0
+                        else "") for x in w.get("left_out") or []]
     tail = [f"\nNot counted: {', '.join(out)}, without a full week of daily figures."] if out else []
     text = _join([line + ".", ""], [", ".join(shares[:4]) + "."] if shares else [], tail)
     reply = f"Every venue by day, and how each figure is read: {SHORT_SITE}/weekly/{w['slug']}/"

@@ -411,6 +411,25 @@ def test_one_tick_one_time_unless_a_failed_section_is_named():
     assert keys(sc.check_consistency(s)) == {"consistency:t:history"}
 
 
+def test_a_day_without_a_trade_is_no_finding_and_an_unproven_zero_is():
+    """Cantex on 24 Dec 2026 traded nothing (its own record and its pools say so): a zero marked still, in the
+    weekly card and the ledger alike, is a figure; a bare zero stays a finding."""
+    def zeroed(still: bool) -> dict:
+        s = snapshot()
+        v = s["weekly"]["venues"][-1]
+        day = s["weekly"]["by_day"][2][0]
+        v["daily"][2] = 0.0
+        row = next(d for x in s["volume"]["venues"] if x["slug"] == v["slug"] for d in x["days"] if d["t"] == day)
+        row["usd"] = 0.0
+        if still:
+            v["still_days"], row["still"] = [day], True
+        return s
+
+    zero = {"consistency:zero:weekly", "consistency:zero:volume"}
+    assert zero <= keys(sc.check_consistency(zeroed(False)))
+    assert not zero & keys(sc.check_consistency(zeroed(True)))
+
+
 def test_no_nan_no_negative_and_no_zero_where_unknown_is_null():
     s = snapshot()
     s["tokens"]["tokens"][1]["price_usd"] = float("nan")

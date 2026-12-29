@@ -7,7 +7,9 @@ A day's volume on a venue can be read up to three ways, and the ledger keeps eve
   market's), Cantex's volume in CC at the mean of our CC price readings that day, Tradecraft's
   hourly volume history summed into the day.
 - ``venue_24h``: our reading, just after midnight UTC, of the venue's own rolling 24-hour counter
-  (the only figure Rocky spot and Pool Party publish).
+  (the only figure Rocky spot and Pool Party publish). Kora and Edel are read this way; where that
+  reading is missing or falls short of their own daily candles, the candles are the ``venue_day``
+  (weekly.repair_days).
 - ``outside``: an outside aggregator's daily record of the closed day, read after the day ended; a
   day equal to the one before to the cent is a stuck record and is left out.
 
@@ -38,7 +40,8 @@ DAY = 86400
 DAYS = 30
 AGREE = 0.05
 # a venue's own day record (weekly/days.json), by our slug
-OWN_DAY = {"temple", "cantex", "rocky"}
+OWN_DAY = {"temple", "cantex", "rocky", "kora", "edel"}
+FILLED = {"kora", "edel"}  # their own day record only fills the days our midnight reading missed
 SOURCES = {
     "venue_day": "the venue's own record of that UTC day",
     "venue_24h": "our reading of the venue's own rolling 24-hour volume just after midnight UTC",
@@ -47,6 +50,8 @@ SOURCES = {
 # where a venue's own day record comes from, as the ledger says it
 OWN_SOURCE = {"temple": "Temple's settled volume for the day",
               "cantex": "Cantex's volume in CC for the day, at the mean of our CC price readings that day",
+              "kora": "Kora's daily candles at each day's average price, for a day our midnight reading missed or fell short of",
+              "edel": "Edel's daily candles at each day's average price, for a day our midnight reading missed or fell short of",
               "tradecraft": "Tradecraft's hourly volume history, summed into the day; from 26 Dec 2026 with its V7 pools, by "
                             "their 24-hour figures read just after midnight UTC",
               "rocky": "Rocky's daily candles over every spot book it lists or listed, from 20 Oct 2026 (its "
@@ -127,6 +132,8 @@ def venue_days(hist: dict, cache: dict, slug: str, days: list[int]) -> list[dict
         rec = own.get(str(t)) or {}
         if slug in OWN_DAY and rec.get("usd"):
             figs["venue_day"] = float(rec["usd"])
+        elif slug in OWN_DAY and rec.get("still"):
+            figs["venue_day"] = 0.0  # a day without a trade (weekly.stood_still), not one without a record
         elif source == "tradecraft" and t in daily:
             figs["venue_day"] = daily[t]
         if t in reading:
@@ -136,13 +143,15 @@ def venue_days(hist: dict, cache: dict, slug: str, days: list[int]) -> list[dict
         row: dict = {"day": _day(t), "t": t}
         if figs:
             best = next(k for k in SOURCES if k in figs)
-            spread = max(figs.values()) / min(figs.values()) - 1 if len(figs) > 1 else None
+            spread = max(figs.values()) / min(figs.values()) - 1 if len(figs) > 1 and min(figs.values()) else None
             row.update(usd=round(figs[best], 2), source=best,
                        figures={k: round(v, 2) for k, v in figs.items()},
                        spread=None if spread is None else round(spread, 5),
                        check="single" if spread is None else ("agree" if spread <= AGREE else "differ"))
         else:
             row.update(usd=None, check="none")
+        if row["usd"] == 0:
+            row["still"] = True
         if rec.get("cc") is not None:
             row["volume_cc"] = round(float(rec["cc"]), 4)
         if rec.get("markets"):
@@ -164,21 +173,22 @@ def build(hist: dict, cache: dict, now: int, venues: list[dict]) -> dict:
         if v["slug"] not in known:
             continue
         rows = venue_days(hist, cache, v["slug"], days)
-        if not any(r["usd"] for r in rows):
+        if not any(r["usd"] is not None for r in rows):
             continue
         out_venues.append({"slug": v["slug"], "name": v["name"], "own_record": OWN_SOURCE.get(v["slug"]),
                            **({"note": NOTES[v["slug"]]} if v["slug"] in NOTES else {}), "days": rows})
     by_day = []
     for i, t in enumerate(days):
-        have = [(v["name"], v["days"][i]["usd"]) for v in out_venues if v["days"][i]["usd"]]
+        have = [(v["name"], v["days"][i]["usd"]) for v in out_venues if v["days"][i]["usd"] is not None]
         by_day.append({"day": _day(t), "t": t, "usd": round(sum(x for _, x in have), 2),
                        "venues": [n for n, _ in have],
-                       "missing": [v["name"] for v in out_venues if not v["days"][i]["usd"]]})
+                       "missing": [v["name"] for v in out_venues if v["days"][i]["usd"] is None]})
     return {"t": now, "days": DAYS, "agree_within": AGREE, "sources": SOURCES, "venues": out_venues,
             "by_day": by_day,
             "method": ("Spot volume per venue per closed UTC day. usd is the venue's own day record where it "
                        "publishes one, else our midnight reading of its 24-hour counter, else an outside "
-                       "daily record; figures lists every record the day has and check says whether they "
+                       "daily record; for Kora and Edel their own daily candles stand only where our reading is "
+                       "missing or over 10% short; a day marked still had no trade; figures lists every record the day has and check says whether they "
                        f"agree within {int(AGREE * 100)}%. A venue with no record for a day is missing that "
                        "day, never estimated. Perpetuals are not counted; OneSwap publishes no volume."),
             "on_request": ON_REQUEST}

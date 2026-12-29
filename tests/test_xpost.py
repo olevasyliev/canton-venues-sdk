@@ -179,3 +179,15 @@ def test_execution_post_puts_a_new_venue_under_the_rows_and_keeps_the_fee_note(m
     assert post.text.endswith(" since " + datetime.fromtimestamp(now - 3600 * 37, UTC).strftime("%-d %b")
                               + ": $1K 50%, $10K 3%")
     assert xpost.x_len(post.text) <= 280 and xpost.x_len(post.reply) <= 280
+
+
+def test_a_left_out_venue_big_enough_to_move_the_shares_is_named_with_what_it_did():
+    """14-20 Dec 2026: Kora, $19.9M on six days, was "not counted" by name only while Temple read 90%."""
+    w = dict(WEEK)
+    w["left_out"] = [{"slug": "kora", "name": "Kora", "why": "no daily figure for 2 Nov", "known_days": 6,
+                      "known_usd": 0.2 * w["total_usd"]},
+                     {"slug": "edel", "name": "Edel", "why": "no daily figure for 2 Nov", "known_days": 5,
+                      "known_usd": 0.01 * w["total_usd"]}]
+    text = xpost.weekly(w, MON).text
+    line = next(x for x in text.splitlines() if x.startswith("Not counted"))
+    assert "Kora (" in line and " on 6 of 7 days)" in line and "Edel (" not in line and "Edel" in line

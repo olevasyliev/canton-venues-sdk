@@ -16,7 +16,10 @@ Each venue's volume for each UTC day comes from the first of these that has it:
    hourly ``/volume_history``, summed into complete UTC days by the collector (venue_history.py).
 2. Our own reading: Rocky spot and Pool Party publish only a rolling 24-hour volume; the
    collector's first hourly reading after midnight UTC (within ``volume_ledger.READING_WINDOW_S``) stands for
-   the day that just closed. Recorded from 7 Oct 2026.
+   the day that just closed. Recorded from 7 Oct 2026. Kora and Edel are read this way too, and a day
+   that reading missed or fell short of is the venue's own daily candles (``repair_days``): on 14 Dec
+   2026 Kora closed six markets at noon, its counter forgot their morning ($0.16M for a $2.2M day) and
+   the whole week went out without Kora.
 3. DefiLlama's Canton DEX record, per protocol per UTC day (``totalDataChartBreakdown``), only
    when neither of the above exists and only from a read made after the day closed (its running
    day is partial). Its point at time T covers [T, T + 1 day): checked 2026-10-07, its Temple point
@@ -24,7 +27,9 @@ Each venue's volume for each UTC day comes from the first of these that has it:
    notes, never on the card.
 
 - The big number: the sum over the period for the venues with a figure on all seven days. A venue
-  missing a day is left out and named on the page, never estimated. A zero counts as missing, and
+  missing a day is left out and named on the page with what its other days add up to, never estimated.
+  A zero counts as missing unless the venue's own record says it and its pools did not move that whole
+  day (``stood_still``: Cantex on 24 Dec 2026), and
   so does our reading when it is under a tenth of the venue's neighbouring days (a broken counter).
   A run before the collector's first hourly sample after midnight publishes nothing while a venue we
   read hourly lacks only that last day: the next run counts it.
@@ -46,9 +51,11 @@ last good card and page up.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import logging
 import os
+import re
 import statistics
 import time
 from datetime import UTC, datetime
@@ -74,6 +81,9 @@ EARLIER_SHOWN = 12
 # runs until a read lands this long after the close (late settlement), then kept as final
 SETTLE_S = 600
 FINAL_AFTER_S = 6 * 3600
+# Temple's day grows after it closed when settlement is late: 6 Dec 2026 read $11.11M six hours after its
+# close and $11.45M on 29 Dec, the day Temple's status page reported delays again
+FINAL_AFTER = {"temple": 72 * 3600}
 BACKFILL_DAYS = 2 * DAYS  # this period and the one before, for week on week
 MIN_PRICE_HOURS = 22      # our CC price readings must cover this many of a day's hours to convert it
 # our reading of a venue's 24-hour counter under this share of its neighbouring days is no figure
@@ -84,9 +94,19 @@ LLAMA_SLUG = {"temple": "Temple", "cantex": "Cantex", "rocky": "Rocky Exchange S
 # where a day's figure came from, as the page says it
 SOURCE = {"temple": "Temple's own settled volume", "cantex": "Cantex's own volume in CC, at our CC price that day",
           "rocky": "Rocky's own daily candles, every market",
-          "tradecraft": "Tradecraft's own volume history", "reading": "our reading of its 24-hour volume "
+          "tradecraft": "Tradecraft's own volume history",
+          "kora": "Kora's own daily candles at each day's average price",
+          "edel": "Edel's own daily candles at each day's average price", "reading": "our reading of its 24-hour volume "
           "just after midnight UTC", "defillama": "an outside daily record of the closed day (small print)"}
 OWN_DAY = {"temple", "cantex", "rocky"}  # venues whose own API answers for an exact past day
+KORA = "https://spot.api.prod.kora.so/public/v1"
+EDEL = "https://mainnet.edel-api.xyz/v2/spot"
+CANDLE_DOLLARS = ("USDCX", "USDC", "TRUSD")  # quotes counted at $1
+# our midnight reading stands unless the venue's own candles show this much more for the day: on 36 of the
+# 43 venue days read from 29 Nov to 28 Dec 2026 the two were within 3%, and within 8% on all but the two
+# days the reading fell short of (Kora 14 Dec, Edel 18 Dec)
+READING_SHORT = 0.10
+STILL_MIN_READINGS = 200  # of a day's 288 five-minute readings, to say a venue's pools never moved
 # Rocky's daily candles are its day record from 20 Oct 2026: they matched the outside record to 0.01%
 # on most days from 30 Sep, but for 16-19 Oct (its API answered nobody from 18 Oct 01:53 to 20 Oct 04:29
 # UTC) they read $2.2M-$13.9M against $0.7M-$4.3M from its own 24h counter, its two CBTC books showing
@@ -194,7 +214,7 @@ def fetch_days(cache: dict, history: dict, now: int, get=http_get, counts: dict 
             continue
         for slug in sorted(OWN_DAY):
             have = cache.setdefault(slug, {}).get(str(t))
-            final = have is not None and have["t"] >= t + DAY + FINAL_AFTER_S
+            final = have is not None and have["t"] >= t + DAY + FINAL_AFTER.get(slug, FINAL_AFTER_S)
             lacks = ((slug == "temple" and "markets" not in have) if have else True) or (
                 counts is not None and str(t) not in counts.get(slug, {}))
             if final and not lacks:
@@ -216,6 +236,109 @@ def fetch_days(cache: dict, history: dict, now: int, get=http_get, counts: dict 
             price = cc_price_day(history, int(t))
             if price:
                 rec.update(usd=rec["cc"] * price, cc_usd=price)
+    return cache
+
+
+# === days our reading missed ==================================================
+
+def candle_days(get, slug: str, known: set[str], first: int, now: int) -> dict[int, dict[str, float]]:
+    """Each closed UTC day's dollar volume by market from the venue's own daily candles, from ``first``:
+    base volume at the day's average price (the mean of open, high, low and close). ``known``: markets the
+    venue had on a day we read, asked for too, since it may have closed them. A market quoted in another
+    token is priced by that token's own dollar market that day; a day where that is not there is left out."""
+    if slug == "kora":
+        listed = [m["symbol"] for m in _get_twice(get, f"{KORA}/markets", {})["markets"]]
+    else:
+        listed = [m["symbol"] for m in _get_twice(get, f"{EDEL}/markets", {})]
+    if not listed:
+        raise ValueError("no markets listed")
+    series: dict[str, dict[int, tuple[float, float]]] = {}
+    for sym in dict.fromkeys(listed + sorted(known)):
+        try:
+            if slug == "kora":
+                raw = _get_twice(get, f"{KORA}/exchange/candlesticks/{sym}", {"interval": "1d", "startTime": _iso(first)})
+                rows = [(int(datetime.fromisoformat(c["openTime"].replace("Z", "+00:00")).timestamp()),
+                         c["o"], c["h"], c["l"], c["c"], c["v"]) for c in raw["candles"]]
+            else:
+                rows = [(int(c[0]) // 1000, *c[1:6])
+                        for c in _get_twice(get, f"{EDEL}/markets/{quote(sym, safe='')}/candles", {"timeframe": "1d"})]
+        except Exception:  # noqa: BLE001
+            if sym in listed:
+                raise
+            continue  # closed, and its candles are gone: the days it traded on read short, not wrong
+        series[sym] = {t: (sum(map(float, p)) / 4, float(v)) for t, *p, v in rows if first <= t and t + DAY <= now}
+    parts = {sym: re.split(r"[-/]", sym) for sym in series}
+    price: dict[tuple[str, int], float] = {}
+    for sym, days in series.items():
+        if parts[sym][-1].upper() in CANDLE_DOLLARS:
+            for t, (p, v) in days.items():
+                if v:
+                    price[parts[sym][0], t] = p
+    out: dict[int, dict[str, float]] = {}
+    unpriced = set()
+    for sym, days in series.items():
+        q = parts[sym][-1]
+        for t, (p, v) in days.items():
+            rate = 1.0 if q.upper() in CANDLE_DOLLARS else price.get((q, t))
+            if v and rate is None:
+                unpriced.add(t)
+            elif v:
+                out.setdefault(t, {})[sym] = p * v * rate
+    return {t: m for t, m in out.items() if t not in unpriced}
+
+
+def stood_still(market: Path | None, slug: str, t: int) -> bool:
+    """Whether every reserve of the venue's pools stayed the same through the UTC day from ``t``, by our
+    five-minute archive: the proof that a day its own record gives as zero had no trade."""
+    path = market and market / f"{_iso(t)[:10]}.jsonl.gz"
+    if not path or not path.exists():
+        return False
+    first, n = None, 0
+    with gzip.open(path, "rt") as f:
+        for line in f:
+            pools = json.loads(line).get("pools") or {}
+            now = {k: (v[slug].get("cc_reserve"), v[slug].get("token_reserve")) for k, v in pools.items() if slug in v}
+            if not now:
+                continue
+            first = first or now
+            if now != first:
+                return False
+            n += 1
+    return n >= STILL_MIN_READINGS
+
+
+def repair_days(cache: dict, hist: dict, now: int, get=http_get, market: Path | None = None) -> dict:
+    """The days our midnight reading of a venue's 24-hour counter missed or fell short of
+    (``READING_SHORT``), from the venue's own daily candles, kept in ``cache`` as its day record; and
+    whether a day Cantex's own record gives as zero was one without a trade (``still``). A venue that
+    does not answer keeps the days it has."""
+    end = now - now % DAY
+    for slug in ("kora", "edel"):
+        read = volume_ledger.readings(hist, slug)
+        if not read:
+            continue
+        first = max(min(read), end - volume_ledger.DAYS * DAY)
+        have = cache.setdefault(slug, {})
+        known = {sym for d in (((hist.get("market_days") or {}).get(slug) or {}).get("days") or {}).values() for sym in d}
+        known |= {sym for rec in have.values() for sym in rec.get("markets") or {}}
+        try:
+            days = candle_days(get, slug, known, first, now)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("weekly: %s candles: %s", slug, type(exc).__name__)
+            continue
+        for t, markets in days.items():
+            usd_day = sum(markets.values())
+            if now < t + DAY + volume_ledger.READING_WINDOW_S:
+                continue  # our reading of this day may still come
+            if usd_day <= read.get(t, 0.0) * (1 + READING_SHORT) or usd_day <= (have.get(str(t)) or {}).get("usd", 0.0):
+                continue
+            log.info("weekly: %s %s: its candles give %.0f, our reading %s", slug, _iso(t)[:10], usd_day,
+                     f"{read[t]:.0f}" if t in read else "is missing")
+            have[str(t)] = {"usd": usd_day, "markets": markets, "t": now}
+    for t, rec in (cache.get("cantex") or {}).items():
+        if rec.get("cc") == 0 and not rec.get("still") and int(t) >= end - volume_ledger.DAYS * DAY and int(t) + DAY <= now:
+            if stood_still(market, "cantex", int(t)):
+                rec["still"] = True
     return cache
 
 
@@ -286,6 +409,8 @@ def day_figures(hist: dict, days_cache: dict, slug: str) -> tuple[dict[int, tupl
     for t, rec in (days_cache.get(slug) or {}).items():
         if rec.get("usd") and rec["usd"] > 0:
             own[int(t)] = (float(rec["usd"]), slug)
+        elif rec.get("still"):
+            own[int(t)] = (0.0, slug)  # a day without a trade, not a day without a record
     reading = {t: (v, "reading") for t, v in volume_ledger.readings(hist, slug).items()}
     bad = implausible_readings(reading, own, outside)
     out = {**outside, **reading, **own}
@@ -342,12 +467,14 @@ def week(hist: dict, now: int, days_cache: dict | None = None) -> dict | None:
             pending.append({"slug": v["slug"], "name": v["name"], "days": missing})
             continue
         if missing:
-            left_out.append({"slug": v["slug"], "name": v["name"], "why": f"no daily figure for {_days_text(missing)}"})
+            left_out.append({"slug": v["slug"], "name": v["name"], "why": f"no daily figure for {_days_text(missing)}",
+                             "known_days": DAYS - len(missing),
+                             "known_usd": round(sum(figs[t][0] for t in days if t in figs), 2)})
             continue
         prev = [figs.get(t) for t in before]
         venues.append({"slug": v["slug"], "name": v["name"],
                        "daily": [figs[t][0] for t in days], "src": [figs[t][1] for t in days],
-                       "total": sum(figs[t][0] for t in days),
+                       "total": sum(figs[t][0] for t in days), "still": [t for t in days if figs[t][0] == 0],
                        "prev": sum(p[0] for p in prev) if all(prev) else None})
     if not venues:
         return None
@@ -401,6 +528,11 @@ def shares(w: dict) -> list[str]:
 def usd(v: float) -> str:
     """Money with one decimal kept in millions, so a column of days reads alike: $28.0M, $45.7M."""
     return f"${v / 1e6:.1f}M" if abs(v) >= 999_950 else money(v)
+
+
+def known_text(x: dict) -> str:
+    """What a venue left out for a missing day did on the others: "$19.9M on 6 of 7 days"."""
+    return f"{usd(x['known_usd'])} on {x['known_days']} of {DAYS} days" if x.get("known_usd") else ""
 
 
 def change_text(w: dict) -> str | None:
@@ -560,8 +692,13 @@ def notes(w: dict) -> list[str]:
         out.append("Not every DEX on the public list of Canton DEX volume has a full week here, so this is the "
                    "volume among the Canton venues we read, not all of Canton.")
     for x in w["left_out"]:
-        out.append(f"Not in the total: {x['name']}, {x['why']}. A missing day is never estimated or "
-                   "filled with a zero.")
+        out.append(f"Not in the total: {x['name']}, {x['why']}"
+                   + (f" ({known_text(x)})" if known_text(x) else "")
+                   + ". A missing day is never estimated or filled with a zero.")
+    for v in w["venues"]:
+        if v["still"]:
+            out.append(f"{v['name']} did not trade on {_days_text(v['still'])}: its own record reads zero and none of "
+                       "its pools moved, so the day counts as $0.")
     if w["change"] is None:
         out.append("No week-on-week change: not every venue counted has all seven days before this period.")
     out.append("Not in the total: perps, and OneSwap, which publishes no volume.")
@@ -593,6 +730,8 @@ def page(w: dict, t: int, permalink: bool, card_v: int, earlier: list[str]) -> s
             for t0, v in zip(w["days"], w["by_day"])]
     by_venue = [(v["name"], v["total"], sh) for v, sh in zip(w["venues"], shares(w))]
     alt = f"{label(w)}, {w['range']}: {money(w['total'])}."
+    out = [f"{x['name']} ({known_text(x)})" for x in w["left_out"] if known_text(x)]
+    aside = f'<p class="fine">Not in these shares, for missing days: {e(", ".join(out))}.</p>' if out else ""
     crumbs = (f'<a href="/">Canton Venues</a> / <a href="/weekly/">This week</a> / {e(w["slug"])}' if permalink
               else '<a href="/">Canton Venues</a> / This week')
     prior = "".join(f'<li><a href="/weekly/{e(s)}/">Seven days to {e(_date(int(datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=UTC).timestamp())))}</a></li>'
@@ -619,7 +758,7 @@ def page(w: dict, t: int, permalink: bool, card_v: int, earlier: list[str]) -> s
     <h2>By day and by venue</h2>
     <div class="charts">
       <div class="panel"><h3>Spot volume by day</h3><p class="sub">Every venue counted, each UTC day.</p>{_bars(days)}</div>
-      <div class="panel"><h3>Share of the week</h3><p class="sub">Each venue's seven days over the total.</p>{_bars(by_venue)}</div>
+      <div class="panel"><h3>Share of the week</h3><p class="sub">Each counted venue's seven days over the total.</p>{_bars(by_venue)}{aside}</div>
     </div>
   </section>
   <section class="block">
@@ -645,7 +784,7 @@ def _api(w: dict, t: int) -> dict:
             "by_day": [[t0, round(v, 2)] for t0, v in zip(w["days"], w["by_day"])],
             "venues": [{"slug": v["slug"], "name": v["name"], "total_usd": round(v["total"], 2),
                         "share": round(v["share"], 5), "daily": [round(x, 2) for x in v["daily"]],
-                        "daily_source": v["src"]}
+                        "daily_source": v["src"], **({"still_days": v["still"]} if v["still"] else {})}
                        for v in w["venues"]],
             "left_out": w["left_out"], "notes": notes(w), "small_print": small_print(w),
             "shares_shown": shares(w)}
@@ -718,6 +857,7 @@ def main() -> None:
     except (OSError, ValueError):
         counts = {}
     fetch_days(cache, prices, now, counts=counts)
+    repair_days(cache, hist, now, market=state / "market")
     _write(cache_path, json.dumps(cache, separators=(",", ":")))
     _write(counts_path, json.dumps(counts, separators=(",", ":")))
     try:  # every venue's daily volume for the last month, each day's records side by side
