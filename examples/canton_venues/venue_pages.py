@@ -128,8 +128,8 @@ CAVEATS = {
              "them on 23 Nov 2026). No network fee per trade: Kora's own validator pays the network's traffic "
              "for its trades, seen on chain on 22-23 Nov 2026; Kora has not confirmed it to us.",
              "Its gold and CBTC books are quoted in trUSD since 16 Dec 2026 (in USDCx until 14 Dec) and are in our prices, "
-             "depth and comparisons since 29 Dec. trUSD is worth what Kora's own trUSD/USDCx book says, not $1 by its "
-             "name; a trade against USDCx is two orders on Kora, one on each book, each with its price impact and fee.",
+             "depth and comparisons since 29 Dec. We value trUSD at what Kora's own trUSD/USDCx book says, not at $1 "
+             "by its name; a trade against USDCx is two orders on Kora, one on each book, each with its price impact and fee.",
              "A trUSD book weighs in a token's price by the thinner of the two: what rests on it within 1%, or on "
              "Kora's trUSD/USDCx book. If that book cannot be read, its trUSD books are left out and the page says so.",
              "Its CC/USDCx book is in every CC/USDCx comparison and in the CC price (weighted by its depth), "
