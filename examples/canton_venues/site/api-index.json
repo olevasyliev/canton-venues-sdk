@@ -67,12 +67,12 @@
     {
       "name": "history",
       "url": "https://cantonvenues.com/api/v1/history.json",
-      "about": "eight days of prices and premiums in five-minute steps (large, ~1.2 MB)"
+      "about": "eight days of prices and premiums in five-minute steps (large, ~1.2 MB); corrections: samples put right afterwards, and why"
     },
     {
       "name": "desk",
       "url": "https://cantonvenues.com/api/v1/desk.json",
-      "about": "the paper desk's full record: router and arbitrage simulated on live quotes"
+      "about": "the paper desk's full record: router and arbitrage simulated on live quotes; corrections: what was taken out afterwards, and why"
     },
     {
       "name": "quotecheck",

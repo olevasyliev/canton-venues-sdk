@@ -80,7 +80,7 @@ def test_rockys_day_record_refuses_a_day_it_did_not_count():
 
 
 def test_the_samples_of_the_break_are_a_gap_and_no_day_comes_from_them():
-    at = [D26 - 8 * 3600, D26 - 7 * 3600 + 240, D26 + 1440, D26 + 2 * DAY]
+    at = [D26 - 8 * 3600, D26 - 7 * 3600 + 240, D26 + 1440, D26 + 9 * DAY]
     hist = {"hourly": {"t": at, "venues": {"rocky": {"spot_volume": [333004.06, 178070.32, 170354.44, 5.0],
                                                      "perp_volume": [1.0, 2.0, 3.0, 4.0]},
                                            "kora": {"spot_volume": [7.0, 7.0, 7.0, 7.0]}}}}

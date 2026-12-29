@@ -242,7 +242,8 @@ def test_many_unread_markets_are_one_line():
     assert "unread:A/USDZ" in few and "unread" not in few
 
 
-def test_an_hour_of_the_gap_does_not_count_as_one_with_temple_read():
+def test_an_hour_of_the_gap_does_not_count_as_one_with_temple_read(monkeypatch):
+    monkeypatch.setattr(channel.repairs, "STILL", {})  # Rocky's books stood still in these hours too: another test
     t0 = channel.TEMPLE_UNREAD[0]
     both, alone = {"USDCX": ["cantex", "temple"]}, {"USDCX": ["cantex"]}
 

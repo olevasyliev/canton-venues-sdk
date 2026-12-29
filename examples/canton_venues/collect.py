@@ -50,6 +50,7 @@ import httpx
 import listings
 import market_archive
 import model as m
+import repairs
 import selfcheck
 import supply
 import venue_history
@@ -557,6 +558,9 @@ class Collector:
         self.desk.setdefault("router", {"fills": [], "n": 0, "extra_usd": 0.0, "by_venue": {}})
         self.desk.setdefault("arb", {})
         self.desk.setdefault("pnl", [])
+        now = int(time.time())
+        if repairs.prices(self.history, now) | repairs.desk(self.desk, now):
+            log.info("records corrected: %s", repairs.ID)
         # CC pools read but not quoted this tick (a token no venue names, a second pool for a token);
         # their liquidity still counts, from the CC side, in every pool total (lp.json unpriced_pools)
         self.unpriced: list[dict] = []
@@ -2632,6 +2636,8 @@ class Collector:
             for x in gone:  # once: the next write no longer has them
                 feed.remove(x)
                 log.info("alert withdrawn from the feed: %s %s", x["t"], x["key"])
+        if repairs.alerts(state, now):
+            log.info("alerts corrected: %s", state["corrections"][-1]["text"])
         current = al.evaluate(tokens, premium, scan, self._price_hour_ago(now))
         if "active" not in state:  # first run: learn what is already true, send nothing
             state["active"] = sorted({a.key for a in current})

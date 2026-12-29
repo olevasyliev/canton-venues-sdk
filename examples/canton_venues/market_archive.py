@@ -22,6 +22,8 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from pathlib import Path
 
+import repairs
+
 KEEP_DAYS = 400
 DAY = 86400
 # every gzip member starts with these bytes (ID1, ID2, deflate): where the next one may start after a
@@ -200,7 +202,7 @@ def around(directory: Path, t: int, max_gap_s: int) -> tuple[dict | None, dict |
                 before = (x, member)
             elif x > t and (after is None or x < after[0]):
                 after = (x, member)
-    return _load(before), _load(after)
+    return repairs.reading(_load(before)), repairs.reading(_load(after))
 
 
 def first(directory: Path) -> int | None:

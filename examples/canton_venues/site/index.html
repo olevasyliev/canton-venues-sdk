@@ -479,7 +479,7 @@ body:not(.tv) #tokenview { display: none; }
   <section class="block" id="alerts">
     <h2>Alerts</h2>
     <p class="sub">Fired when a condition starts: a stablecoin more than 0.5% off $1, an asset more than 1% from its outside price, a token moving more than 5% in an hour, or a cross-venue route clearing its costs. Pools under $20K are ignored.</p>
-    <div class="panel"><table class="mini" id="alertfeed" style="margin-top:0"></table></div>
+    <div class="panel"><table class="mini" id="alertfeed" style="margin-top:0"></table><p class="sub gapnote" id="alertfix" hidden></p></div>
   </section>
 
   <section class="block" id="execution">
@@ -504,6 +504,7 @@ body:not(.tv) #tokenview { display: none; }
   <section class="block" id="desk">
     <h2>Paper desk</h2>
     <p class="sub">Two strategies run every five minutes on live prices. Nothing is executed, and the whole record is public, losses included.</p>
+    <p class="sub gapnote" id="deskfix" hidden></p>
     <div class="grid2">
       <div class="panel" id="router"></div>
       <div class="panel" id="arb"></div>
@@ -919,7 +920,12 @@ function renderPerps() {
 
 /* ---------- alerts ---------- */
 const KIND = { peg: "Peg", premium: "Premium", route: "Spread", move: "Move" };
+function corrected(id, doc) {  // what was taken out of a record afterwards, said for 30 days
+  const xs = (doc?.corrections || []).filter((c) => Date.now() / 1000 - c.t < 30 * 86400);
+  $(id).hidden = !xs.length; $(id).textContent = xs.map((c) => c.text).join(" ");
+}
 function renderAlerts() {
+  corrected("alertfix", D.alerts);
   const feed = (D.alerts?.feed || []).slice(-12).reverse();
   $("alertfeed").innerHTML = feed.length ? "<tbody>" + feed.map((a) => `<tr><td class="l num muted" style="width:9em">${utcDay(a.t)} ${new Date(a.t * 1000).toISOString().slice(11, 16)} UTC</td><td class="l" style="width:6em"><span class="vchip">${KIND[a.kind] || esc(a.kind)}</span></td><td class="l" style="white-space:normal">${esc(a.text)}</td></tr>`).join("") + "</tbody>"
     : '<tbody><tr><td class="l empty">No alert has fired since the feed started. Conditions already true when it started are not announced.</td></tr></tbody>';
@@ -1437,6 +1443,7 @@ function line(series, idx, color) {
 }
 function renderDesk() {
   const d = D.desk || {}, r = d.router || {}, a = d.arb || {};
+  corrected("deskfix", D.desk);
   if (!r.n) $("router").innerHTML = '<h3>Router</h3><p class="empty">The first order goes in on the next tick.</p>';
   else {
     // venue shares over the same kept window as the median, so a newly added venue shows up

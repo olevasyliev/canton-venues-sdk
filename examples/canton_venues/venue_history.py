@@ -42,7 +42,9 @@ FIGURES = ("spot_volume", "tvl", "perp_volume", "open_interest")
 # candles counted no trade from 25 Dec 2026 17:00 UTC while its trades went on, so our sum of its last 24
 # hours lost an hour of volume every hour, down to $0.00 on 26 Dec 19:42 (RockyAdapter.uncounted). To 27 Dec
 # 20:00 UTC: the hour from 26 Dec 20:00 was not counted either and is in every 24-hour sum until then
-MISREAD = (("rocky", "spot_volume", 1798218000, 1798401600),)
+# 20:00 on its candles gave no volume at all, and from 29 Dec 07:11 UTC, a day after the last trade in its
+# list, which had stopped too (repairs.py), that read as $0.00
+MISREAD = (("rocky", "spot_volume", 1798218000, 1798401600), ("rocky", "spot_volume", 1798401600, 1798560900))
 # DefiLlama protocol name -> our venue slug (venue_pages.LLAMA_NAMES, by row id)
 LLAMA_SLUG = {"Temple": "temple", "Cantex": "cantex", "Rocky Exchange Spot": "rocky", "Pool Party": "pool-party"}
 SOURCES = {"defillama": "DefiLlama's Canton DEX list", "tradecraft": "Tradecraft's own volume history"}

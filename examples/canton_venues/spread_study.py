@@ -30,6 +30,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import model as m
+import repairs
 from collect import USDCX, Collector, load_json, write_json
 
 log = logging.getLogger("study")
@@ -47,6 +48,7 @@ V3_WRONG_FROM = 1794294143
 # that stood the whole hour, $3.9K and $7.1K of their $4.0K and $7.3K. A run from that time that booked
 # any trip into Pool Party is dropped the next time the file is written.
 POOLPARTY_STILL_FROM = 1793600765
+# Rocky's books stood still in the run of 29 Dec 2026 14:24 UTC (repairs.STILL): it is dropped the same way
 BUCKETS = (("under 40 s", 0, 40), ("40-80 s", 40, 80), ("80-160 s", 80, 160),
            ("160 s-10 min", 160, 600), ("over 10 min", 600, 10**9))
 
@@ -248,10 +250,11 @@ def run_record(samples: list[dict], step: int, errors: int) -> dict:
 
 def prune(runs: list[dict]) -> list[dict]:
     """The runs the study keeps: without the wrong v3 runs and without the runs priced on Pool Party's
-    frozen feed (``POOLPARTY_STILL_FROM``)."""
+    frozen feed (``POOLPARTY_STILL_FROM``) or on Rocky's standing books (repairs.py)."""
     return [x for x in runs if not (x.get("v") == 3 and x["start"] >= V3_WRONG_FROM)
             and not (x["start"] >= POOLPARTY_STILL_FROM
-                     and any("poolparty" in (e.get("buy"), e.get("sell")) for e in x.get("top") or []))]
+                     and any("poolparty" in (e.get("buy"), e.get("sell")) for e in x.get("top") or []))
+            and not repairs.any_standing(x["start"])]
 
 
 def append_run(path: Path, run: dict | None) -> dict:

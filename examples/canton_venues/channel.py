@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import gaps
+import repairs
 from model import REFERENCES, STABLES, fee_known, idle
 from venue_pages import VENUES
 
@@ -294,6 +295,8 @@ def execution_stats(samples: list[dict], checked: set[str] | None = None) -> dic
     def complete(s: dict) -> bool:
         # ``read`` (the venues read that tick, from 30 Nov 2026) where the sample has it: a venue read
         # but quoting nothing on the pair is a real absence, not a gap
+        if repairs.any_standing(s["t"]):  # a venue's standing prices were compared as quotes
+            return False
         got = set(s["read"]) if isinstance(s.get("read"), list) else _compared(s)
         if TEMPLE_UNREAD[0] <= s["t"] < TEMPLE_UNREAD[1] and "temple" not in _compared(s):
             got.discard("temple")
