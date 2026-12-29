@@ -75,6 +75,41 @@ def test_one_book_left_out_bears_only_on_its_own_token_and_cc():
     assert gaps.touching(build([row("edel", "Edel")], books={"edel": ["CC-USDCX"]}), "CETH")
 
 
+def test_a_book_that_trades_and_is_not_read_by_us_is_named_with_what_it_trades():
+    """Kora's gold and CBTC trade against trUSD, a quote we do not read: $9.0M a day, said only on its own page."""
+    vols = {"kora": {"CBTC-trUSD": 3_017_297.79, "eXAU-trUSD": 5_954_581.2}}
+    (x,) = got = build([row("kora", "Kora")], unread=vols)
+    assert (x["missing"], x["affects"], x["markets"]) == ("markets", ["prices"], ["CBTC-trUSD", "eXAU-trUSD"])
+    assert x["short"] == "Kora's eXAU/trUSD and CBTC/trUSD"
+    assert "2 order books that trade are not read by us (eXAU/trUSD and CBTC/trUSD; $9.0M in 24 hours)" in x["text"]
+    assert "token's volume" in x["text"] and "in Kora's own figure and in the total" in x["text"]
+    assert gaps.touching(got, "EXAU") and gaps.touching(got, "CBTC") and not gaps.touching(got, "CETH")
+    assert gaps.outside_total(got) == [{**gaps.outside_total([])[0]}]  # the total has Kora's volume in it
+    # one book that failed and one never read: one entry, both said
+    (y,) = build([row("kora", "Kora")], books={"kora": ["CC-USDCx"]}, unread={"kora": {"eXAU-trUSD": 400.0}})
+    assert "1 order book gave no usable prices" in y["text"] and "1 order book that trades is not read by us" in y["text"]
+    assert "under $1K in 24 hours" in y["text"] and y["markets"] == ["CC-USDCx", "eXAU-trUSD"]
+
+
+def test_the_priced_share_leaves_out_the_books_we_do_not_read():
+    """venues.json said 1.0, every dollar on a market we price, with a third of it in two books we do not read."""
+    from types import SimpleNamespace as NS
+
+    import collect
+    rows = [row("temple", "Temple", vol=16e6, markets_24h_usd={"CC/USDC": 1.0, "SBC/USDC": 5.0}),
+            row("kora", "Kora", vol=9e6, markets_24h_usd={"CC-USDCx": 1e6, "eXAU-trUSD": 8e6, "BETH-USDC": 0.0})]
+    books = {"CC": {"kora": (NS(venue="kora", symbol="CC-USDCx"), "USDCX"), "temple": (NS(venue="temple", symbol="CC/USDC"), "USDC")}}
+    assert collect.Collector._traded_unread({"venues": rows}, books) == {"kora": {"eXAU-trUSD": 8e6}}
+    assert collect.Collector._traded_unread({"venues": rows}, {}) == {}  # no book read: said as the venue's own gap
+    r = selfcheck.Result()
+    doc = {"venues": rows, "spot_volume_24h_usd": 25e6, "spot_priced_share": 0.68}
+    pools = {"books": {"CC": {"kora": {"venue": "kora", "symbol": "CC-USDCx"}}}}
+    selfcheck._spot_totals(doc, r, pools)
+    assert not r.findings
+    selfcheck._spot_totals({**doc, "spot_priced_share": 1.0}, r, pools)
+    assert [f.key for f in r.findings] == ["totals:priced_share"]
+
+
 # --- no claim a venue not read may hold ---------------------------------------------------------
 
 def out(since, last=None):
@@ -162,6 +197,14 @@ def test_the_self_check_finds_a_gap_nobody_named(ticked):
     assert mine(snap) == []
     snap["summary"]["not_read"] = [x for x in snap["summary"]["not_read"] if x["venue"] != "kora"]
     assert "collector:not_read:kora:all" in mine(snap)
+    snap = selfcheck.load(www / "api" / "v1", www, sleep=lambda _s: None)
+    # a market that trades by the venue's own report, with its book in none of our files and not named
+    edel = next(v for v in snap["venues"]["venues"] if v["id"] == "edel")
+    edel.update(status="priced", volume_24h_usd=5e6, markets_24h_usd={"CC/USDCx": 1.0, "eXAU/trUSD": 5_000_000.0})
+    snap["pools"].setdefault("books", {}).setdefault("CC", {})["edel"] = {"venue": "edel", "symbol": "CC/USDCx"}
+    assert "collector:not_read:edel:markets" in mine(snap)
+    snap["summary"]["not_read"].append({"venue": "edel", "name": "Edel", "missing": "markets", "affects": [], "short": ""})
+    assert "collector:not_read:edel:markets" not in mine(snap)
     snap = selfcheck.load(www / "api" / "v1", www, sleep=lambda _s: None)
     snap["pools"]["not_read"] = []
     snap["page_state"]["temple"]["gaps"] = ""

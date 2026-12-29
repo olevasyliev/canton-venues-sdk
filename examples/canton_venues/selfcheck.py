@@ -295,7 +295,7 @@ def check_totals(s: dict) -> Result:
     r = Result()
     v = _doc(s, "venues", r, "totals:venues")
     if v is not None:
-        _spot_totals(v, r)
+        _spot_totals(v, r, s.get("pools") if isinstance(s.get("pools"), dict) else None)
     sm, pools = s.get("summary"), s.get("pools")
     if isinstance(sm, dict) and v is not None and _t(sm) == _t(v):
         cx = (sm.get("cantex_24h") or {}).get("volume_usd")
@@ -325,7 +325,7 @@ def check_totals(s: dict) -> Result:
     return r
 
 
-def _spot_totals(v: dict, r: Result) -> None:
+def _spot_totals(v: dict, r: Result, pools: dict | None = None) -> None:
     rows = v.get("venues") or []
     spot = [x for x in rows if x.get("kind") != "Perpetuals" and x.get("volume_24h_usd")]
     total = v.get("spot_volume_24h_usd")
@@ -341,11 +341,12 @@ def _spot_totals(v: dict, r: Result) -> None:
               + (f" ({', '.join(left)} is not in the total)" if left else ""), "api/v1/venues.json")
     share = v.get("spot_priced_share")
     if total:
-        priced = sum(x["volume_24h_usd"] for x in spot if x.get("status") == "priced")
+        kept = _kept_books(pools)
+        priced = sum(x["volume_24h_usd"] - _unread_usd(x, kept) for x in spot if x.get("status") == "priced")
         r.count("compared")
         if share is None or abs(share - priced / total) > 1.5e-4:
             r.add("totals:priced_share", "The share of spot volume on venues we price",
-                  "nothing" if share is None else f"{share:.2%}", f"{priced / total:.2%}, the priced rows over the total",
+                  "nothing" if share is None else f"{share:.2%}", f"{priced / total:.2%}, the priced rows without the books not read, over the total",
                   "api/v1/venues.json spot_priced_share (the venue table's lead line)")
     perp_rows = [x for x in rows if x.get("kind") == "Perpetuals" and x.get("volume_24h_usd") is not None]
     perp = v.get("perp_volume_24h_usd")
@@ -907,6 +908,23 @@ def _book_depth_1pct(b: dict) -> float | None:
     if "asks" not in over:
         d += sum(p * q for p, q in asks if p <= mid * 1.01)
     return d * float(b.get("quote_usd") or 1)
+
+
+def _kept_books(pools: dict | None) -> dict[str, set]:
+    """The order books our figures are made of, by venue (pools.json)."""
+    out: dict[str, set] = {}
+    for bs in ((pools or {}).get("books") or {}).values():
+        for x in bs.values():
+            out.setdefault(x.get("venue"), set()).add(x.get("symbol"))
+    return out
+
+
+def _unread_usd(row: dict, kept: dict[str, set]) -> float:
+    """The 24h volume of a book venue's markets whose book is in none of our figures (not Temple's: its own list)."""
+    have = kept.get(row.get("id"))
+    if not have or row.get("id") == "temple":
+        return 0.0
+    return sum(x for k, x in (row.get("markets_24h_usd") or {}).items() if (x or 0) > 0 and k not in have and not _closed(k, have))
 
 
 def _closed(market: str, read: set) -> bool:
@@ -2058,6 +2076,7 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
     have = {(x.get("venue"), x.get("missing")) for x in said}
     rows = (s.get("venues") or {}).get("venues") or [] if isinstance(s.get("venues"), dict) else []
     want: dict[tuple, str] = {}
+    kept = _kept_books(s["pools"]) if isinstance(s.get("pools"), dict) and _t(s["pools"]) == _t(sm) else {}
     for x in rows:
         v, name = x.get("id"), x.get("name")
         if x.get("status") == "down":
@@ -2072,6 +2091,8 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
                 want[(v, "books")] = f"{name}'s order books were not read"
             elif v == "temple" and sm.get("temple_unread"):
                 want[(v, "markets")] = f"some of {name}'s order books were not read"
+            elif v != "temple" and _unread_usd(x, kept):
+                want[(v, "markets")] = f"some of {name}'s order books that trade are not read"
     if _t(s.get("venues")) == _t(sm):
         for key, what in want.items():
             if key not in have:

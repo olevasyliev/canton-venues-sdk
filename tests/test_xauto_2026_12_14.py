@@ -265,6 +265,35 @@ def test_depth_is_worked_out_again_from_the_books(world):
         build("depth", world)
 
 
+def _gap(venue, name, missing="all", markets=None):
+    return {"venue": venue, "name": name, "missing": missing, "affects": ["prices"], "since": T - 7200,
+            "short": f"{name} (not read since 10:00 UTC)", "text": "", **({"markets": markets} if markets else {})}
+
+
+def test_a_post_that_adds_up_or_compares_venues_names_those_it_could_not_read(world):
+    """The post of 29 Dec 2026, "every venue together", had two of Kora's largest books in no figure."""
+    for kind, kw in (("depth", {}), ("cost", {"subject": "CBTC"}), ("book", {"subject": "CBTC"})):
+        assert "could not read" not in build(kind, world, **kw).text  # all read: nothing to say
+    said = [_gap("rocky", "Rocky"), _gap("poolparty", "Pool Party"),
+            _gap("kora", "Kora", "markets", ["CBTC-trUSD", "eXAU-trUSD"])]
+    for doc in ("exit", "pools", "execution"):
+        world.docs[doc]["not_read"] = said
+    s = build("depth", world)
+    assert s.text.endswith("Not counted, because we could not read them: Rocky, Pool Party and Kora's Bitcoin and gold books.")
+    assert "Not counted: Rocky, Pool Party and Kora's Bitcoin and gold books." in s.src and "every venue" not in s.sub
+    assert xcards.draw(s, {}).size == (1200, 1200)
+    for kind, lead in (("cost", "Not compared"), ("book", "Not counted")):
+        s = build(kind, world, subject="CBTC")
+        assert f"{lead}, because we could not read them: Rocky, Pool Party and Kora's Bitcoin book." in s.text
+        assert s.src.startswith(f"{lead}: Rocky, Pool Party and Kora's Bitcoin book.\n") and xcards.draw(s, {}).size == (1200, 1200)
+    # Kora's gold and Bitcoin books say nothing about Solana
+    assert "Kora" not in xf._left(world.docs["exit"], "CSOL")
+    # a day with most venues out still fits a post
+    world.docs["exit"]["not_read"] = [_gap(x.lower(), x) for x in ("Rocky", "Pool Party", "OneSwap", "Tradecraft", "Cantex", "Ekiden")]
+    s = build("depth", world)
+    assert "Tradecraft and 2 more." in s.text and xcards.draw(s, {}).size == (1200, 1200)
+
+
 def test_sells_within_is_the_average_not_the_last_price():
     book = {"bids": [[100, 10], [98.5, 10], [90, 100]], "fee": 0, "quote_usd": 1}
     # 10 at 100 leaves 10 to give away at a 1% limit (99): 98.5 is 0.5 short a token, so 10 more; then 90 is 9 short

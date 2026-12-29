@@ -164,6 +164,9 @@ def frame(series: str, title: str, sub: str, src: str) -> Canvas:
         c.mid(L, 169.1 + n * 66.8, row, 58, weight=700, tab=False, spacing=-0.8)
     c.mid(L, 304.25, sub, c.fitted(sub, 30, R - L, 25), G2)
     site = c.width("cantonvenues.com", 26, 600)
+    *left, src = src.split("\n")  # what the figure leaves out has a line of its own, over the source
+    for row in left:
+        c.mid(L, 1100, row, c.fitted(row, 26, R - L, 21), G2)
     c.mid(L, 1134.45, src, c.fitted(src, 26, R - L - site - 24, 21), G2)
     c.mid(R, 1134.45, "cantonvenues.com", 26, anchor="r", weight=600)
     return c

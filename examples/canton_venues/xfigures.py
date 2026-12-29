@@ -27,6 +27,7 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import gaps
 import market_archive
 from crosscheck import TEMPLE, http_get
 from model import STABLES, metals_open
@@ -535,6 +536,21 @@ def _prices(data: Data) -> dict[str, float | None]:
     return {x["key"]: x.get("price_usd") for x in data.doc("exit")["tokens"]}
 
 
+def _left(doc: dict, *keys: str) -> str:
+    """What this file's prices leave out for these tokens, in a few words, or "": the venues not read and the
+    single books (``not_read``, gaps.py). It goes on the card and in the post (F, 29 Dec 2026): a sum of the
+    venues we read is not a sum of Canton."""
+    want, out = {k.upper() for k in keys} | {"CC"}, []
+    for x in gaps.touching(gaps.of(doc.get("not_read"), "prices"), *keys):
+        if x["missing"] == "markets":  # "Kora's gold and Bitcoin books"
+            bases = dict.fromkeys(b for sym in x.get("markets") or () if (b := gaps.base(sym)) in want)
+            names = list(dict.fromkeys(low(ASSET.get(b, b)) for b in bases))
+            out.append(f"{x['name']}'s {gaps.listed(names, 3)} book{'' if len(names) == 1 else 's'}")
+        elif x["venue"]:
+            out.append(x["name"])
+    return gaps.listed(out) if out else ""
+
+
 def _when(t: int) -> str:
     x = datetime.fromtimestamp(t, UTC)
     return f"{x.day} {x:%b %Y, %H:%M} UTC"
@@ -604,10 +620,12 @@ def _cost(data: Data, key: str, pair: dict | None, books: dict, price: float | N
     text = f"Selling $100,000 of {low(asset)} costs about ${c:,.0f}: spread, price impact and fee together."
     if sizes[-1] > 100_000:
         text += f"\n\nAt ${sizes[-1]:,} it is ${most:,.0f}."
+    if left := _left(ex, key):
+        text += f"\n\nNot compared, because we could not read them: {left}."
     x = choose([Line("sell100k", c, 0.05, f"Selling $100,000 of {low(asset)} costs about ${c:,.0f}", text)], "cost", key, last)
     best = f"{VENUE.get(v := venues.pop(), v)}, the best price at every size" if len(venues) == 1 else "The best venue at each size"
     return checked(Story("cost", x.title, "Spread, price impact and fee against the middle price, by order size",
-                         f"{best}, {_when(ex['t'])}", x.text, {"sizes": sizes, **bps}, x.key, x.value, subject=key,
+                         f"{f'Not compared: {left}.{chr(10)}' if left else ''}{best}, {_when(ex['t'])}", x.text, {"sizes": sizes, **bps}, x.key, x.value, subject=key,
                          series="Cost of a trade"))
 
 
@@ -634,7 +652,7 @@ def _sells_within(b: dict, price: float, limit: float = 0.01) -> float:
 
 
 def depth(data: Data, last: Last, **_) -> Story:
-    """The five tokens that sell the most at a cost of 1% or less, every venue together (exit.json). Each
+    """The five tokens that sell the most at a cost of 1% or less, the venues we read together (exit.json). Each
     order book's part is worked out again from its own levels, and the figure must be near its usual size
     over the last day (the archive): a book that has just emptied or filled is not the story."""
     ex, pools = data.doc("exit"), data.doc("pools")
@@ -661,11 +679,13 @@ def depth(data: Data, last: Last, **_) -> Story:
         _usual(f"{name} within 1%", sum(_sells_within(b, price) for b in books.values()),
                [sum(_sells_within(b, p) for b in _usdcx_books(r, key).values()) for r in past if (p := _then(r, key))])
     table = "\n".join(f"{n} {usd(v)}" for n, _, v, *_ in top)
+    if left := _left(ex, *(r[1] for r in top)):
+        table += f"\n\nNot counted, because we could not read them: {left}."
     lines = [Line(key, v, 0.05, f"{usd(v)} of {low(name)} can be sold at a cost of 1% or less",
                   f"How much sells on Canton at a cost of 1% or less:\n\n{table}") for name, key, v, *_ in top[:3]]
     x = choose(lines, "depth", "", last)
-    return checked(Story("depth", x.title, "Price impact and fees, every venue together. Five deepest tokens",
-                         f"Stablecoins left out. Read {_when(ex['t'])}", x.text, {"rows": [r[:3] for r in top]},
+    return checked(Story("depth", x.title, "Price impact and fees, the venues we read together. Five deepest tokens",
+                         f"{f'Not counted: {left}.{chr(10)}' if left else ''}Stablecoins left out. Read {_when(ex['t'])}", x.text, {"rows": [r[:3] for r in top]},
                          x.key, x.value, series="Market depth"))
 
 
@@ -738,7 +758,10 @@ def book(data: Data, last: Last, used=lambda s: 0, subject: str | None = None, *
         sym = next(iter(books.values()))["symbol"] if n == 1 else next((b["symbol"] for v, b in books.items() if v == "temple"), None)
         token = (sym or key).replace("/", "-").partition("-")[0]
         paid = " and ".join(sorted({"USDC" if b["quote"] == "USDC" else "USDCx" for b in books.values()}, reverse=True))
+        if left := _left(pools, key):
+            x.text += f"\n\nNot counted, because we could not read them: {left}."
         return checked(Story("book", x.title, f"{token} for {paid} on {on.replace(' Canton', '')}, by distance from the middle price",
+                             f"{f'Not counted: {left}.{chr(10)}' if left else ''}"
                              f"{', '.join(sorted(VENUE.get(v, v) for v in books))}, {_when(pools['t'])}", x.text,
                              {"bids": bids, "asks": asks, "near": bids[20] + asks[20]}, x.key, x.value, subject=key,
                              series="Order book"))

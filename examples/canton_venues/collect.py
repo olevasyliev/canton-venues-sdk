@@ -2439,7 +2439,7 @@ class Collector:
             self._section_failed("venues")
             venues = None
         try:  # what the figures below leave out, said in every file they go to (29 Dec 2026)
-            self.not_read = self._gaps(venues, now)
+            self.not_read = self._gaps(venues, now, ob_books)
         except Exception:  # noqa: BLE001
             self._section_failed("gaps")
         left = gaps.of(self.not_read, "prices")
@@ -3305,7 +3305,7 @@ class Collector:
         if symbol not in held:
             held.append(symbol)
 
-    def _gaps(self, venues: dict | None, now: int) -> list[dict]:
+    def _gaps(self, venues: dict | None, now: int, ob_books: dict | None = None) -> list[dict]:
         """What this tick's figures leave out (gaps.build). With no venue rows this tick, the last list
         stands: the files it goes with keep their last content too."""
         if venues is None:
@@ -3320,15 +3320,33 @@ class Collector:
         for s in self._temple_unread():
             if s not in books.setdefault("temple", []):
                 books["temple"].append(s)
+        unread = self._traded_unread(venues, ob_books)
+        if unread and (total := venues.get("spot_volume_24h_usd")) and venues.get("spot_priced_share"):
+            # the volume of a book we do not read is not on a market we price: it said 100% with a third outside
+            venues["spot_priced_share"] = r(venues["spot_priced_share"]
+                                            - sum(sum(u.values()) for u in unread.values()) / total, 4)
         out = gaps.build(venues["venues"], now, since=since,
                          stale={v: t for v, t in self.stale_feeds.items() if ":" not in v},
-                         temple_books=self.temple_priced or self.temple_cc_book, books=books,
+                         temple_books=self.temple_priced or self.temple_cc_book, books=books, unread=unread,
                          pairs=[p["key"] for p in self.pairs_failed])
         for x in gaps.of(out, "volume"):  # how much is missing, from our own hourly record: its last 24h figure
             slug = next((v["slug"] for v in venue_pages.VENUES if x["venue"] in v["rows"]), None)
             if last := venue_history.last_value(self.vhist, slug, "spot_volume"):
                 x["last_volume_usd"], x["last_volume_t"] = last
         return out
+
+    @staticmethod
+    def _traded_unread(venues: dict, ob_books: dict | None) -> dict[str, dict[str, float]]:
+        """By venue, the markets that trade by its own report and whose book is in none of our figures, with
+        their 24h volume in dollars: quoted in a token we do not take as a dollar yet (Kora's gold and CBTC
+        against trUSD since 16 Dec 2026), or in another token (Rocky's EXAU-CBTC). Temple's: ``_temple_unread``."""
+        have: dict[str, set] = {}
+        for vs in (ob_books or {}).values():
+            for b, _ in vs.values():
+                have.setdefault(b.venue, set()).add(b.symbol)
+        return {v["id"]: u for v in venues["venues"] if v["id"] != "temple" and have.get(v["id"]) and (
+            u := {s: float(x) for s, x in (v.get("markets_24h_usd") or {}).items()
+                  if (x or 0) > 0 and s not in have[v["id"]] and not m.moved_to(s, have[v["id"]])})}
 
     def _temple_unread(self) -> dict[str, float]:
         """Temple's markets that traded in its last settled-volume read and had no book read this tick,

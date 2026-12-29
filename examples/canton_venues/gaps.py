@@ -14,7 +14,7 @@ page, the venue pages and the MCP server. Each entry::
 
 ``missing``: ``all`` (nothing read), ``books`` (its prices, while its volume is read), ``volume`` (its 24h
 volume, while its prices are read), ``volume_part`` (some of its markets have no figure), ``markets`` (some
-books gave no usable prices), ``pairs`` (a comparison that could not be computed, no venue's fault).
+books gave no usable prices, or trade and are not read by us at all), ``pairs`` (a comparison that could not be computed, no venue's fault).
 ``since`` is null when we do not know since when. The words say what we could not read, never whose fault it is.
 """
 
@@ -48,6 +48,10 @@ def _market(symbol: str) -> str:
     return symbol.replace("-", "/").replace("USDCX", "USDCx")
 
 
+def _usd(x: float) -> str:
+    return f"${x / 1e6:.1f}M" if x >= 999_500 else f"${x / 1e3:.0f}K" if x >= 1000 else "under $1K"
+
+
 def base(symbol: str) -> str:
     """"CBTC-USDCX", "CBTC/USDC", "CBTC:USD" -> "CBTC"."""
     return re.split(r"[-/:]", symbol)[0].upper()
@@ -61,12 +65,13 @@ def _entry(venue, name, missing, affects, since, short, text, markets=()) -> dic
 
 def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str, int],
           temple_books: bool = True, books: dict[str, list[str]] | None = None,
-          pairs: list[str] | None = None) -> list[dict]:
+          unread: dict[str, dict[str, float]] | None = None, pairs: list[str] | None = None) -> list[dict]:
     """The tick's gaps, the widest first. ``rows`` are venues.json's; ``since`` a venue's last good read, or
     since when it is out; ``stale`` summary.json's ``stale_feeds``; ``temple_books`` whether Temple's books
     were read (its row stays up on its volume alone); ``books`` the books that gave no usable prices, by
-    venue; ``pairs`` the comparisons that failed."""
-    out, books = [], books or {}
+    venue; ``unread`` the markets that trade by the venue's own report and whose book is in none of our figures,
+    with their 24h volume in dollars; ``pairs`` the comparisons that failed."""
+    out, books, unread = [], books or {}, unread or {}
     down = {r["id"] for r in rows if r["status"] == "down"}
     for r in rows:
         v, name, perps = r["id"], r["name"], r["kind"] == "Perpetuals"
@@ -91,13 +96,24 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
             out.append(_entry(v, name, "books", ["prices"], stale.get(v) or since.get(v), f"{name}'s order books ({what})",
                               f"{name}: its order books {been}, so it is in no price, depth or "
                               f"comparison here. {vol}"))
-        elif books.get(v):
-            ms = [_market(s) for s in sorted(books[v])]
-            n = len(ms)
-            out.append(_entry(v, name, "markets", ["prices"], None, f"{name}'s {listed(ms, 2)}",
-                              f"{name}: {n} order book{'' if n == 1 else 's'} gave no usable prices at the last read "
-                              f"({listed(ms)}), so {'it is' if n == 1 else 'they are'} in no price, depth or comparison "
-                              "here.", books[v]))
+        elif books.get(v) or unread.get(v):
+            failed = sorted(books.get(v) or ())
+            never = {k: x for k, x in (unread.get(v) or {}).items() if k not in failed}
+            said, them = [], [_market(k) for k in failed]
+            if n := len(failed):
+                said.append(f"{n} order book{'' if n == 1 else 's'} gave no usable prices at the last read "
+                            f"({listed(them)}), so {'it is' if n == 1 else 'they are'} in no price, depth or "
+                            "comparison here.")
+            if n := len(never):
+                # 29 Dec 2026: gold read $1.3M a day with Kora's $6.0M in a book we do not read, said on no page but Kora's
+                most = [_market(k) for k in sorted(never, key=lambda k: -never[k])]
+                said.append(f"{n} order book{'' if n == 1 else 's'} that trade{'s' if n == 1 else ''} "
+                            f"{'is' if n == 1 else 'are'} not read by us ({listed(most)}; {_usd(sum(never.values()))} in "
+                            f"24 hours), so {'it is' if n == 1 else 'they are'} in no price, depth, comparison or "
+                            f"token's volume here. That volume is in {name}'s own figure and in the total.")
+                them += most
+            out.append(_entry(v, name, "markets", ["prices"], None, f"{name}'s {listed(them, 2)}",
+                              f"{name}: {' '.join(said)}", [*failed, *never]))
         if v in NO_VOLUME or perps and r.get("volume_24h_usd") is None:
             continue
         if r.get("volume_24h_usd") is None:
