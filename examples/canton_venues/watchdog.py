@@ -174,8 +174,11 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
                              "The site runs without its prices.")
     for v, since in sorted((summary.get("optional_down") or {}).items()):
         if now_s - since > STALE_S:
-            out[f"venue:{v}"] = (since, f"{_name(v)} has not been read since {_when(since)}, "
-                                        f"{_ago(now_s - since)} ago.")
+            still = (summary.get("stale_feeds") or {}).get(v)  # it answers, with the same data every time
+            out[f"venue:{v}"] = (since, f"{_name(v)}'s public feed has not changed since {_when(still)}, "
+                                        f"{_ago(now_s - still)} ago. The site leaves it out and says so."
+                                 if still else
+                                 f"{_name(v)} has not been read since {_when(since)}, {_ago(now_s - since)} ago.")
     sources = summary.get("sources") or {}
     book_t = sources.get("temple_book")
     if summary.get("temple_priced") is False and (book_t is None or now_s - book_t > STALE_S):

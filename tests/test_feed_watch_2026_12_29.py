@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import feed_watch  # noqa: E402
 import gaps  # noqa: E402
+import watchdog  # noqa: E402
 from test_audit_collect_2026_11_30 import _rocky, _row, _tick  # noqa: E402
 from test_rocky_adapter import SPOT_INFO  # noqa: E402
 from test_rocky_adapter import _adapter as _rocky_adapter  # noqa: E402
@@ -107,3 +108,11 @@ def test_an_empty_list_of_perps_is_a_gap(tmp_path, monkeypatch):
     assert _row(out, "rocky_perp")["status"] == "down"
     # its spot books are out in this tick too: one venue, one gap, and it names the perps
     assert "rocky" in {x["venue"] for x in gaps.of(out["summary"]["not_read"], "perps")}
+
+
+def test_the_owner_hears_that_a_feed_stands_not_that_it_does_not_answer():
+    s = {"optional_down": {"rocky": T}, "stale_feeds": {"rocky": T - 33 * 3600}, "sources": {}}
+    line = watchdog._troubles(s, T + 7 * 3600, False)["venue:rocky"][1]
+    assert "Rocky's public feed has not changed since" in line and "says so" in line
+    s.pop("stale_feeds")
+    assert "Rocky has not been read since" in watchdog._troubles(s, T + 7 * 3600, False)["venue:rocky"][1]

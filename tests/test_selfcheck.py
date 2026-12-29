@@ -481,6 +481,10 @@ def test_pool_partys_frozen_feed_is_told_once_and_never_again_while_it_lasts():
     s = snapshot()
     s["summary"]["stale_feeds"] = {"poolparty": 1793600760}  # its routes said 2 Nov 06:26 UTC
     off = {"SELFCHECK_DAILY": "0"}
+    # named beside every figure it is missing from: nothing published is wrong, nothing to tell
+    assert "poolparty" in {x["venue"] for x in s["summary"]["not_read"]}
+    assert not [f for f in sc.run_checks(s)["collector"].findings if "stale_feeds" in f.key]
+    s["summary"]["not_read"] = []
     (kind, text, _), = sc.evaluate(sc.run_checks(s), {}, T, off)[0]
     assert kind == "new" and "Pool Party's feed: published left out: its own time says 2 Nov 06:26:00 UTC" in text
     st = sc.evaluate(sc.run_checks(s), {}, T, off)[1]

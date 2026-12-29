@@ -2528,6 +2528,9 @@ def mark_not_read(page: str, f: dict, info: dict, cv: int) -> str:
         page = page[:m.start(1)] + top + page[m.end(1):]
     page = _ZERO_TILE.sub(lambda x: f'{x.group(1)} unk">unknown</div>', page)
     page = _ZERO_DD.sub(r'\1<dd class="none">unknown</dd>', page)
+    # words of a live page in a kept one: "none" for a volume we do not know, "can hit" of books not read
+    page = page.replace('<div class="v num unk">none</div>', '<div class="v num unk">unknown</div>')
+    page = re.sub(r"What a trader can hit (?:now )?on ", "What a trader could hit at our last read on ", page)
     page = re.sub(rf'\n  <section class="block">\n    <h2>Share {re.escape(e(name))}</h2>\n.*?\n  </section>',
                   lambda _: "\n" + share_html(f, info["head"], cv), page, count=1, flags=re.S)
     # the prices and verdicts of the last read are no live price: a stablecoin at $0.73 on Pool Party's page

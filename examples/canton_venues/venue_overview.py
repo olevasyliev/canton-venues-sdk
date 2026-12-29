@@ -795,6 +795,10 @@ def cost_html(buy: float | None, sell: float | None, each_way_ok: bool = True) -
     return ", ".join(parts) + ' <span class="muted">bp</span>'
 
 
+# a figure a tile does not have: "none" read as zero (29 Dec 2026). Not published by the venue, else unknown to us
+NOT_KNOWN = {"oneswap": "not published"}
+
+
 def _tile(k: str, v: str, n: str, unknown: bool = False) -> str:
     return (f'<div class="stat"><div class="k">{e(k)}</div><div class="v num{" unk" if unknown else ""}">{v}</div>'
             f'<div class="n">{n}</div></div>')
@@ -1175,7 +1179,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         else:
             why = (f"{name} publishes no volume" if rid not in vp.VOLUME_BASIS or rid == "oneswap"
                    else "not read in the last hour")
-            tiles.append(_tile("Spot volume, 24h", "none", e(why), True))
+            tiles.append(_tile("Spot volume, 24h", NOT_KNOWN.get(rid, "unknown"), e(why), True))
         d1, d7 = day_short(s7["days"][0]), day_short(s7["days"][-1])
         led_note = (f"daily totals published {ledger_stamp(s7['ledger_t'])}" if s7["ledger_t"]
                     else "from the day records, no volume ledger read")
@@ -1185,8 +1189,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             tiles.append(_tile("Spot volume, 7 days", e(money(s7["usd"])),
                                f"{e(d1)} to {e(d7)}; {e(led_note)}"))
         elif vol is None and not s7["held"]:
-            tiles.append(_tile("Spot volume, 7 days", "none", e(f"{name} publishes no volume" if rid == "oneswap"
-                                                                else "no day record kept"), True))
+            tiles.append(_tile("Spot volume, 7 days", NOT_KNOWN.get(rid, "unknown"),
+                               e(f"{name} publishes no volume" if rid == "oneswap" else "no day record kept"), True))
         elif s7["ledger_t"] and not s7["listed"]:
             tiles.append(_tile("Spot volume, 7 days", "n/a", e(f"not in the volume {led_note}"), True))
         else:
@@ -1226,7 +1230,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         elif f.get("share_unknown"):  # a rival not read now may hold most of the total
             tiles.append(_tile("Share of spot volume, 24h", "unknown", e(f["share_unknown"]), True))
         else:
-            tiles.append(_tile("Share of spot volume, 24h", "none", "no 24h figure", True))
+            tiles.append(_tile("Share of spot volume, 24h", NOT_KNOWN.get(rid, "unknown"), "no 24h figure", True))
         out.append(f'<div class="stats ovstats">{"".join(tiles)}</div>')
         if f.get("swaps_24h") is not None:
             out.append(f'<p class="vsays">{e(name)}\'s own count, not compared (no other venue publishes one): '
@@ -1239,7 +1243,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             if books and not pools:
                 lead = (f'<div class="pfig num">{e(money(total))}<small>resting within 1% of mid, '
                         f'{len(books)} book{"" if len(books) == 1 else "s"}</small></div>'
-                        f'<p class="sub">What a trader can hit now on {e(name)}, by the token that rests: bids count as '
+                        f'<p class="sub">What a trader can hit on {e(name)}, by the token that rests: bids count as '
                         f'the token they are quoted in, asks as the token offered. Not {e(name)}&#x27;s TVL, which is not '
                         "public.</p>")
             else:
@@ -1455,7 +1459,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             tiles.append(_tile("Share of perps volume, 24h", e(pct(pv / total_p)),
                                e(f"#{p_rank} of {len(ranked_p)} with a 24h figure{out30}")))
         else:
-            tiles.append(_tile("Share of perps volume, 24h", "none", "no 24h figure", True))
+            tiles.append(_tile("Share of perps volume, 24h", "unknown", "no 24h figure", True))
         if spot:
             out.append('<h3 class="mh mhp">Perpetuals <span>the perps markets, measured the same way on every perps '
                        "venue</span></h3>")

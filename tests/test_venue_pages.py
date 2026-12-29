@@ -1521,8 +1521,8 @@ def test_unknown_is_shown_as_unknown_never_zero(tmp_path):
     tiles = re.findall(r'<div class="stat"><div class="k">(.*?)</div><div class="v num( unk)?">(.*?)</div>'
                        r'<div class="n">(.*?)</div>', ov)
     got = {k: (v, n) for k, _, v, n in tiles}
-    assert got["Spot volume, 24h"] == ("none", "OneSwap publishes no volume")
-    assert got["Spot volume, 7 days"][0] == "none" and got["Share of spot volume, 24h"][0] == "none"
+    assert got["Spot volume, 24h"] == ("not published", "OneSwap publishes no volume")
+    assert got["Spot volume, 7 days"][0] == got["Share of spot volume, 24h"][0] == "not published"
     assert "OneSwap publishes no volume, so there is no daily volume to draw" in ov
     assert "OneSwap publishes no volume</dd>" in ov or "OneSwap publishes no volume" in ov
     sp = _ovdata(page)["spot"]

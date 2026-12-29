@@ -2018,8 +2018,11 @@ def check_collector(s: dict) -> Result:
             r.keep.add(f"collector:stale_feeds:{v}")
     names = {x.get("id"): x.get("name") for x in (s.get("venues") or {}).get("venues") or []} \
         if isinstance(s.get("venues"), dict) else {}
+    named = {x.get("venue") for x in sm.get("not_read") or [] if x.get("missing") in ("all", "books")}
     for feed, as_of in sorted(stale.items()):
         venue, _, market = feed.partition(":")
+        if not market and venue in named:  # out, and said so beside every figure (``_gaps_said`` holds the pages
+            continue                       # to it): no figure is wrong. That a venue is out is the watchdog's to tell
         who = names.get(venue) or venue.capitalize()
         r.add(f"collector:stale_feeds:{feed}", f"{who}'s {market} book" if market else f"{who}'s feed",
               f"left out: its own time says {_stamp(as_of)}", "data from the last few minutes",
