@@ -74,7 +74,9 @@ def test_a_cc_pair_that_raises_is_left_out_and_named(tmp_path, monkeypatch):
     assert "USDCX" in _keys(out) and "CBTC" not in _keys(out) and "CBTC:USD" in _keys(out)
     assert out["execution"]["pairs_failed"] == [{"key": "CBTC", "error": "ArithmeticError: no venue fills $500K"}]
     # each new field last (off_reference_limit from 4 Dec 2026), the bot notice after
-    assert list(out["execution"])[-3:] == ["pairs_failed", "off_reference_limit", "notice"]
+    assert list(out["execution"])[-4:] == ["pairs_failed", "off_reference_limit", "not_read", "notice"]
+    # and said in words wherever the list goes (29 Dec 2026)
+    assert any(x["missing"] == "pairs" and "CBTC" in x["text"] for x in out["execution"]["not_read"])
     assert out["summary"]["status"] == "ok" and out["summary"]["pairs_failed"] == ["CBTC"]
 
 

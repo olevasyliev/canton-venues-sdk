@@ -260,6 +260,13 @@ def total_change(state: dict, now: int, figure: str = "spot_volume") -> float | 
     return sum(x for x in latest if x is not None) / base - 1 if base > 0 else None
 
 
+def last_value(state: dict, slug: str | None, figure: str) -> tuple[float, int] | None:
+    """The newest hourly reading of a venue's figure and its time, or None when we hold none."""
+    h = (state or {}).get("hourly") or {}
+    col = ((h.get("venues") or {}).get(slug) or {}).get(figure) or []
+    return next(((v, int(t)) for t, v in zip(reversed(h.get("t") or []), reversed(col)) if v is not None), None)
+
+
 def record_hourly(state: dict, now: int, facts: dict[str, dict]) -> bool:
     """One sample of every venue's figures, at most once an hour. True when one was taken."""
     h = state.setdefault("hourly", {"t": [], "venues": {}})

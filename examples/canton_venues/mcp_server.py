@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import anyio
+import gaps
 import httpx
 import model as m
 import trade_check
@@ -239,6 +240,23 @@ def _stale_warning(fresh: dict) -> dict:
                        "refreshed them; do not read them as live."}
 
 
+def _said(as_of, entries: list[dict], lead: str = "Not in these figures, because we could not read them:") -> dict:
+    """The end of every answer that compares or adds up venues: how old it is, ``not_read`` (what it leaves
+    out, one sentence each, empty when nothing) and one ``warning`` to pass on with both. 29 Dec 2026: with a
+    venue out, an answer named the best of the rest and said nothing."""
+    fresh = _fresh(as_of)
+    words = " ".join(x for x in (_stale_warning(fresh).get("warning"), gaps.line(entries, lead)) if x)
+    return {**fresh, "not_read": [x["text"] for x in entries], **({"warning": words} if words else {})}
+
+
+def _gaps(name: str, *what: str) -> list[dict]:
+    """One API file's ``not_read``, cut to ``what`` it bears on."""
+    entries = load(name).get("not_read") or []
+    return gaps.of(entries, *what) if what else entries
+
+
+NOT_COMPARED = "Not in this comparison, because we could not read them:"
+
 server = MCPServer(
     "canton-venues",
     title="Canton Venues",
@@ -253,8 +271,10 @@ server = MCPServer(
         "nets at any size and how much sells within 1%, 2% or 5%; check_trade() prices a trade you already "
         "made against every venue at that time. Nothing here executes a trade. Every answer with as_of "
         "(the unix time of its data) also carries age_s, its age in seconds, and stale: true when the "
-        "data is over 15 minutes old or the collector's last refresh failed; a stale quote also carries "
-        "a warning to pass on."
+        "data is over 15 minutes old or the collector's last refresh failed. Every answer that compares or "
+        "adds up venues also carries not_read: the venues, order books or volumes it leaves out because they "
+        "could not be read. Pass its warning on whenever you name a best venue, a rank, a price or a total: "
+        "without it the answer reads as if every venue had been compared."
     ),
     website_url=SITE,
     icons=[Icon(src=f"{SITE}/icon.png", mime_type="image/png", sizes=["640x640"])],
@@ -300,7 +320,8 @@ def market_overview() -> dict:
         "largest_premiums": [{"symbol": a["symbol"], "vs": a["reference"], "premium": a["premium"]} for a in prem[:5]],
         "latest_alerts": [a["text"] for a in feed],
         "source": SITE,
-        **_fresh(s["t"]),
+        "volume_leaves_out": [x["text"] for x in v.get("spot_volume_leaves_out") or []],
+        **_said(s["t"], _gaps("summary")),
     }
 
 
@@ -325,7 +346,8 @@ def list_tokens(
     k = keys[sort_by]
     rows.sort(key=lambda r: (r[k] is None, -(abs(r[k]) if k == "premium" and r[k] is not None else (r[k] or 0))))
     as_of = load("tokens")["t"]
-    return {"as_of": as_of, "tokens": rows[:max(1, min(limit, 100))], **_fresh(as_of)}
+    return {"as_of": as_of, "tokens": rows[:max(1, min(limit, 100))],
+            **_said(as_of, _gaps("tokens", "prices", "volume"))}
 
 
 @server.tool(title="Token detail", annotations=read_only("Token detail"))
@@ -367,7 +389,7 @@ def token(symbol: Symbol) -> dict:
         "page": f"{SITE}/#t/{t['key']}" if t["key"] != m.CC else f"{SITE}/",
         **({"note": t["note"]} if t.get("note") else {}),
         "as_of": as_of,
-        **_fresh(as_of),
+        **_said(as_of, gaps.of(gaps.touching(load("summary").get("not_read"), t["key"]), "prices", "volume")),
     }
 
 
@@ -470,7 +492,8 @@ def quote(
     never `best_venue`. Where even the venue that returns the most would lose more than 10% of the
     amount's value at our prices, `best_venue` and `amount_out` are null and `no_best` says why: the
     least bad of several ruinous quotes is no place to trade. `as_of` is when the prices were read, `age_s` their age in seconds, and `stale`
-    is true past 15 minutes or after a failed refresh, when a `warning` says so in a sentence: pass it on."""
+    is true past 15 minutes or after a failed refresh. `not_read` says which venues or books are not in the
+    comparison because they could not be read, and `warning` puts both in a sentence: pass it on."""
     raw = load("pools")
     cc_usd = Decimal(str(raw["cc_usd"]))
     if (amount is None) == (amount_usd is None):
@@ -552,14 +575,13 @@ def quote(
                        f"prices: the most back is {best}'s, {float(loss) * 100:.1f}% under that value. by_venue has "
                        "what each would return, and `partial` what a venue fills of it.")
             best = None
-    fresh = _fresh(raw["t"])
     return {"sell": names.get(s, sell), "buy": names.get(b, buy), "amount_in": _r(amount, 10),
             "best_venue": best, "amount_out": filled[best]["amount_out"] if best else None,
             **({"no_best": no_best} if no_best else {}),
             "by_venue": by_venue, "as_of": raw["t"],
             "not_trading": raw.get("not_trading") or [],
             "network_fees": {"included": "after_network_fee, per swap", "per_trade": fee_table},
-            **fresh, **_stale_warning(fresh)}
+            **_said(raw["t"], gaps.touching(raw.get("not_read"), s, b), NOT_COMPARED)}
 
 
 @server.tool(title="Canton premium to global prices", annotations=read_only("Canton premium to global prices"))
@@ -577,7 +599,7 @@ def premiums(
     return {"as_of": as_of, "assets": [
         {"symbol": a["symbol"], "kind": a["kind"], "vs": a["reference"], "premium": a["premium"],
          "canton_usd": a["canton_usd"], "outside_usd": a["reference_usd"], "by_venue": a.get("premium_by_venue")}
-        for a in rows], **_fresh(as_of)}
+        for a in rows], **_said(as_of, [x for x in _gaps("premium", "prices") if x["missing"] != "pairs"])}
 
 
 @server.tool(title="Cross-venue spreads", annotations=read_only("Cross-venue spreads"))
@@ -588,7 +610,7 @@ def spreads(limit: Annotated[int, Field(description="How many routes to return, 
     pays the CC/USDCx leg of each pool side. `clears` is true when one nets at least $0.50."""
     s = load("scan")
     return {"as_of": s["t"], "swap_cost_cc": s.get("swap_cost_cc"), "routes": s["routes"][:max(1, min(limit, 50))],
-            **_fresh(s["t"])}
+            **_said(s["t"], [x for x in _gaps("pools") if x["missing"] != "pairs"], NOT_COMPARED)}
 
 
 @server.tool(title="Recent alerts", annotations=read_only("Recent alerts"))
@@ -614,7 +636,8 @@ def pools(
         raise ToolError("sort_by must be tvl, volume or apr")
     rows = sorted(load("lp")["pools"], key=lambda r: -(r.get(k) or 0))
     as_of = load("lp")["t"]
-    return {"as_of": as_of, "pools": rows[:max(1, min(limit, 60))], **_fresh(as_of)}
+    return {"as_of": as_of, "pools": rows[:max(1, min(limit, 60))],
+            **_said(as_of, [x for x in _gaps("lp") if x["missing"] == "all"])}
 
 
 @server.tool(title="Canton venues and coverage", annotations=read_only("Canton venues and coverage"))
@@ -623,7 +646,10 @@ def venues() -> dict:
     see its volume only, or cannot read it (key needed, testnet, no public API). Also the share of
     Canton spot DEX volume that these prices cover."""
     # the API files end with a line for bots that poll them (collect.BOT_NOTICE); not for an agent
-    return {k: v for k, v in load("venues").items() if k != "notice"}
+    d = load("venues")
+    out = {k: v for k, v in d.items() if k != "notice"}
+    said = gaps.line(d.get("not_read") or [], "Not in these figures, because we could not read them:")
+    return {**out, **({"warning": said} if said else {})}
 
 
 @server.tool(title="Perpetual futures", annotations=read_only("Perpetual futures"))
@@ -633,7 +659,7 @@ def perps(base: Annotated[str | None, Field(
     spread, open interest and 24h volume where the venue publishes them. base filters by asset, e.g. BTC, ETH or CC."""
     d = load("perps")
     rows = [x for x in d["markets"] if base is None or x["base"].upper() == base.upper()]
-    return {"as_of": d["t"], "markets": rows, **_fresh(d["t"])}
+    return {"as_of": d["t"], "markets": rows, **_said(d["t"], _gaps("perps"))}
 
 
 @server.tool(title="Exit cost: what selling a token for dollars nets", annotations=read_only("Exit cost: what selling a token for dollars nets"))
@@ -677,7 +703,7 @@ def exit_cost(
             **({"warning": q["warning"]} if q.get("warning") else {})}
     # exit.json is written inside its own try in the collector, so it can go stale while summary.json
     # stays fresh: its own time decides (30 Nov 2026)
-    return {**out, **_fresh(d["t"])}
+    return {**out, **_said(d["t"], gaps.touching(d.get("not_read"), m.key(symbol)), NOT_COMPARED)}
 
 
 @server.tool(title="Check a trade against every Canton venue at that time", annotations=read_only("Check a trade against every Canton venue at that time"))
@@ -698,7 +724,8 @@ def check_trade(
     ticks either side of it (archive since 27 Oct 2026), by the same code as quote(), after network
     fees. Returns the venue that returned the most, how far the trade fell short of it in basis points
     (at the reading least favourable to that), and with venue given, how much of the gap was the
-    choice of venue and how much the fill itself. A venue that could not fill the whole amount at a
+    choice of venue and how much the fill itself. `warning` names a venue that could not be read at that
+    time, so was not compared; a reading's `not_read` is null before 29 Dec 2026, when that was not recorded. A venue that could not fill the whole amount at a
     reading says why (`note`) and, when it filled part, what (`partial`, as quote() gives it); only
     venues that fill it whole are compared. Nothing is executed or stored."""
     if STATE_DIR:

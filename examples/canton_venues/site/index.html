@@ -138,6 +138,7 @@ a.plain:hover { color: var(--accent); text-decoration: none; }
 .title h1 { font-size: 24px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
 .title p { color: var(--text-2); margin: 6px 0 0; }
 .title p b { color: var(--text); }
+.title p.gaps, .gapnote { font-size: 13px; }
 
 /* summary cards */
 .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
@@ -443,6 +444,7 @@ body:not(.tv) #tokenview { display: none; }
   <div class="title">
     <h1>Canton DEX prices today</h1>
     <p id="headline">Every token on Canton's decentralised exchanges, priced live from the pools and order books.</p>
+    <p id="gaps" class="gaps" hidden></p>
   </div>
 
   <div class="cards" id="cards"></div>
@@ -644,6 +646,16 @@ async function load() {
 }
 const premOf = (key) => (D.premium?.assets || []).find((a) => a.key === key && a.status === "ok");
 
+/* ---------- what the figures leave out ---------- */
+// the collector's own list of what it could not read this time (summary.json not_read, gaps.py): said beside
+// every total and comparison it is missing from, never filled in
+const gapsOf = (...what) => ((D.summary || {}).not_read || []).filter((x) => (x.affects || []).some((a) => what.includes(a)));
+const gapBase = (s) => String(s).split(/[-\/:]/)[0].toUpperCase();
+// those that bear on one token: every venue out, a single book only when it trades the token or CC
+const gapsFor = (key, ...what) => gapsOf(...what).filter((x) => x.missing === "markets" ? (x.markets || []).some((s) => [String(key).toUpperCase(), "CC"].includes(gapBase(s))) : x.missing !== "pairs");
+const andList = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
+const gapLine = (xs, lead) => xs.length ? `${lead} ${andList(xs.map((x) => `<span title="${esc(x.text)}">${esc(x.short)}</span>`))}.` : "";
+
 /* ---------- strip, headline, cards ---------- */
 function renderTop() {
   const s = D.summary, e = s.ecosystem || {}, vn = D.venues || {};
@@ -655,13 +667,16 @@ function renderTop() {
   $("gstrip").innerHTML = `
     <span title="Tokens with $1K or more on Canton DEXes, as listed below, of every token we read; the ${Math.max(0, allToks.length - shownToks.length)} smaller ones are in the API (tokens.json)">Tokens with $1K+: <b>${shownToks.length}</b> of ${allToks.length}</span>
     <span title="Tokens that trade on two or more venues now, order books included; a pool marked not trading does not count. The API's summary.json gives the same count">On 2+ venues: <b>${allToks.filter((t) => (t.venues_trading || Object.keys(t.venues)).length > 1).length}</b></span>
-    ${vol == null ? "" : `<span>DEX spot volume 24h: <b>${money(vol)}</b> ${vch == null ? "" : chg(vch)}</span>`}
+    ${vol == null ? "" : `<span title="${esc((vn.spot_volume_leaves_out || []).map((x) => x.text).join(" ") || "Every venue we read")}">DEX spot volume 24h: <b>${money(vol)}</b> ${vch == null ? "" : chg(vch)}</span>`}
     ${e.tvl == null || !tvlDay ? "" : `<span title="DefiLlama's figure for ${tvlDay}">Canton DeFi TVL, ${tvlDay}: <b>${money(e.tvl)}</b></span>`}
     <span>CC: <b>${price(s.cc_usd)}</b></span>
     <span class="sp ${stale ? "stale" : ""}">${stale ? "Last good data " : "Updated "}${ago(s.t)}</span>`;
   if (vol != null) {
     $("headline").innerHTML = `Spot volume on the Canton DEXes we read was <b>${money(vol)}</b> over the last 24 hours${vch == null ? "" : `, ${vch >= 0 ? "up" : "down"} <span class="${tone(vch)}">${pctAbs(vch, 1)}</span> on the day before`}. Canton Coin trades at <b>${price(s.cc_usd)}</b> on its DEXes, <span class="${tone(s.cc_change_24h)}">${pct(s.cc_change_24h)}</span> in 24 hours.`;
   }
+  const left = [...gapsOf("prices", "volume", "perps")], noVol = (vn.spot_volume_leaves_out || []).filter((x) => !left.some((y) => y.venue === x.venue && (y.affects || []).includes("volume")));
+  $("gaps").hidden = !(left.length + noVol.length);
+  $("gaps").innerHTML = gapLine([...left, ...noVol], "Not in the figures on this page:");
   $("updated").textContent = "Data updated " + ago(s.t) + ", every five minutes.";
 
   const toks = D.tokens?.tokens || [];
@@ -683,7 +698,7 @@ function renderTop() {
       <div class="row two"><span class="muted" title="Every market with CC on one side, on every DEX we read">CC volume 24h, all CC pairs</span><b class="num" title="${esc(ccSplit)}">${money(ccv.volume_usd)}</b></div>
       <div class="row two"><span class="muted">Trades on</span><b class="num" title="${esc(ccVen.map(([v]) => V[v] || v).join(", "))}">${ccVen.length ? `${ccVen.length} ${ccVen.length === 1 ? "DEX" : "DEXes"}` : "–"}</b></div></div>
     <div class="card"><h3>Spot volume by venue <span class="muted">24h, all pairs</span></h3>
-      ${venues.slice(0, 4).map((v) => `<div class="row two"><span class="l"><span>${esc(v.name.replace(" Spot", ""))}</span></span><b class="num">${money(v.volume_24h)}</b></div><div class="vbar"><i style="width:${v.volume_24h / vmax * 100}%"></i></div>`).join("")}</div>
+      ${venues.slice(0, 4).map((v) => `<div class="row two"><span class="l"><span>${esc(v.name.replace(" Spot", ""))}</span></span><b class="num">${money(v.volume_24h)}</b></div><div class="vbar"><i style="width:${v.volume_24h / vmax * 100}%"></i></div>`).join("")}${(vn.spot_volume_leaves_out || []).length ? `<div class="muted" style="margin-top:8px;font-size:12px" title="${esc(vn.spot_volume_leaves_out.map((x) => x.text).join(" "))}">Not counted: ${esc(andList(vn.spot_volume_leaves_out.map((x) => x.missing === "volume_part" ? `part of ${x.name}` : x.name)))}</div>` : ""}</div>
     <div class="card"><h3>Top gainers <span class="muted">24h</span> <a href="#tokens" data-sortlink="change_24h">More</a></h3>
       ${movers.map((t) => `<div class="row"><span class="l">${icon(t, 20)}<span>${esc(t.symbol)}</span></span><span class="num muted">${price(t.price_usd)}</span>${chg(t.change_24h)}</div>`).join("") || '<div class="empty">Waiting for 24h history</div>'}</div>
     <div class="card"><h3>Canton premium <a href="#premium">More</a></h3>
@@ -879,7 +894,7 @@ function renderVenues() {
   // Rocky's spot and perp books are two rows but one venue
   const venue = (x) => x.id.replace(/_perp$/, ""), uniq = (xs) => new Set(xs.map(venue)).size;
   const total = d.spot_volume_24h_usd || 1, priced = uniq(rows.filter((x) => x.status === "priced"));
-  $("venlead").innerHTML = `We read <b>${priced} of the ${uniq(rows)}</b> Canton venues we know of, live. Their spot volume over 24 hours, as each venue reports it: <b>${money(d.spot_volume_24h_usd)}</b> (OneSwap and Silvana publish none${rows.some((x) => x.volume_scope) ? "; Tradecraft's covers its V4 pools only" : ""}${rows.some((x) => x.id === "kora" && x.status === "priced" && x.volume_24h_usd == null) ? "; Kora's is not counted yet" : ""}) plus ${money(d.perp_volume_24h_usd)} of perps.`;
+  $("venlead").innerHTML = `We read <b>${priced} of the ${uniq(rows)}</b> Canton venues we know of, live. Their spot volume over 24 hours, as each venue reports it: <b>${money(d.spot_volume_24h_usd)}</b>, plus ${money(d.perp_volume_24h_usd)} of perps. ${gapLine(d.spot_volume_leaves_out || [], "Not in the spot figure:")} ${gapLine(gapsOf("perps"), "Not in the perps figure:")}`;
   $("venbar").innerHTML = `<p class="sub" style="margin:0 0 8px">Spot volume, last 24 hours, as each venue reports it.${spot.some((x) => x.status !== "priced") ? " Grey: volume we see but cannot price." : ""}</p>
     <div class="vbar">${spot.map((x) => `<i class="${x.status === "priced" ? "" : "off"}" style="width:${x.volume_24h_usd / total * 100}%;${x.status === "priced" ? "background:" + (VC[x.id] || "var(--text-3)") : ""}" title="${esc(x.name)} ${money(x.volume_24h_usd)}"></i>`).join("")}</div>
     <div class="vbarkey">${spot.map((x) => `<span>${x.status === "priced" ? `<i style="background:${VC[x.id]}"></i>` : `<i class="off" style="background:var(--line-2)"></i>`}${esc(x.name)} ${x.volume_24h_usd / total < 0.005 ? "<1" : Math.round(x.volume_24h_usd / total * 100)}%</span>`).join("")}</div>`;
@@ -887,7 +902,7 @@ function renderVenues() {
   const sorted = [...rows].sort((a, b) => (order[a.status] - order[b.status]) || ((b.volume_24h_usd || 0) - (a.volume_24h_usd || 0)));
   $("ventable").innerHTML = `<thead><tr><th class="l">Venue</th><th class="l hide-sm">Type</th><th>Volume (24h)</th><th class="l">Data</th><th class="l hide-sm">What we read</th></tr></thead><tbody>` +
     sorted.map((x) => `<tr><td class="l">${VP[x.id] && x.status !== "down" ? `<a class="plain" href="venues/${VP[x.id]}/">` : ""}<b>${esc(x.name)}</b>${VP[x.id] && x.status !== "down" ? "</a>" : ""}</td><td class="l hide-sm muted">${esc(x.kind)}</td>
-      <td class="num">${x.volume_24h_usd == null ? "–" : money(x.volume_24h_usd)}${x.volume_scope && x.volume_24h_usd != null ? `<br><span class="muted" style="font-size:12px;white-space:nowrap">${esc(x.volume_scope)}</span>` : ""}</td><td class="l"><span class="vst ${x.status}">${VST[x.status] || esc(x.status)}</span></td><td class="l note hide-sm">${x.status === "down" ? downNote(x.id) + " " : ""}${esc(x.status === "down" ? "" : x.note)}</td></tr>`).join("") + "</tbody>";
+      <td class="num">${x.volume_24h_usd == null ? "–" : money(x.volume_24h_usd)}${x.volume_scope && x.volume_24h_usd != null ? `<br><span class="muted" style="font-size:12px;white-space:nowrap">${esc(x.volume_scope)}</span>` : ""}${x.volume_partial ? `<br><span class="muted" style="font-size:12px;white-space:nowrap" title="${esc((x.volume_missing_markets || []).join(", "))}">${(x.volume_missing_markets || []).length ? `without ${x.volume_missing_markets.length} market${x.volume_missing_markets.length === 1 ? "" : "s"}` : "some markets missing"}</span>` : ""}</td><td class="l"><span class="vst ${x.status}">${VST[x.status] || esc(x.status)}</span></td><td class="l note hide-sm">${x.status === "down" ? downNote(x.id) + " " : ""}${esc(x.status === "down" ? "" : x.note)}</td></tr>`).join("") + "</tbody>";
 }
 
 /* ---------- perps ---------- */
@@ -933,14 +948,18 @@ function lineChart(id, pts, fmt, opts = {}) {
   const x = (t) => L + (t - xs[0]) / (xs[xs.length - 1] - xs[0] || 1) * (W - L - R), y = (v) => T + (hi - v) / (hi - lo) * (H - T - B);
   const up = ys[ys.length - 1] >= ys[0], col = opts.color || (up ? "var(--up)" : "var(--down)");
   const gaps = xs.slice(1).map((t, i) => t - xs[i]).sort((a, b) => a - b), med = gaps[gaps.length >> 1] || 1;
-  const path = pts.map((p, i) => `${i && p[0] - pts[i - 1][0] <= 3 * med ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  // time with no reading is left blank, line and fill both: a line across it would draw figures nobody read
+  const segs = []; pts.forEach((p, i) => { if (!i || p[0] - pts[i - 1][0] > 3 * med) segs.push([]); segs[segs.length - 1].push(p); });
+  const at = (p) => `${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`;
+  const path = segs.map((g) => "M" + g.map(at).join("L") + (g.length === 1 ? "h0.01" : "")).join("");
+  const area = segs.filter((g) => g.length > 1).map((g) => `M${g.map(at).join("L")}L${x(g[g.length - 1][0]).toFixed(1)},${H - B}L${x(g[0][0]).toFixed(1)},${H - B}Z`).join("");
   let g = "";
   for (let v = Math.ceil(lo / gstep) * gstep; v <= hi + 1e-9; v += gstep) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${W - R + 8}" y="${y(v)}" dominant-baseline="central">${fmt(Math.abs(v) < gstep / 1e6 ? 0 : v)}</text>`;
   if (opts.zero) g += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--text-3)" stroke-dasharray="3 4"/>`;
   const span = xs[xs.length - 1] - xs[0], days = span > 2 * 86400000;
   let prevLab = "";  // a date said once (a short span gave "29 Nov, 29 Nov")
   for (let i = 0; i <= 4; i++) { const t = xs[0] + span * i / 4, lab = new Date(t).toLocaleString("en-GB", days ? { day: "numeric", month: "short", timeZone: "UTC" } : { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }); if (lab === prevLab) continue; prevLab = lab; g += `<text x="${x(t)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${lab}</text>`; }
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img">${g}<path d="${path}L${x(xs[xs.length - 1])},${H - B}L${x(xs[0])},${H - B}Z" fill="${col}" opacity=".08"/><path d="${path}" fill="none" stroke="${col}" stroke-width="2"/><line class="cur" stroke="var(--text-3)" y1="${T}" y2="${H - B}" style="display:none"/><circle class="curd" r="4" fill="${col}" style="display:none"/></svg><div class="tip" style="display:none"></div>`;
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img">${g}<path d="${area}" fill="${col}" opacity=".08"/><path d="${path}" fill="none" stroke="${col}" stroke-width="2" stroke-linecap="round"/><line class="cur" stroke="var(--text-3)" y1="${T}" y2="${H - B}" style="display:none"/><circle class="curd" r="4" fill="${col}" style="display:none"/></svg><div class="tip" style="display:none"></div>`;
   const svg = el.querySelector("svg"), tip = el.querySelector(".tip"), cur = el.querySelector(".cur"), dot = el.querySelector(".curd");
   svg.addEventListener("mousemove", (e) => {
     const r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width;
@@ -994,7 +1013,7 @@ function renderCC(view) {
   view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a>
     <div class="tvhead">${icon({ symbol: "CC", image: s.cc_image }, 36)}<h1>CC</h1><span class="vchip">Canton Coin</span></div>
     <div class="tvprice"><span class="big num">${price(s.cc_usd)}</span>${chg(s.cc_change_24h)}<span class="muted">24h</span></div>
-    <p class="sub" style="margin:4px 0 0">On Canton DEXes: every CC/USDCx pool and the CC order books of Temple (in USDC), Kora, Rocky and Edel, weighted by what each can trade within 1% of its own price. Global markets: ${price(s.cc_global_usd)}.</p>
+    <p class="sub" style="margin:4px 0 0">On Canton DEXes: every CC/USDCx pool and the CC order books of Temple (in USDC), Kora, Rocky and Edel, weighted by what each can trade within 1% of its own price. Global markets: ${price(s.cc_global_usd)}. ${gapLine(gapsFor("CC", "prices", "volume"), "Not in the figures on this page:")}</p>
     <div class="stats six">
       <div class="stat"><div class="k">7d change</div><div class="v">${ch7 == null ? `<span class="muted" title="no price 7 days ago">–</span>` : chg(ch7)}</div></div>
       <div class="stat" title="Dollars that trade within 1% of the price on every CC/USDCx market, bids and asks together"><div class="k">Depth ±1%</div><div class="v num">${s.cc_depth_1pct_usd == null ? "–" : money(s.cc_depth_1pct_usd)}</div></div>
@@ -1045,7 +1064,7 @@ function renderToken() {
   view.innerHTML = `<a class="tvback" href="#tokens">← All tokens</a>
     <div class="tvhead">${icon(t, 36)}<h1>${esc(t.symbol)}</h1><span class="venuechips">${chips(t)}</span></div>
     <div class="tvprice"><span class="big num">${price(t.price_usd)}</span>${t.change_24h == null ? `<span class="muted" title="${esc(noChange(t))}">–</span>` : chg(t.change_24h)}<span class="muted">24h${t.change_24h == null ? `, ${esc(noChange(t))}` : ""}</span></div>
-    <p class="sub" style="margin:4px 0 0">Canton price: every venue that trades it, weighted by what each can trade within 1% of its own price; a pool against a token other than CC counts at that token's price, weighted by the thinner of the two markets.${key === "USDCX" ? " USDCx is the dollar side of every CC/USDCx market: the CC order books of Temple (in USDC, the same dollar), Kora, Rocky and Edel are compared in Execution, not listed here." : ""}</p>
+    <p class="sub" style="margin:4px 0 0">Canton price: every venue that trades it, weighted by what each can trade within 1% of its own price; a pool against a token other than CC counts at that token's price, weighted by the thinner of the two markets.${(() => { const g = gapsFor(key, "prices", "volume"); return g.length ? " " + gapLine(g, "Not in the figures on this page:") : ""; })()}${key === "USDCX" ? " USDCx is the dollar side of every CC/USDCx market: the CC order books of Temple (in USDC, the same dollar), Kora, Rocky and Edel are compared in Execution, not listed here." : ""}</p>
     <div class="stats${hasPools ? " six" : ""}">
       <div class="stat"><div class="k">7d change</div><div class="v">${t.change_7d == null ? `<span class="muted" title="no price 7 days ago">–</span>` : chg(t.change_7d)}</div></div>
       <div class="stat" title="Dollars that trade within 1% of the market price, bids and asks together, on every venue that trades it"><div class="k">Depth ±1%</div><div class="v num">${money(t.depth_1pct_usd ?? t.liquidity_usd)}</div></div>
@@ -1161,6 +1180,9 @@ function renderExecution() {
   const none = "no venue within 10% of the market";
   $("verdict").innerHTML = segs.length === 1 ? (segs[0].v ? `${flow}: ${vn(segs[0].v)} fills better at every size from ${usdSize(rows[0].size_usd)} to ${usdSize(rows[rows.length - 1].size_usd)}.` : `${flow}: ${none} at any size from ${usdSize(rows[0].size_usd)} to ${usdSize(rows[rows.length - 1].size_usd)}.`)
     : `${flow}: ` + segs.map((g) => `${g.v ? vn(g.v) : none} at ${span(g)}`).join(", ") + ".";
+  // a venue we could not read may fill better than the one named: said in the verdict itself
+  const out = gapsFor(pair.token || pair.key.split(":")[0], "prices");
+  if (out.length) $("verdict").innerHTML += ` <span class="muted">${gapLine(out, "Not in this comparison:")}</span>`;
   // every size the ladder asks about: a size no venue fills has no row, and still shows, as a no fill
   const sizes = [...new Set([...(D.execution.sizes_usd || []), ...rows.map((r) => r.size_usd)])].sort((a, b) => a - b);
   drawExec(pair, rows, xs, sizes);

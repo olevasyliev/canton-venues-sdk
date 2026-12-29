@@ -142,7 +142,7 @@ def test_a_quote_says_how_old_its_prices_are_and_warns_when_stale(ms, tmp_path, 
     assert q["best_venue"] and 2990 <= q["age_s"] <= 3100 and q["stale"] is True
     assert q["warning"] == ("These prices are 50 minutes old and the collector has not refreshed them; "
                             "do not read them as live.")
-    assert list(q)[-3:] == ["age_s", "stale", "warning"]  # new fields last
+    assert list(q)[-4:] == ["age_s", "stale", "not_read", "warning"]  # new fields last
 
     _write_api(ms, tmp_path, monkeypatch, int(time.time()) - 60)
     q = quote("CC", "USDCx", amount=1000)
@@ -169,7 +169,9 @@ def test_every_answer_with_as_of_carries_age_and_stale(ms, tmp_path, monkeypatch
     }
     for name, a in answers.items():
         assert a["as_of"] == t and 1190 <= a["age_s"] <= 1300 and a["stale"] is True, name
-        assert list(a)[-2:] == ["age_s", "stale"], name
+        # what it leaves out and a sentence to pass on, from 29 Dec 2026, in every answer
+        assert list(a)[-4:] == ["age_s", "stale", "not_read", "warning"], name
+        assert a["not_read"] == [] and "20 minutes old" in a["warning"], name
     sale = _fn(ms, "exit_cost")("CC", amount_usd=100)["this_sale"]
     assert sale["warning"].startswith("These prices are 20 minutes old")
 

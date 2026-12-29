@@ -1163,7 +1163,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         s7 = seven_days(slug, ctx)
         depth = ctx["depth"].get(rid)
         ranked = ctx["depth_ranked"]
-        d_rank = ranked.index(rid) + 1 if rid in ranked else None
+        d_rank = ranked.index(rid) + 1 if rid in ranked and not f.get("price_gap") else None
         kinds = []
         if books:
             kinds.append(f"{len(books)} book{'' if len(books) == 1 else 's'}")
@@ -1222,7 +1222,9 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         share = f.get("spot_share")
         if share:
             tiles.append(_tile("Share of spot volume, 24h", e(pct(share)),
-                               e(f"#{f['spot_rank']} of {f['spot_n']} with a 24h figure")))
+                               e(f"#{f['spot_rank']} of {f['spot_n']} with a 24h figure") if f.get("spot_rank") else ""))
+        elif f.get("share_unknown"):  # a rival not read now may hold most of the total
+            tiles.append(_tile("Share of spot volume, 24h", "unknown", e(f["share_unknown"]), True))
         else:
             tiles.append(_tile("Share of spot volume, 24h", "none", "no 24h figure", True))
         out.append(f'<div class="stats ovstats">{"".join(tiles)}</div>')

@@ -1698,7 +1698,7 @@ def test_a_venue_whose_feed_stood_still_keeps_its_page_marked_not_read(tmp_path)
     stale = T - 28 * DAY
     vp.build(tmp_path, _pp_down(d, stale), T + 3600, cards=False)
     page = path.read_text()
-    assert _state(page) == {"live": False, "not_read": True, "zero_volume": False}
+    assert _state(page) == {"live": False, "not_read": True, "zero_volume": False, "gaps": ""}
     head = page.split("<main", 1)[1].split("<section", 1)[0]
     assert '<span class="vst down">Not read</span>' in head and 'class="vbig' not in head  # no hero figure
     assert ("Pool Party&#x27;s public feed has stood still since 9 Sep 2026, 13:43 UTC, so we are not reading it. "

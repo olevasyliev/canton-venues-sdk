@@ -57,6 +57,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Context, Decimal
 from pathlib import Path
 
+import gaps
+
 log = logging.getLogger("selfcheck")
 
 STATE_FILE = "selfcheck.json"
@@ -92,8 +94,8 @@ ABSENCES = {
     # xpost.weekly (``shares[:4]``) and channel.weekly_post (``[:4]``) name the four largest venues and
     # link the week's page, which names every venue: an X post has 280 characters
     "post_top": 4,
-    # channel.weekly_post names no left-out venue (the page it links does); the X draft names them
-    "channel_names_left_out": False,
+    # the channel's post names every left-out venue, as the X draft does (since 29 Dec 2026)
+    "channel_names_left_out": True,
     # a venue with no volume reading at all (venues.json volume null, no midnight reading: OneSwap,
     # which publishes none) has no row in the ledger or on the card, and no line saying so
     "no_volume": "publishes no volume",
@@ -242,11 +244,15 @@ ZERO_VOLUME = re.compile(r'<div class="k">[^<]*[Vv]olume[^<]*</div><div class="v
                          r'|<dt>24h volume</dt><dd>\$0\.00</dd>')
 
 
+GAP_NOTE = re.compile(r'<p class="vcap gapnote">([^<]*)</p>')  # venue_pages.gaps_html
+
+
 def page_state(page: str) -> dict:
     """What a venue page says of the venue's state: a "Live" chip, the "Not read" mark, a 24h volume of
     $0.00 (a tile or a card)."""
     return {"live": bool(LIVE_CHIP.search(page)), "not_read": 'id="notread"' in page,
-            "zero_volume": bool(ZERO_VOLUME.search(page))}
+            "zero_volume": bool(ZERO_VOLUME.search(page)),
+            "gaps": html.unescape(x.group(1)) if (x := GAP_NOTE.search(page)) else ""}
 
 
 OVDATA = re.compile(r'<script type="application/json" id="ovdata">(.*?)</script>', re.S)
@@ -1063,6 +1069,10 @@ def check_overview(s: dict) -> Result:
                 r.add(f"overview:volume_24h:{slug}", f"{name}'s 24h volume in its Overview", a,
                       f"{b}, its row in the venue table of the same tick", where)
             share = want / total if want and total else None
+            # no share and no place while a venue not read may hold more than it (gaps.hides, as the pages do)
+            hidden = gaps.hides((s.get("venues") or {}).get("not_read"), rid, "volume", t, want)
+            if hidden:
+                share = None
             shares[slug] = sp.get("share")
             if not _same(sp.get("share"), share, 1e-9, 1e-9):
                 r.add(f"overview:share:{slug}", f"{name}'s share of spot volume in its Overview",
@@ -1070,7 +1080,7 @@ def check_overview(s: dict) -> Result:
                       "nothing" if share is None else f"{share:.2%}, its 24h volume over the spot total",
                       where)
             if want and spot_vals:
-                rank = 1 + sum(x >= want for i, x in spot_vals.items() if i != rid)
+                rank = None if hidden else 1 + sum(x >= want for i, x in spot_vals.items() if i != rid)
                 if (sp.get("share_rank"), sp.get("share_n")) != (rank, len(spot_vals)):
                     r.add(f"overview:share_rank:{slug}", f"{name}'s rank by spot volume in its Overview",
                           f"#{sp.get('share_rank')} of {sp.get('share_n')}", f"#{rank} of {len(spot_vals)}", where)
@@ -2023,8 +2033,76 @@ def check_collector(s: dict) -> Result:
                 r.add(f"collector:volume_partial:{x.get('id')}", f"{x.get('name')}'s 24h volume",
                       f"{money(x.get('volume_24h_usd'))}, without {miss}", "every market it lists",
                       "api/v1/venues.json volume_partial", hold_s=COLLECTOR_HOLD_S)
+    _gaps_said(s, sm, r)
     r.count("fields", 4)
     return r
+
+
+# the files whose figures compare or add up venues: each says what it leaves out (gaps.py)
+GAP_FILES = ("venues", "tokens", "execution", "premium", "pools", "exit", "lp")
+
+
+def _gaps_said(s: dict, sm: dict, r: Result) -> None:
+    """Every venue, volume or book the collector did not read is named in ``not_read``, in every file and on
+    every venue page written this tick (F, 29 Dec 2026: what we could not read is always said, no figure
+    passes for whole). Worked out here from the raw fields, not from the list itself."""
+    said = sm.get("not_read")
+    hold = {"hold_s": COLLECTOR_HOLD_S}
+    if not isinstance(said, list):
+        r.add("collector:not_read:absent", "The list of what the figures leave out", "not in summary.json", "there every tick",
+              "api/v1/summary.json not_read", **hold)
+        return
+    have = {(x.get("venue"), x.get("missing")) for x in said}
+    rows = (s.get("venues") or {}).get("venues") or [] if isinstance(s.get("venues"), dict) else []
+    want: dict[tuple, str] = {}
+    for x in rows:
+        v, name = x.get("id"), x.get("name")
+        if x.get("status") == "down":
+            if not (v == "rocky_perp" and ("rocky", "all") in have):
+                want[(v, "all")] = f"{name} was not read"
+        elif x.get("status") in ("priced", "volume") and x.get("kind") != "Perpetuals":
+            if x.get("volume_24h_usd") is None and v not in gaps.NO_VOLUME:
+                want[(v, "volume")] = f"{name}'s 24h volume was not read"
+            elif x.get("volume_partial") or x.get("volume_scope"):
+                want[(v, "volume_part")] = f"{name}'s 24h volume is without some markets"
+            if v == "temple" and sm.get("temple_priced") is False and not sm.get("temple_cc_book"):
+                want[(v, "books")] = f"{name}'s order books were not read"
+            elif v == "temple" and sm.get("temple_unread"):
+                want[(v, "markets")] = f"some of {name}'s order books were not read"
+    if _t(s.get("venues")) == _t(sm):
+        for key, what in want.items():
+            if key not in have:
+                r.add(f"collector:not_read:{key[0]}:{key[1]}", what, "not said", "named in what the figures leave out",
+                      "api/v1/summary.json not_read", **hold)
+    for name in GAP_FILES:
+        doc = s.get(name)
+        if not isinstance(doc, dict) or _t(doc) != _t(sm):
+            continue
+        r.count("files_say_gaps")
+        there = {(x.get("venue"), x.get("missing")) for x in doc.get("not_read") or []}
+        lost = [x for x in said if "perps" != "".join(x.get("affects") or [])
+                and (name in ("venues", "tokens") or "prices" in (x.get("affects") or []))
+                and (x.get("venue"), x.get("missing")) not in there]
+        if lost or "not_read" not in doc:
+            r.add(f"collector:not_read:file:{name}", f"{name}.json's list of what it leaves out",
+                  "missing" if "not_read" not in doc else f"without {', '.join(x.get('short', '') for x in lost)}",
+                  "the same list as summary.json", f"api/v1/{name}.json not_read", **hold)
+    slug_of = {i: v["slug"] for v in gaps_venues() for i in v["rows"]}
+    spot = {slug_of.get(x.get("id")) for x in rows if x.get("kind") != "Perpetuals" and x.get("status") != "down"}
+    for slug, st in (s.get("page_state") or {}).items():
+        if slug not in spot or (s.get("page_mtime") or {}).get(slug, 0) < (_t(sm) or 0) or not st:
+            continue  # a page kept from an earlier tick says what held then
+        r.count("pages_say_gaps")
+        lost = [x["name"] for x in said if x.get("name") and slug_of.get(x.get("venue")) != slug
+                and {"prices", "volume"} & set(x.get("affects") or []) and x["name"] not in (st.get("gaps") or "")]
+        if lost:
+            r.add(f"collector:not_read:page:{slug}", f"The {slug} page", f"does not say {', '.join(lost)} is left out",
+                  "named under its headline", f"/venues/{slug}/", **hold)
+
+
+def gaps_venues() -> list[dict]:
+    from venue_pages import VENUES  # the list of pages only
+    return VENUES
 
 
 # === running =====================================================================================

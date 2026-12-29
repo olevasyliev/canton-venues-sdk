@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
+import gaps
 import model
 import venue_overview
 
@@ -111,7 +112,9 @@ CAVEATS = {
                "before). USDC counts as USDCx, the same dollar, while the two trade within 1% of each other; what a "
                "sale there pays is USDC.",
                "Temple's CC/USDC book is in every CC/USDCx comparison and in the CC price (weighted by "
-               "its depth), not in the token list."],
+               "its depth), not in the token list.",
+               "Temple's volume counts a trade once it has settled, so the last hours can still rise when "
+               "settlement runs late; a finished day is read again for three days."],
     "rocky": ["Taker fee 0.025% is the rate in Rocky's own example on its homepage; it publishes no fee "
               "schedule. No network fee per trade: Rocky settles from your deposited balance in 5-second "
               "batches, by its docs; Rocky has not confirmed it to us.",
@@ -620,6 +623,10 @@ def facts(data: dict) -> dict[str, dict]:
 
     # how many venues the rankings span: every venue we track that is read live this tick
     tracked_n = sum(1 for v in VENUES if (rows.get(v["rows"][0]) or {}).get("status") in LIVE)
+    # what this tick could not read (gaps.py): said on every page it bears on, and no place, share or "largest"
+    # is claimed that a venue not read may hold
+    not_read, read_t = data["venues"].get("not_read") or [], data["venues"].get("t") or time.time()
+    book_venues = {i for i, r in rows.items() if "order book" in r["kind"].lower()}
     out = {}
     for v in VENUES:
         try:  # one venue's odd value leaves that venue out, not every page (a perp's null quote, 2026-10-14)
@@ -640,8 +647,13 @@ def facts(data: dict) -> dict[str, dict]:
                 f["spot_rank"], f["spot_n"] = _rank(spot_vol, i)
                 f["spot_share"] = (main["volume_24h_usd"] / spot_total
                                    if main["volume_24h_usd"] and spot_total else None)
+                if hidden := gaps.hides(not_read, i, "volume", read_t, main["volume_24h_usd"]):
+                    f["spot_rank"] = f["spot_share"] = None
+                    f["share_unknown"] = gaps.listed([x["short"] for x in hidden], 2)
                 f["kind_label"] = KIND_SHORT.get(main["kind"], main["kind"].lower())
                 f["kind_rank"], f["kind_n"] = _rank(kind_vol.get(main["kind"], {}), i)
+                if hidden:
+                    f["kind_rank"] = None
                 if main["volume_24h_usd"]:
                     f["method"].append(volume_method(i, v["name"], cc_usd, main.get("volume_scope")))
             if main.get("order_rules"):  # Kora's taker delay and order caps, read every tick (4 Dec 2026)
@@ -663,6 +675,8 @@ def facts(data: dict) -> dict[str, dict]:
                 f["perp_markets"] = perp_mkts.get(perp_id, [])
                 counts = {k: len(x) for k, x in perp_mkts.items()}
                 f["perp_mkt_rank"], f["perp_mkt_n"] = _rank(counts, perp_id)
+                if gaps.hides(not_read, perp_id, "perps", read_t):
+                    f["perp_rank"] = f["perp_mkt_rank"] = None
                 oi = [m["open_interest_usd"] for m in f["perp_markets"] if m["open_interest_usd"] is not None]
                 f["open_interest"] = sum(oi) if oi else None
                 # a perps book's dollars within 1% of mid, its deepest market trading $1K+ a day (thin
@@ -730,6 +744,12 @@ def facts(data: dict) -> dict[str, dict]:
                            for k, t in tally.items() if i in t}
             f["leads"] = _leads(f, i, perp_id, name_of, rows, llama, spot_vol, kind_vol.get(main["kind"], {}),
                                 perp_vol, tvl, tok_count, pool_count, live_mkts, tokens, pools, unpriced)
+            f["leads"] = [x for x in f["leads"] if not _lead_hidden(x, not_read, ids, read_t, book_venues)]
+            here = {"prices", "volume"} if main["kind"] != "Perpetuals" else set()
+            f["price_gap"] = bool(gaps.hides(not_read, i, "prices", read_t))
+            f["own_gaps"] = [x for x in not_read if x["venue"] in ids and x["missing"] != "all"]
+            f["other_gaps"] = [x for x in gaps.of(not_read, *here, *(["perps"] if perp_id else []))
+                               if x["venue"] not in ids]
             f["series"] = venue_series(v["slug"], f, data.get("history") or {})
             f["near"] = _near(f, i, perp_id, spot_vol, kind_vol.get(main["kind"], {}), perp_vol, tvl,
                               tok_count, pool_count, live_mkts, name_of)
@@ -737,6 +757,27 @@ def facts(data: dict) -> dict[str, dict]:
         except Exception:  # noqa: BLE001
             log.exception("venue %s left out of this build", v["slug"])
     return out
+
+
+LEADS_ON = {"spot_volume": "volume", "kind_volume": "volume", "pair_volume": "volume",
+            "perp_volume": "perps", "perp_markets": "perps"}  # what each lead compares; the rest: prices
+POOL_LEADS = {"tvl", "pool_count", "largest_pool", "pool_tvl", "pair_volume", "pair_apr"}
+
+
+def _lead_hidden(lead: dict, not_read: list[dict], ids: list[str], now: float, book_venues: set) -> bool:
+    """Whether a venue not read this tick may hold the place ``lead`` claims (gaps.hides). A venue with no
+    pools hides no claim about pools; one book left out hides only the claims about its own token."""
+    rule, title = lead["rule"], lead["title"]
+    what = LEADS_ON.get(rule, "prices")
+    value = lead.get("value") if rule in ("spot_volume", "kind_volume") else None
+    if any(x for x in gaps.hides(not_read, ids[0] if what != "perps" else ids[-1], what, now, value)
+           if x["venue"] not in ids and not (rule in POOL_LEADS and x["venue"] in book_venues)):
+        return True
+    if rule not in ("token_depth", "unique_token", "best_quote"):
+        return False
+    words = {w.upper() for w in title.split()}
+    return any(gaps.base(s) in words for x in not_read if x["missing"] == "markets" and x["venue"] not in ids
+               for s in x.get("markets") or ())
 
 
 def _lead(values: dict[str, float], key: str, margin: float = LEAD_MARGIN):
@@ -1144,6 +1185,15 @@ def lead_html(f: dict, head: dict) -> str:
     fig = f'<span class="vbig num">{e(big)}</span>' if big else ""
     cap = f'<p class="vcap">{e(head["cap"])}.</p>' if head.get("cap") else ""
     return f'<div class="vfig">{fig}{line}</div>{cap}' if (fig or line) else cap
+
+
+def gaps_html(f: dict) -> str:
+    """What this page's figures leave out, right under its lead: the venue's own missing parts in full, then
+    the venues it is not compared with."""
+    own = " ".join(x["text"] for x in f.get("own_gaps") or [])
+    rest = gaps.line(f.get("other_gaps") or [], "Not in the comparisons on this page:")
+    text = " ".join(x for x in (own, rest) if x)
+    return f'<p class="vcap gapnote">{e(text)}</p>' if text else ""
 
 
 def names_text(names: list[str], shown: int = 4) -> str:
@@ -1918,16 +1968,32 @@ def book_label(symbol: str) -> str:
 
 
 
-def spark_svg(vals: list[float], w: int = 136, h: int = 44) -> str:
-    """The dashboard's 7-day sparkline, drawn here: green when the last point is at or above the first."""
+def by_day(pts: list, days: int = 30) -> list[float | None]:
+    """The last ``days`` days of a daily series ([ms, value]), None for a day with no figure."""
+    have = {int(t) // 86_400_000: v for t, v in pts}
+    last = max(have, default=0)
+    vals = [have.get(d) for d in range(last - days + 1, last + 1)]
+    return vals[next((n for n, v in enumerate(vals) if v is not None), len(vals)):]
+
+
+def spark_svg(line: list[float | None], w: int = 136, h: int = 44) -> str:
+    """The dashboard's 7-day sparkline, drawn here: green when the last point is at or above the first. A
+    None is a day with no figure: the line breaks there."""
+    vals = [v for v in line if v is not None]
     if len(vals) < 7:  # an empty box of the same size keeps every row the same height
         return f'<svg class="spark" width="{w}" height="{h}" aria-hidden="true"></svg>'
     lo, hi = min(vals), max(vals)
     span = hi - lo or 1
-    pts = " ".join(f"{n / (len(vals) - 1) * w:.1f},{h - 3 - (v - lo) / span * (h - 6):.1f}" for n, v in enumerate(vals))
+    runs: list[list[str]] = [[]]
+    for n, v in enumerate(line):
+        if v is None:
+            runs.append([])
+        else:
+            runs[-1].append(f"{n / (len(line) - 1) * w:.1f},{h - 3 - (v - lo) / span * (h - 6):.1f}")
     col = "var(--up)" if vals[-1] >= vals[0] else "var(--down)"
-    return (f'<svg class="spark" width="{w}" height="{h}" viewBox="0 0 {w} {h}" aria-hidden="true"><polyline '
-            f'points="{pts}" fill="none" stroke="{col}" stroke-width="1.5" stroke-linejoin="round"/></svg>')
+    return (f'<svg class="spark" width="{w}" height="{h}" viewBox="0 0 {w} {h}" aria-hidden="true">'
+            + "".join(f'<polyline points="{" ".join(r)}" fill="none" stroke="{col}" stroke-width="1.5" '
+                      'stroke-linejoin="round"/>' for r in runs if r) + "</svg>")
 
 
 def charts_html(f: dict) -> tuple[str, str]:
@@ -1935,7 +2001,12 @@ def charts_html(f: dict) -> tuple[str, str]:
     series = f.get("series") or []
     if not series:
         return "", ""
-    panels = "".join(f'<div class="panel"><h3>{e(s["title"])}</h3><p class="sub">{e(s["sub"])}</p>'
+    def blank(s):  # the same rule the chart breaks its line by
+        ts = [p[0] for p in s["pts"]]
+        steps = sorted(b - a for a, b in zip(ts, ts[1:]))
+        return " Blank: time we have no figure for." if steps and steps[-1] > 3 * steps[len(steps) // 2] else ""
+
+    panels = "".join(f'<div class="panel"><h3>{e(s["title"])}</h3><p class="sub">{e(s["sub"] + blank(s))}</p>'
                      f'<div class="tchart" id="ch{n}"></div></div>' for n, s in enumerate(series))
     data = json.dumps([{"pts": s["pts"], "fmt": s["fmt"]} for s in series],
                       separators=(",", ":")).replace("</", "<\\/")
@@ -1944,9 +2015,6 @@ def charts_html(f: dict) -> tuple[str, str]:
     <div class="charts" style="margin-top:14px">{panels}</div>
   </section>"""
     _, _, _, chart = _site_parts()
-    # the dashboard's chart lifts the pen over a gap, which leaves its area fill a stray triangle; a day
-    # DefiLlama skips is drawn straight across here instead
-    chart = chart.replace("p[0] - pts[i - 1][0] <= 3 * med", "true")
     script = f"""const $ = (id) => document.getElementById(id);
 {chart}
 const SERIES = {data};
@@ -2061,7 +2129,7 @@ def venue_page(f: dict, head: dict, t: int, card_v: int | None = None,
             "Network: volume, liquidity and best execution, refreshed every five minutes.")
     parts = [f"""  <p class="crumbs"><a href="/">Canton Venues</a> / <a href="/venues/">Venues</a> / {e(f['name'])}</p>
   <div class="vhead"><h1>{e(f['name'])}</h1><span class="vchip">{e(f['kind'])}</span><span class="vst {'priced' if f['status'] == 'priced' else ''}">{'Live' if f['status'] in LIVE else 'Unreachable'}</span></div>
-  {lead_html(f, head)}"""]
+  {lead_html(f, head)}{gaps_html(f)}"""]
 
     if overview:
         parts.append(overview[0])
@@ -2107,6 +2175,8 @@ def stats_row(f: dict) -> str:
         st.append(("Spot volume, 24h", "Not counted yet" if f["id"] in VOLUME_NOT_COUNTED else "Not published"))
     if f.get("spot_share"):
         st.append(("Share of spot volume", f"{f['spot_share'] * 100:.1f}%"))
+    elif f.get("share_unknown"):
+        st.append(("Share of spot volume", "Not known now"))
     if f.get("swaps_24h") is not None:
         st.append(("Swaps, 24h", f"{f['swaps_24h']:,}"))
     if f.get("perp_volume") is not None:
@@ -2255,7 +2325,7 @@ def page_facts(data: dict, t: int) -> dict:
 
 
 def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
-               not_read: dict | None = None, depth: dict | None = None) -> str:
+               not_read: dict | None = None, depth: dict | None = None, left_out: list | None = None) -> str:
     """Every venue we track in one table, the dashboard's way: name, type, its best fact, volume,
     liquidity, open interest and a 30-day volume line where a daily record exists; then the venues
     that trade on Canton but publish nothing we can read yet (``COMING``). A venue with a page that is
@@ -2301,7 +2371,7 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
         oi = (money(f["open_interest"]) if f.get("open_interest") else
               '<span class="muted">n/a</span>' if f.get("perp_id") else "")
         daily = next((x for x in f.get("series") or [] if x["kind"] == "daily"), None)
-        spark = spark_svg([p[1] for p in daily["pts"][-30:]] if daily else [])
+        spark = spark_svg(by_day(daily["pts"]) if daily else [])
         rows.append(f'<tr class="click" data-href="{e(s)}/"><td class="l rank num">{n}</td><td class="l">{name}</td>'
                     f'<td class="l hide-sm"><span class="vchip">{e(TYPE_SHORT.get(f["kind"], f["kind"]))}</span></td>'
                     f'<td class="l lead hide-sm">{lead}</td><td class="num">{v24}</td>'
@@ -2329,8 +2399,10 @@ def index_page(all_facts: dict, heads: dict, t: int, card_v: dict | None = None,
               if any(x.get("source") == "defillama" for f in all_facts.values() for x in f.get("series") or [])
               else "")
     coming = ", ".join(COMING)
+    gap = gaps.line(left_out or [], "Not in the figures and rankings here:")
+    gap = f'<p class="gapnote">{e(gap)}</p>' if gap else ""
     body = f"""  <p class="crumbs"><a href="/">Canton Venues</a> / Venues</p>
-  <div class="title" style="padding-top:4px"><h1>Canton venues</h1><p>Every Canton DEX with public market data, live. Sorted by 24h volume; click one for its page, its history and a card to share.</p></div>
+  <div class="title" style="padding-top:4px"><h1>Canton venues</h1><p>Every Canton DEX with public market data, live. Sorted by 24h volume; click one for its page, its history and a card to share.</p>{gap}</div>
   <div class="tablewrap"><table class="vt"><thead><tr><th class="l rank">#</th><th class="l">Venue</th><th class="l hide-sm">Type</th><th class="l hide-sm">Strongest fact</th><th>Volume (24h)</th><th class="hide-sm">Perps (24h)</th><th class="hide-sm">Depth within 1%</th><th class="hide-sm">Open interest</th><th class="hide-sm">Daily volume, 30 days</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>
   <p class="sub" style="margin-top:14px">Strongest fact: a ranking the venue tops by 10% or more, or the trades it prices best after network fees (most of those compared at one size); where it leads nothing, its pools. Markets under {e(money(MIN_LIQUIDITY_USD))} set aside. {e(scope_line(n))}{e(checked)} Volume is spot where the venue has a spot market, as each venue reports it. Depth within 1%: the dollars that trade within 1% of mid on every market of the venue we read, bids and asks added, the figure on its own page (for a perps venue, its deepest perp book among markets trading {e(money(MIN_PERP_TURNOVER_USD))}+ a day). A blank cell: the venue has no such market; n/a: it has one we cannot show.</p>{credit}
   <section class="block">
@@ -2586,7 +2658,9 @@ def build(out: Path, data: dict, t: int, cards: bool = True, look: str = "venue"
             log.exception("venue %s: kept page left as it was", slug)
     if all_facts:
         _write(out / "venues" / "index.html", index_page(all_facts, shown, t, card_v, not_read,
-                                                               (ov_ctx or {}).get("depth")))
+                                                               (ov_ctx or {}).get("depth"),
+                                                               [x for x in data["venues"].get("not_read") or []
+                                                                if x["missing"] != "all"]))
         _write(out / "sitemap.xml", sitemap(all_facts, t))
     if guard is not None:
         guard.save()

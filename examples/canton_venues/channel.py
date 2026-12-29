@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import gaps
 from model import REFERENCES, STABLES, fee_known, idle
 from venue_pages import VENUES
 
@@ -177,6 +178,10 @@ def weekly_post(w: dict | None, now: datetime) -> Post | None:
     parts = [html.escape(f"{v['name']} {s}") for v, s in zip(w["venues"], shown)][:4]
     if parts:
         lines.append(", ".join(parts))
+    if w.get("left_out"):  # named here too, not only on the page: a share of the rest is not a share of Canton
+        out = [v["name"] + (f" ({money(v['known_usd'])} on {v['known_days']} of 7 days)" if v.get("known_usd") else "")
+               for v in w["left_out"]]
+        lines.append(html.escape(f"Not counted, for missing days: {gaps.listed(out, 6)}."))
     lines += ["", f'🔗 <a href="{SITE}/weekly/{w["slug"]}/">The week, day by day</a>']
     return Post("weekly", "\n".join(lines), f"{SITE}/weekly/{w['slug']}/card.png?v={w['t']}")
 

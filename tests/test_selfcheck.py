@@ -24,6 +24,7 @@ SITE = Path(__file__).resolve().parents[1] / "examples" / "canton_venues"
 sys.path.append(str(SITE))
 
 import collect  # noqa: E402
+import gaps  # noqa: E402
 import selfcheck as sc  # noqa: E402
 import volume_ledger as vl  # noqa: E402
 import watchdog as wd  # noqa: E402
@@ -118,7 +119,7 @@ def tick() -> dict:
                   "rows": _rows(CC_ROWS)}
     cbtc_pair = {"key": "CBTC:USD", "kind": "usd", "token": "CBTC", "symbol": "CBTC", "venues": ["kora"],
                  "books": {"kora": {"market": "CBTC-USDCx", "fee": 0.00025}}, "rows": _rows(CBTC_ROWS)}
-    return {
+    out = {
         "summary": {"t": T, "status": "ok", "cc_usd": 0.07348771, "cantex_24h": {"volume_usd": 1074321.85},
                     "cc_24h": {"volume_usd": 2913546.2, "venues": {"temple": 1714056.49, "cantex": 1074285.02,
                                                                    "tradecraft": 97800.88, "kora": 27403.81,
@@ -151,6 +152,12 @@ def tick() -> dict:
         "perps": {"t": T, "markets": []},
         "history": {"t": [T - 300, T], "usd": {"CC": [0.0736, 0.07348771]}},
     }
+    # what the collector says these figures leave out: Pool Party (29 Dec 2026)
+    said = gaps.build(venues, T, since={"poolparty": T - 3600}, stale={})
+    said[0]["last_volume_usd"] = 0.0  # what it traded when last read: hides nobody's place
+    for name in ("summary", *sc.GAP_FILES):
+        out[name]["not_read"] = copy.deepcopy(said)
+    return out
 
 
 def week_files(card_venues=None) -> tuple[dict, dict, dict]:

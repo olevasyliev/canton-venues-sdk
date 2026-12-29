@@ -62,6 +62,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
+import gaps
 import volume_ledger
 from crosscheck import CANTEX, TEMPLE, http_get
 from publish_guard import PublishGuard
@@ -350,6 +351,15 @@ def period(now: int) -> tuple[int, int]:
     return end - DAYS * DAY, end
 
 
+# weeks published with a figure that was wrong, and what was wrong: such a page is drawn again from the days we
+# hold now, and says at the top what it said before (``correct``)
+CORRECTED = {
+    "2026-12-20": ("29 Dec 2026: this page first said $115.4M, with Temple at 90.2% of it. Kora had "
+                   "been left out of the whole week because we missed its figure for one day; that day is now read "
+                   "from Kora's own daily candles, and Kora is counted."),
+}
+
+
 def _date(t: int, year: bool = True) -> str:
     d = datetime.fromtimestamp(t, UTC)
     return f"{d.day} {d:%b %Y}" if year else f"{d.day} {d:%b}"
@@ -535,6 +545,13 @@ def known_text(x: dict) -> str:
     return f"{usd(x['known_usd'])} on {x['known_days']} of {DAYS} days" if x.get("known_usd") else ""
 
 
+def not_counted(w: dict) -> str:
+    """"Not counted: Rocky ($670K on 3 of 7 days) and Pool Party, for missing days." for the card and the
+    channel's post, or "". A venue with no figure on any day is named alone."""
+    out = [x["name"] + (f" ({known_text(x)})" if known_text(x) else "") for x in w.get("left_out") or []]
+    return f"Not counted, for missing days: {gaps.listed(out, 5)}." if out else ""
+
+
 def change_text(w: dict) -> str | None:
     return None if w["change"] is None else f"{w['change'] * 100:+.1f}% on the 7 days before"
 
@@ -602,7 +619,11 @@ def render_card(w: dict, path: Path) -> None:
                  + sum(d.textlength(a + " ", font=nf) + d.textlength(b, font=pf) for a, b in parts))
         if width <= W - 2 * M:
             break
-    x, ys = M, 512 * S
+    # what is not in these figures, on the card itself: it is shared without its page
+    note = not_counted(w)
+    x, ys = M, (500 if note else 512) * S
+    if note:
+        d.text((M, 538 * S), note, font=_fit(d, note, "Regular", 18 * S, W - 2 * M, 11 * S), fill=c["text2"], anchor="lm")
     d.text((x, ys), head, font=pf, fill=c["text2"], anchor="lm")
     x += d.textlength(head, font=pf) + sep
     for a, b in parts:
@@ -642,6 +663,7 @@ PAGE_CSS = """<style>
 .wk ol.earlier { margin: 8px 0 0; padding-left: 18px; color: var(--text-2); }
 .wk ol.earlier li { margin: 3px 0; }
 .wk .fine { color: var(--text-3); font-size: 12px; margin: 10px 0 0; max-width: 80ch; }
+.wk .corrected { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; margin: 12px 0 18px; color: var(--text); max-width: 80ch; }
 @media (max-width: 720px) { .wk .vbig { font-size: 36px; } }
 </style>"""
 
@@ -680,6 +702,9 @@ def notes(w: dict) -> list[str]:
     # a venue counted wholly from our readings gets the fuller line below, not a second short one (Kora was
     # described twice, 1 Dec 2026)
     out = [venue_note(v, w["days"]) for v in w["venues"] if not all(s == "reading" for s in v["src"])]
+    if any(v["slug"] == "temple" and "temple" in v["src"] for v in w["venues"]):
+        out.append("Temple's figure counts a trade once it has settled: a trade that settles late is added to its day "
+                   "for up to three days after.")
     read = [v["name"] for v in w["venues"] if "reading" in v["src"]]
     if read:
         who = read[0] if len(read) == 1 else ", ".join(read[:-1]) + " and " + read[-1]
@@ -732,6 +757,7 @@ def page(w: dict, t: int, permalink: bool, card_v: int, earlier: list[str]) -> s
     alt = f"{label(w)}, {w['range']}: {money(w['total'])}."
     out = [f"{x['name']} ({known_text(x)})" for x in w["left_out"] if known_text(x)]
     aside = f'<p class="fine">Not in these shares, for missing days: {e(", ".join(out))}.</p>' if out else ""
+    fixed = f'\n  <p class="corrected"><b>Correction.</b> {e(CORRECTED[w["slug"]])}</p>' if w["slug"] in CORRECTED else ""
     crumbs = (f'<a href="/">Canton Venues</a> / <a href="/weekly/">This week</a> / {e(w["slug"])}' if permalink
               else '<a href="/">Canton Venues</a> / This week')
     prior = "".join(f'<li><a href="/weekly/{e(s)}/">Seven days to {e(_date(int(datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=UTC).timestamp())))}</a></li>'
@@ -740,7 +766,7 @@ def page(w: dict, t: int, permalink: bool, card_v: int, earlier: list[str]) -> s
   <div class="wk">
   <p class="crumbs">{crumbs}</p>
   <div class="vhead"><h1>Canton trading this week</h1></div>
-  <p class="vcap">{e(w['range'])}: the seven finished UTC days to {e(_date(w['end']))} 00:00 UTC.</p>
+  <p class="vcap">{e(w['range'])}: the seven finished UTC days to {e(_date(w['end']))} 00:00 UTC.</p>{fixed}
   <div class="stats">{"".join(f'<div class="stat"><div class="k">{e(k)}</div><div class="v num">{e(v)}</div></div>' for k, v in stats)}</div>
   <section class="block">
     <h2>Share this week</h2>
@@ -830,6 +856,29 @@ def build(out: Path, hist: dict, now: int, guard: PublishGuard | None = None,
     return w
 
 
+def correct(out: Path, hist: dict, now: int, days_cache: dict) -> list[str]:
+    """Draw each ``CORRECTED`` week's kept page and card again from the days we hold now, once: a page that
+    already says so, or a week we no longer hold every day of, is left alone. The slugs drawn."""
+    done, root = [], out / "weekly"
+    for slug, text in CORRECTED.items():
+        kept = root / slug / "index.html"
+        if not kept.exists() or e(text) in kept.read_text():
+            continue
+        end = int(datetime.strptime(slug, "%Y-%m-%d").replace(tzinfo=UTC).timestamp()) + DAY
+        w = week(hist, end + FINAL_AFTER_S + 3600, days_cache)  # any later hour of that day: the same seven days
+        if not w or w["slug"] != slug or w["pending"]:
+            log.warning("weekly %s: not corrected, its days are not all held", slug)
+            continue
+        render_card(w, kept.with_name("card.png"))
+        earlier = sorted((p.name for p in root.iterdir() if p.is_dir() and p.name < slug
+                          and (p / "index.html").exists()), reverse=True)
+        _write(kept, page(w, now, True, now, earlier))
+        log.info("weekly %s corrected: %s, %s", slug, money(w["total"]),
+                 ", ".join(f"{v['name']} {s}" for v, s in zip(w["venues"], shares(w))))
+        done.append(slug)
+    return done
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--api", type=Path, required=True, help="directory holding venue_history.json, history.json")
@@ -866,6 +915,7 @@ def main() -> None:
     except Exception:  # the weekly card does not wait on the ledger
         log.exception("volume ledger")
     build(args.out, hist, now, PublishGuard(args.out / "weekly" / "published.json"), cache)
+    correct(args.out, hist, now, cache)
 
 
 if __name__ == "__main__":

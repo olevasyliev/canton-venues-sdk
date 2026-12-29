@@ -50,6 +50,8 @@ def reading(pools: dict, tokens: list[dict], fees: dict) -> dict:
             "books": pools.get("books") or {}, "other_pools": pools.get("other_pools") or [],
             "cl_pools": pools.get("cl_pools") or [],  # Tradecraft's V7 pools, from 26 Dec 2026
             "not_trading": pools.get("not_trading") or [],
+            # the venues and books this reading holds nothing of because they could not be read, from 29 Dec 2026
+            "not_read": [{k: x.get(k) for k in ("venue", "name", "missing", "markets", "short", "text")} for x in pools.get("not_read") or []],
             # each token: symbol, dollar price, then (from 4 Dec 2026) its 24h volume and registry supply,
             # so turnover can be read back over 7 and 30 days; readers take [0] and [1] only
             "tokens": {x["key"]: [x["symbol"], x.get("price_usd"), x.get("volume_24h_usd"), x.get("supply")]

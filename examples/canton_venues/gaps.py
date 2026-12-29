@@ -1,0 +1,169 @@
+"""What a tick's figures leave out, in one list every output shows.
+
+A venue that stops answering, a feed that stands still, a volume figure a venue does not give: the figure
+beside it is then smaller, or a rival looks best, without being so. The rule (29 Dec 2026): whatever we could
+not read is said next to the figure it is missing from, and nothing is ever filled in for it. Until then the
+collector knew all of it (``down_since``, ``optional_down``, ``stale_feeds``, ``volume_partial``) and a reader
+of the home page, best execution or an agent's answer mostly did not.
+
+``build`` makes the list once a tick; it goes into the API files as ``not_read`` and from there to the home
+page, the venue pages and the MCP server. Each entry::
+
+    {"venue": "kora", "name": "Kora", "missing": "all", "affects": ["prices", "volume"], "since": 1798557861,
+     "short": "Kora (not read since 29 Dec 15:24 UTC)", "text": "Kora: not read since ..., so it is in no ..."}
+
+``missing``: ``all`` (nothing read), ``books`` (its prices, while its volume is read), ``volume`` (its 24h
+volume, while its prices are read), ``volume_part`` (some of its markets have no figure), ``markets`` (some
+books gave no usable prices), ``pairs`` (a comparison that could not be computed, no venue's fault).
+``since`` is null when we do not know since when. The words say what we could not read, never whose fault it is.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+
+DAY = 86400
+SPOT, PERPS = ["prices", "volume"], ["perps"]
+# a venue that publishes no volume at all is in no volume total either; said there, not a reading that failed
+NO_VOLUME = {"oneswap": "OneSwap"}
+
+
+def when(t: float, now: float) -> str:
+    """"15:24 UTC" on the same UTC day, "27 Dec 15:24 UTC" within a week, "2 Nov 2026" further back."""
+    d = datetime.fromtimestamp(t, UTC)
+    if now - t > 7 * DAY:
+        return f"{d.day} {d:%b %Y}"
+    return f"{d:%H:%M} UTC" if int(t) // DAY == int(now) // DAY else f"{d.day} {d:%b %H:%M} UTC"
+
+
+def listed(names: list[str], most: int = 4) -> str:
+    """"A, B and C"; past ``most``, "A, B, C, D and 3 more"."""
+    if len(names) > most:
+        return f"{', '.join(names[:most])} and {len(names) - most} more"
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _market(symbol: str) -> str:
+    return symbol.replace("-", "/").replace("USDCX", "USDCx")
+
+
+def base(symbol: str) -> str:
+    """"CBTC-USDCX", "CBTC/USDC", "CBTC:USD" -> "CBTC"."""
+    return re.split(r"[-/:]", symbol)[0].upper()
+
+
+def _entry(venue, name, missing, affects, since, short, text, markets=()) -> dict:
+    return {"venue": venue, "name": name, "missing": missing, "affects": list(affects),
+            "since": int(since) if since else None, "short": short, "text": text,
+            **({"markets": sorted(markets)} if markets else {})}
+
+
+def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str, int],
+          temple_books: bool = True, books: dict[str, list[str]] | None = None,
+          pairs: list[str] | None = None) -> list[dict]:
+    """The tick's gaps, the widest first. ``rows`` are venues.json's; ``since`` a venue's last good read, or
+    since when it is out; ``stale`` summary.json's ``stale_feeds``; ``temple_books`` whether Temple's books
+    were read (its row stays up on its volume alone); ``books`` the books that gave no usable prices, by
+    venue; ``pairs`` the comparisons that failed."""
+    out, books = [], books or {}
+    down = {r["id"] for r in rows if r["status"] == "down"}
+    for r in rows:
+        v, name, perps = r["id"], r["name"], r["kind"] == "Perpetuals"
+        if r["status"] == "down":
+            why = (f"its public feed has not changed since {when(stale[v], now)}" if v in stale
+                   else f"not read since {when(since[v], now)}" if since.get(v) else "not read right now")
+            where = "it is in no perps figure" if perps else "it is in no price, depth, comparison or volume total"
+            out.append(_entry(v, name, "all", PERPS if perps else SPOT, stale.get(v) or since.get(v),
+                              f"{name} ({why})", f"{name}: {why}, so {where} here until it is."
+                              if v not in stale else f"{name}: {why}, so {where} here until it moves again."))
+            continue
+        if r["status"] not in ("priced", "volume"):
+            continue  # no public market data, or a testnet: never read, and listed so
+        if v == "temple" and not temple_books:
+            at = f"since {when(since[v], now)}" if since.get(v) else "right now"
+            vol = "Its 24-hour volume is read and counted." if r.get("volume_24h_usd") is not None else \
+                "Its 24-hour volume is not read either."
+            out.append(_entry(v, name, "books", ["prices"], since.get(v), f"{name}'s order books (not read {at})",
+                              f"{name}: its order books are not read {at}, so it is in no price, depth or "
+                              f"comparison here. {vol}"))
+        elif books.get(v):
+            ms = [_market(s) for s in sorted(books[v])]
+            n = len(ms)
+            out.append(_entry(v, name, "markets", ["prices"], None, f"{name}'s {listed(ms, 2)}",
+                              f"{name}: {n} order book{'' if n == 1 else 's'} gave no usable prices at the last read "
+                              f"({listed(ms)}), so {'it is' if n == 1 else 'they are'} in no price, depth or comparison "
+                              "here.", books[v]))
+        if v in NO_VOLUME or perps and r.get("volume_24h_usd") is None:
+            continue
+        if r.get("volume_24h_usd") is None:
+            out.append(_entry(v, name, "volume", ["volume"], None, f"{name}'s volume (no figure we can use)",
+                              f"{name}: no 24-hour volume figure we can use right now, so it is not in the volume "
+                              "total. Its prices are read."))
+        elif r.get("volume_partial"):
+            ms = [_market(s) for s in r.get("volume_missing_markets") or []]
+            n = len(ms)
+            some = f"{n} market{'' if n == 1 else 's'} with no figure ({listed(ms)})" if n else "some of its markets"
+            out.append(_entry(v, name, "volume_part", ["volume"], None, f"part of {name}'s volume",
+                              f"{name}: its 24-hour volume leaves out {some}, so it and the volume total read low.",
+                              r.get("volume_missing_markets") or ()))
+        elif r.get("volume_scope"):
+            out.append(_entry(v, name, "volume_part", ["volume"], None, f"part of {name}'s volume",
+                              f"{name}: its 24-hour volume covers its {r['volume_scope']} right now, so it and the "
+                              "volume total read low."))
+    if pairs:
+        named = listed(sorted(p.replace(":", "/") for p in pairs))
+        out.append(_entry(None, None, "pairs", ["prices"], None, f"{len(pairs)} comparison{'' if len(pairs) == 1 else 's'}",
+                          f"The best-execution comparison for {named} could not be worked out this time and is not shown.",
+                          pairs))
+    # Rocky's spot and perps books are two rows of one venue: out together, they are one gap
+    if {"rocky", "rocky_perp"} <= down:
+        spot = next(x for x in out if x["venue"] == "rocky")
+        spot["affects"] = SPOT + PERPS
+        out = [x for x in out if x["venue"] != "rocky_perp"]
+    rank = {"all": 0, "books": 1, "volume": 2, "volume_part": 3, "markets": 4, "pairs": 5}
+    return sorted(out, key=lambda x: (rank[x["missing"]], x["name"] or ""))
+
+
+def of(entries: list[dict] | None, *what: str) -> list[dict]:
+    """The entries that touch any of ``what`` ("prices", "volume", "perps")."""
+    return [x for x in entries or [] if set(what) & set(x.get("affects") or ())]
+
+
+def touching(entries: list[dict] | None, *keys: str) -> list[dict]:
+    """The entries that bear on a trade or a price of these tokens (keys, "CBTC"): every venue out, and a
+    single book only when it trades one of them or CC, which a two-swap route goes through."""
+    want = {k.upper() for k in keys} | {"CC"}
+    return [x for x in entries or [] if x["missing"] not in ("markets", "pairs")
+            or x["missing"] == "markets" and any(base(s) in want for s in x.get("markets") or ())]
+
+
+def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: float | None = None) -> list[dict]:
+    """The gaps that could make ``venue`` look first, or hold a larger share, only because a rival was not
+    read: with Temple out for an hour, Kora's page would have called it Canton's largest spot venue. No such
+    claim is made while one stands. A gap older than a week leaves the claim, with the gap named beside it.
+    ``value``: the venue's own figure; a rival whose last 24h volume was under half of it hides nothing."""
+    out = []
+    for x in of(entries, what):
+        if x["venue"] in (None, venue) or x["missing"] in ("markets", "pairs"):
+            continue
+        if x.get("since") and now - x["since"] > 7 * DAY:
+            continue
+        last = x.get("last_volume_usd")
+        if what == "volume" and value and last is not None and last * 2 < value:
+            continue
+        out.append(x)
+    return out
+
+
+def line(entries: list[dict], lead: str) -> str:
+    """"``lead`` Kora (not read since 15:24 UTC) and part of Edel's volume.", or "" with nothing left out."""
+    return f"{lead} {listed([x['short'] for x in entries], 6)}." if entries else ""
+
+
+def outside_total(entries: list[dict] | None) -> list[dict]:
+    """What a 24h spot volume total leaves out, those that publish none included: the note beside the total."""
+    return [{k: x[k] for k in ("venue", "name", "missing", "since", "short", "text")} for x in of(entries, "volume")] + [
+        {"venue": v, "name": n, "missing": "volume", "since": None, "short": f"{n} (publishes no volume)",
+         "text": f"{n}: publishes no volume, so it is not in the volume total."} for v, n in NO_VOLUME.items()
+        if v not in {x["venue"] for x in entries or []}]

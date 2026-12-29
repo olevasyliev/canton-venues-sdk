@@ -44,6 +44,7 @@ import xauto
 import xpost
 import exec_history
 import exit_cost
+import gaps
 import httpx
 import listings
 import market_archive
@@ -528,6 +529,8 @@ class Collector:
         # deploy on 30 Oct and the watchdog told "whole again" while it was still out)
         self.down_before: dict[str, int] = {
             k: v for k, v in (last_summary.get("optional_down") or {}).items() if isinstance(v, int)}
+        # when Temple's books were last read before this start: said while they are not (``_gaps``)
+        self.temple_book_before = (last_summary.get("sources") or {}).get("temple_book")
         self.fail_times: list[int] = []  # ticks that failed, for summary.json failed_ticks_1h
         self.last_error: dict | None = None  # the last failed tick's error and time
         self.temple_cc_book = False  # Temple's CC/USDCx book read this tick (it weighs most in the CC price)
@@ -612,6 +615,10 @@ class Collector:
         self.pairs_failed: list[dict] = []
         self.sections_failed: list[str] = []
         self.connect_failed: set[str] = set()  # optional venues whose connect failed this tick (``_venue``)
+        # this tick's order books that gave no usable prices (no answer, crossed, stamped long ago), by venue:
+        # each was only logged, and its venue read as whole (gaps.py, 29 Dec 2026)
+        self.books_unread: dict[str, list[str]] = {}
+        self.not_read: list[dict] = []  # what this tick's figures leave out (gaps.build)
 
     async def start(self) -> None:
         """Open each core venue's client. One that does not answer does not keep the collector from starting:
@@ -1061,6 +1068,7 @@ class Collector:
                 book = await rocky.order_book(mk.symbol, 100)
             except Exception as exc:  # noqa: BLE001
                 failed += 1
+                self._book_unread("rocky", mk.symbol)
                 log.warning("rocky book %s: %r", mk.symbol, exc)
                 continue
             if book.mid_price is None:
@@ -1068,6 +1076,7 @@ class Collector:
             # a crossed book is no market, as Temple's and Kora's already were (Rocky's was walked as is)
             if book.best_bid.price >= book.best_ask.price or self._stale_book("rocky", mk.symbol, book):
                 failed += 1
+                self._book_unread("rocky", mk.symbol)
                 if book.best_bid.price >= book.best_ask.price:
                     log.warning("rocky book %s: crossed, left out", mk.symbol)
                 continue
@@ -1238,15 +1247,18 @@ class Collector:
                     if TEMPLE_CLOSED in str(exc):  # listed still, closed (its USDCx books since 29 Dec 2026):
                         break                      # no failed read; one that trades anyway is ``_temple_unread``
                     if attempt:
+                        self._book_unread("temple", t.symbol)
                         errors.append(f"{t.symbol}: {type(exc).__name__}: {exc}"[:120])
                     elif "429" in str(exc):
                         await asyncio.sleep(TEMPLE_WAIT_S)
             if book is None or book.mid_price is None:
                 continue
             if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
+                self._book_unread("temple", t.symbol)
                 errors.append(f"{t.symbol}: crossed book")
                 continue
             if self._stale_book("temple", t.symbol, book):  # a frozen book is no market either
+                self._book_unread("temple", t.symbol)
                 errors.append(f"{t.symbol}: book stamped over {BOOK_MAX_AGE_S // 60} min ago")
                 continue
             read.append((t, k, q, book))
@@ -1326,14 +1338,17 @@ class Collector:
             try:  # one book that fails is left out alone, not every book of the venue
                 book = await venue.order_book(mk.symbol)
             except Exception as exc:  # noqa: BLE001
+                self._book_unread(name, mk.symbol)
                 errors.append(f"{mk.symbol}: {type(exc).__name__}: {exc}"[:120])
                 continue
             if book.mid_price is None:  # a side empty: no market to compare
                 continue
             if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
+                self._book_unread(name, mk.symbol)
                 errors.append(f"{mk.symbol}: crossed book")
                 continue
             if self._stale_book(name, mk.symbol, book):  # its stamp over 10 min old: a frozen book
+                self._book_unread(name, mk.symbol)
                 errors.append(f"{mk.symbol}: book stamped over {BOOK_MAX_AGE_S // 60} min ago")
                 continue
             fee = fees.get(mk.symbol, m.BOOK_TAKER_FEE[name])
@@ -2214,6 +2229,7 @@ class Collector:
         now_ms = now * 1000
         self._pair_fees(now)
         self.stale_feeds, self.pairs_failed, self.sections_failed, self.connect_failed = {}, [], [], set()
+        self.books_unread = {}
         # A core venue that does not answer is left out of this tick: none of its prices are shown (an
         # older read is never passed off as current), its row says down, and the rest is published.
         cx_states, cx_volume, tickers = [], {}, []
@@ -2388,13 +2404,25 @@ class Collector:
         except Exception:  # noqa: BLE001
             self._section_failed("venues")
             venues = None
+        try:  # what the figures below leave out, said in every file they go to (29 Dec 2026)
+            self.not_read = self._gaps(venues, now)
+        except Exception:  # noqa: BLE001
+            self._section_failed("gaps")
+        left = gaps.of(self.not_read, "prices")
+        summary["not_read"] = self.not_read
+        if venues is not None:
+            venues["not_read"] = self.not_read
+            venues["spot_volume_leaves_out"] = gaps.outside_total(self.not_read)
+        if lp_doc is not None:
+            lp_doc["not_read"] = left
         for c in CLOB:
             if self.clob_volume[c] and not _volume_published(c):  # read, not published: for our own look only
                 log.info("%s 24h volume as the venue reports it (not published): %s", c,
                          {s: round(v) for s, v in sorted(self.clob_volume[c].items())})
 
-        write_json(self.api / "tokens.json", {"t": now, "tokens": tokens, "supply_source": SUPPLY_SOURCE})
-        write_json(self.api / "premium.json", {"t": now, "assets": premium})
+        write_json(self.api / "tokens.json", {"t": now, "tokens": tokens, "supply_source": SUPPLY_SOURCE,
+                                              "not_read": self.not_read})
+        write_json(self.api / "premium.json", {"t": now, "assets": premium, "not_read": left})
         # ``pairs_failed`` (from 2026-11-30, last): the pairs that could not be computed this tick, left out
         # of ``pairs`` with the error, so a reader can tell a pair that failed from one no longer compared
         try:  # each pair against outside prices (model.reference_marks; 4 Dec 2026)
@@ -2404,7 +2432,7 @@ class Collector:
         write_json(self.api / "execution.json", {"t": now, "sizes_usd": list(m.SIZES_USD),
                                                   "network_fee": m.fee_table_json(), "pairs": execution,
                                                   "pairs_failed": self.pairs_failed,
-                                                  "off_reference_limit": m.OFF_REFERENCE})
+                                                  "off_reference_limit": m.OFF_REFERENCE, "not_read": left})
         try:
             # an hour a core venue just dropped out of is left unrecorded: it would credit its rivals with it.
             # In an outage (``OUTAGE_S``) the hours are recorded without it, and ``read`` says so.
@@ -2458,7 +2486,9 @@ class Collector:
                          and (self._other_tvl(o, prices) or 0) >= MIN_MARKET_USD],
             # pools whose reserves stood still while their price left the market: listed above, priced
             # by nothing, in no route
-            "not_trading": self._still_json()}
+            "not_trading": self._still_json(),
+            # the venues and books in none of the above because they could not be read (gaps.py)
+            "not_read": left}
         write_json(self.api / "pools.json", pools_doc)
         try:  # the market as it stood this tick, so a trade can be checked afterwards (market_archive.py)
             market_archive.record(self.state / "market",
@@ -2474,14 +2504,14 @@ class Collector:
             # than it was. Pool Party and OneSwap are small; their absence is not waited for
             if not self.down and self.temple_priced and now - self.fresh.get("rocky", 0) <= 600:
                 self.exit_worst.update(exit_doc)
-            write_json(self.api / "exit.json", self.exit_worst.attach(exit_doc))
+            write_json(self.api / "exit.json", self.exit_worst.attach(exit_doc) | {"not_read": left})
         except Exception:  # noqa: BLE001
             self._section_failed("exit")
         write_json(self.api / "history.json", self.history)
         if venues is not None:
             write_json(self.api / "venues.json", venues)
         if perps is not None:
-            write_json(self.api / "perps.json", {"t": now, "markets": perps})
+            write_json(self.api / "perps.json", {"t": now, "markets": perps, "not_read": gaps.of(self.not_read, "perps")})
         # a section that failed this tick is shown on the pages as its file last had it
         pages = {"venues": venues, "tokens": {"t": now, "tokens": tokens},
                  "execution": {"t": now, "pairs": execution},
@@ -2496,7 +2526,7 @@ class Collector:
                  "ledger": self._file_record(self.api / "volume.json"),
                  # this tick's frozen feeds by their own as-of time (summary.json gets them after the pages):
                  # a venue not read for one says since when on its page
-                 "stale_feeds": dict(self.stale_feeds)}
+                 "stale_feeds": dict(self.stale_feeds), "not_read": self.not_read}
         if venues is not None:  # without this tick's venue rows the pages and their history wait a tick
             try:  # one hourly reading of every venue's figures, for its page's charts
                 live = {s: f for s, f in venue_pages.facts(pages).items() if f["status"] in venue_pages.LIVE}
@@ -3231,6 +3261,36 @@ class Collector:
             last = self.fresh.get(v) or self.down_before.get(v) or self.started
             if v != "temple" and now - last > 600:
                 out[v] = last
+        return out
+
+    def _book_unread(self, venue: str, symbol: str) -> None:
+        held = self.books_unread.setdefault(venue, [])
+        if symbol not in held:
+            held.append(symbol)
+
+    def _gaps(self, venues: dict | None, now: int) -> list[dict]:
+        """What this tick's figures leave out (gaps.build). With no venue rows this tick, the last list
+        stands: the files it goes with keep their last content too."""
+        if venues is None:
+            return self.not_read
+        since = {**{v: t for v in self.optional if (t := self.fresh.get(v) or self.down_before.get(v))}, **self.down}
+        # Temple's keyed books on their own clock: its settled volume, read without a key, goes on without them
+        if "temple" not in {r["id"] for r in venues["venues"] if r["status"] == "down"}:
+            since["temple"] = self.sources.get("temple_book") or self.temple_book_before
+        # Rocky's perps books are read on their own; a stamp of their own when there is one
+        since.setdefault("rocky_perp", self.fresh.get("rocky_perp") or since.get("rocky"))
+        books = {v: list(s) for v, s in self.books_unread.items()}
+        for s in self._temple_unread():
+            if s not in books.setdefault("temple", []):
+                books["temple"].append(s)
+        out = gaps.build(venues["venues"], now, since=since,
+                         stale={v: t for v, t in self.stale_feeds.items() if ":" not in v},
+                         temple_books=self.temple_priced or self.temple_cc_book, books=books,
+                         pairs=[p["key"] for p in self.pairs_failed])
+        for x in gaps.of(out, "volume"):  # how much is missing, from our own hourly record: its last 24h figure
+            slug = next((v["slug"] for v in venue_pages.VENUES if x["venue"] in v["rows"]), None)
+            if last := venue_history.last_value(self.vhist, slug, "spot_volume"):
+                x["last_volume_usd"], x["last_volume_t"] = last
         return out
 
     def _temple_unread(self) -> dict[str, float]:

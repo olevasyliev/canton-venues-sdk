@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import gaps
 import market_archive
 import model as m
 
@@ -152,7 +153,10 @@ def _priced(r: dict, s: str, b: str, amount: Decimal) -> dict | None:
         return None
     best = max(net, key=net.get)
     return {"t": r["t"], "time": _iso(r["t"]), "best_venue": best, "best_net": net[best], "net": net,
-            "by_venue": rows, "not_trading": r.get("not_trading") or []}
+            "by_venue": rows, "not_trading": r.get("not_trading") or [],
+            # what this reading holds nothing of because it could not be read; null before 29 Dec 2026, when
+            # the archive did not say
+            "not_read": None if r.get("not_read") is None else gaps.touching(r["not_read"], s, b)}
 
 
 def check(directory: Path, sell: str, buy: str, amount_in: float | str, amount_out: float | str,
@@ -195,8 +199,14 @@ def check(directory: Path, sell: str, buy: str, amount_in: float | str, amount_o
         "venues_that_returned_more": better,
         "readings": [{"time": p["time"], "minutes_from_trade": round((p["t"] - t) / 60, 1),
                       "best_venue": p["best_venue"], "best_after_network_fee": _f(p["best_net"]),
-                      "by_venue": p["by_venue"], "not_trading": p["not_trading"]} for p in priced],
+                      "by_venue": p["by_venue"], "not_trading": p["not_trading"],
+                      "not_read": None if p["not_read"] is None else [x["text"] for x in p["not_read"]]}
+                     for p in priced],
     }
+    missing = {x["venue"]: x for p in priced for x in p["not_read"] or []}
+    if missing:
+        out["warning"] = gaps.line(list(missing.values()),
+                                   "Not compared at that time, because we could not read them:")
     if v is not None:
         mine = [p["net"].get(v) for p in priced]
         if all(x is None for x in mine):
