@@ -147,7 +147,9 @@ def fetch(url: str = URL, now: datetime | None = None) -> tuple[dict | None, str
     now = now or datetime.now(UTC)
     try:
         # ?t= skips any cache between us and the file, as the site's own polling does
-        with urllib.request.urlopen(f"{url}?t={int(now.timestamp())}", timeout=20) as r:
+        # a name of its own: Cloudflare's browser check refuses Python's default one (403, seen 29 Dec 2026)
+        req = urllib.request.Request(f"{url}?t={int(now.timestamp())}", headers={"User-Agent": "canton-venues-watchdog"})
+        with urllib.request.urlopen(req, timeout=20) as r:
             return json.loads(r.read()), None
     except Exception as exc:  # noqa: BLE001
         return None, f"{type(exc).__name__}: {getattr(exc, 'code', '') or exc}"[:200]
