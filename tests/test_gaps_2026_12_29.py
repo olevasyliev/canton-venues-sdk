@@ -253,3 +253,12 @@ def test_a_wrong_week_is_drawn_again_and_says_what_it_said(tmp_path):
     assert "Correction." in page and "90.2%" in page and (d / "card.png").exists()
     assert wk.correct(tmp_path, hist, NOW, cache) == []  # once
     assert time.time() > 0 and json.dumps(w["left_out"]) is not None
+
+
+def test_every_corrected_week_says_what_it_first_said():
+    import weekly as wk
+    assert len(wk.CORRECTED) == 1 + len(wk.LEFT_OUT) + len(wk.NOT_SAID) == 22
+    text = wk.CORRECTED["2026-12-24"]
+    assert "first said $165.9M, with Temple at 60.0% of it" in text and "Cantex and Edel are counted" in text
+    assert "a day of its volume; we hold those days now, and Cantex is counted" in wk.CORRECTED["2026-12-27"]
+    assert "did not say that Rocky was not counted" in wk.CORRECTED["2026-10-25"]

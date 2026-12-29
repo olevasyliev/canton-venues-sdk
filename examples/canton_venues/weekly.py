@@ -358,6 +358,30 @@ CORRECTED = {
                    "been left out of the whole week because we missed its figure for one day; that day is now read "
                    "from Kora's own daily candles, and Kora is counted."),
 }
+# The other kept weeks that had left a venue out without a word (all 82 read again on 29 Dec 2026): what the page
+# said (its total, Temple's share of it) and who was missing. The missed days of ``LEFT_OUT`` are held now, so those
+# weeks count everybody; Kora's first six days with us and Rocky's week in October still have days we never held, and
+# those pages now say so. The other October weeks stay as they were: they counted Rocky, by days we no longer hold.
+LEFT_OUT = {
+    "2026-12-13": ("$130.0M", "69.5%", "Tradecraft"), "2026-12-14": ("$110.4M", "91.2%", "Kora"),
+    "2026-12-15": ("$110.0M", "90.5%", "Kora"), "2026-12-16": ("$112.5M", "90.4%", "Kora"),
+    "2026-12-17": ("$113.7M", "90.1%", "Kora"), "2026-12-18": ("$114.2M", "90.0%", "Kora"),
+    "2026-12-19": ("$115.6M", "90.0%", "Kora"), "2026-12-21": ("$141.3M", "71.7%", "Edel"),
+    "2026-12-22": ("$152.6M", "65.7%", "Edel"), "2026-12-23": ("$160.6M", "61.3%", "Edel"),
+    "2026-12-24": ("$165.9M", "60.0%", "Cantex", "Edel"), "2026-12-25": ("$171.3M", "58.9%", "Cantex", "Edel"),
+    "2026-12-26": ("$183.2M", "56.1%", "Cantex"), "2026-12-27": ("$190.0M", "55.1%", "Cantex"),
+}
+NOT_SAID = {"2026-10-25": ("$168.5M", "94.6%", "Rocky"), "2026-11-23": ("$124.7M", "91.2%", "Kora"),
+            "2026-11-24": ("$126.0M", "91.5%", "Kora"), "2026-11-25": ("$128.7M", "91.8%", "Kora"),
+            "2026-11-26": ("$126.2M", "91.6%", "Kora"), "2026-11-27": ("$124.4M", "91.3%", "Kora"),
+            "2026-11-28": ("$121.0M", "91.2%", "Kora")}
+for _slug, (_total, _share, *_out) in LEFT_OUT.items():
+    CORRECTED[_slug] = (f"29 Dec 2026: this page first said {_total}, with Temple at {_share} of it. {gaps.listed(_out)} "
+                        f"had been left out because we missed a day of {'their' if len(_out) > 1 else 'its'} volume; we "
+                        f"hold those days now, and {gaps.listed(_out)} {'are' if len(_out) > 1 else 'is'} counted.")
+for _slug, (_total, _share, _out) in NOT_SAID.items():
+    CORRECTED[_slug] = (f"29 Dec 2026: this page first said {_total}, with Temple at {_share} of it, and did not say that "
+                        f"{_out} was not counted: we hold {_out}'s volume for only some of these seven days.")
 
 
 def _date(t: int, year: bool = True) -> str:
