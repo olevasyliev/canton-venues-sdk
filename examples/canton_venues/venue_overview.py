@@ -72,7 +72,7 @@ COST_CHEAP_BPS = 50
 COST_DEAR_BPS = 150
 # venues whose per-market day record is kept (weekly/days.json for Temple and Rocky, venue_history.json
 # ``market_days`` for the rest): the others say their split by market is not kept
-MARKET_RECORD = {"temple", "rocky", "kora", "edel", "tradecraft", "cantex"}
+MARKET_RECORD = {"temple", "rocky", "kora", "edel", "tradecraft", "cantex", "oneswap"}
 LIVE = ("priced", "volume")
 # the venue's own day record under its daily chart, in a few words (volume_ledger.OWN_SOURCE has the
 # ledger's longer version)

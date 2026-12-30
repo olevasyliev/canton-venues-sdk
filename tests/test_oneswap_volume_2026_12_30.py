@@ -14,8 +14,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "canton_venues"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import collect  # noqa: E402
 import selfcheck as sc  # noqa: E402
+import venue_history  # noqa: E402
 import venue_pages as vp  # noqa: E402
+import volume_ledger  # noqa: E402
 from cantonvenues import OneSwapPublicData  # noqa: E402
 from cantonvenues.venues.reserves import ReservePool  # noqa: E402
 from test_accuracy_batch1 import CC_I, INST, _state, _tick, _Venue  # noqa: E402
@@ -62,6 +65,17 @@ def test_its_volume_is_in_the_venue_the_total_the_tokens_and_the_pools(out):
         "USDM1/cETH": 150000, "USDM1/eXAG": 116000}
     assert out["summary"]["cc_24h"]["venues"]["oneswap"] == 400  # its CC pools alone
     assert not any(x["venue"] == "oneswap" for x in out["venues"]["not_read"])
+
+
+def test_each_pools_day_is_kept_at_midnight_and_adds_up_to_the_venues(out):
+    got = collect._market_readings(out["venues"], out["lp"])["oneswap"]
+    assert got == {"CC/cETH": 400, "USDM1/cETH": 150000, "USDM1/eXAG": 116000}
+    assert sum(got.values()) == pytest.approx(_row(out)["volume_24h_usd"])
+    state: dict = {}
+    assert venue_history.record_market_readings(state, 86400 * 20000 + 120, {"oneswap": got}) == ["oneswap"]
+    hist = state | {"hourly": {"t": [86400 * 20000 + 120], "venues": {"oneswap": {"spot_volume": [266400.0]}}}}
+    (row,) = volume_ledger.venue_days(hist, {}, "oneswap", [86400 * 19999])
+    assert (row["usd"], row["source"], row["markets_usd"]["USDM1/eXAG"]) == (266400, "venue_24h", 116000)
 
 
 def test_the_self_check_finds_nothing(out, www):

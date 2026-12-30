@@ -497,7 +497,7 @@ def _v7_pool_name(amm_id: str) -> str:
 def _market_readings(venues: dict | None, lp_doc: dict | None) -> dict[str, dict[str, float]]:
     """Each venue's own 24-hour volume per market this tick, where it is read and was not kept before
     (30 Nov 2026): Kora's and Edel's per market (venues.json ``markets_24h_usd``, a total is their sum) and
-    Cantex's per pool (lp.json ``volume_24h_usd``). venue_history.record_market_readings keeps the first
+    Cantex's and OneSwap's per pool (lp.json ``volume_24h_usd``). venue_history.record_market_readings keeps the first
     reading after midnight UTC for the day that closed."""
     out: dict[str, dict[str, float]] = {}
     for row in (venues or {}).get("venues") or []:
@@ -507,6 +507,11 @@ def _market_readings(venues: dict | None, lp_doc: dict | None) -> dict[str, dict
           if p.get("venue") == "cantex" and p.get("volume_24h_usd") is not None}
     if cx:
         out["cantex"] = cx
+    # its pools without CC too: most of its volume, and the total is the sum of them all
+    one = {p["pair"]: p["volume_24h_usd"] for part in ("pools", "other_pools") for p in (lp_doc or {}).get(part) or []
+           if p.get("venue") == "oneswap" and p.get("volume_24h_usd") is not None}
+    if one:
+        out["oneswap"] = one
     return out
 
 

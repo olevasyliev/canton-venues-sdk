@@ -13,9 +13,9 @@ Two kinds of series, each labelled on the page with where it comes from and sinc
   until 30 Nov 2026 thrown away (the venue pages' Overview stacks its daily chart by market with it).
   Tradecraft: each pool's hourly history summed into the UTC day (``pool_days``, the same record as
   its daily total, so a day's pools add up to it; the first read fills the last week), and from
-  26 Dec 2026 its V7 pools, which have no hourly history, by our reading (``record_v7_day``). Kora and
-  Cantex: our first reading after midnight UTC of each market's own rolling 24-hour figure, taken in
-  the tick of the hourly sample (``record_market_readings``): Kora's add up to the venue's reading of
+  26 Dec 2026 its V7 pools, which have no hourly history, by our reading (``record_v7_day``). Kora,
+  Cantex and OneSwap (from 30 Dec 2026): our first reading after midnight UTC of each market's own rolling 24-hour figure, taken in
+  the tick of the hourly sample (``record_market_readings``): Kora's and OneSwap's add up to the venue's reading of
   that day; Cantex's are its per-pool counters beside its own day record, so the page draws their
   shares. Temple's and Rocky's own per-market days are in weekly/days.json (weekly.fetch_days).
 
