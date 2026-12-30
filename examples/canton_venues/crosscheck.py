@@ -1,10 +1,11 @@
 """Daily cross-check: do the figures on our venue cards match what outside sources say right now?
 
 Reads what every card shows (``venues/published.json``, written by the publish guard), fetches the
-same figures independently, and compares. Two kinds of source:
+same figures independently, and compares. Three kinds of source:
 
 - the venue's own keyless API, read directly here rather than through the collector, priced at
   CoinGecko's CC price rather than ours. Same figure, same 24h window: ``GAP`` applies.
+- the venue's volume by another route of its own (``second_figures``), ``SECOND_GAP``.
 - DefiLlama's Canton lists (DEX volume per protocol, protocol TVL on Canton). Its windows and token
   prices are its own (not checked against its docs), so only a gap over ``LLAMA_GAP`` counts, and
   only where the venue's own API did not confirm the same figure: the venue's record outranks an
@@ -50,6 +51,7 @@ import tgapi
 log = logging.getLogger("crosscheck")
 
 GAP = 0.15             # venue API read directly, same figure: a gap over 15% is a fault on our side or theirs
+SECOND_GAP = 0.10      # the same venue's volume by another route of its own (``second_figures``)
 LLAMA_GAP = 0.35       # DefiLlama, its own windows and prices: only a gross gap counts
 STALE_CARDS_S = 2 * 3600  # no card republished for two hours: the collector or the guard is stuck
 STALE_WEEKLY_S = 2 * 86400  # a weekly card whose period ended over two days ago: its timer is stuck
@@ -63,6 +65,12 @@ CANTEX = "https://api.cantex.io/v1/public/volume"
 POOLPARTY = "https://api-mainnet.cantonwallet.com/canton/pool-party/public/v1"
 ONESWAP = "https://api.oneswap.cc/swapv2/api/rt/pools"
 CARDIV = "https://api.cardiv.xyz/api/v1/tickers"
+CANTEX_TICKERS = "https://api.cantex.io/v1/public/coingecko/tickers"
+KORA = "https://spot.api.prod.kora.so/public/v1"
+KORA_DOLLARS = ("USDC", "USDCX", "TRUSD")
+EDEL = "https://mainnet.edel-api.xyz/v2/spot"
+TRADECRAFT = "https://api.tradecraft.fi/v1"
+CANBORSA = "https://app.canborsa.com/api/v1/perpetuals/tickers"
 SUPANOVA = "https://launch-api.supanova.app/api/v1/pools"
 ROCKY_PERP = "https://api.rocky.exchange/fapi/v1/ticker/24hr"
 EKIDEN = "https://api.ekiden.fi/api/v1/market/tickers"  # V1, and V2 beside it (its docs, Configuration)
@@ -288,7 +296,12 @@ def venue_figures(get: Get, now: datetime) -> dict:
         return {("cardiv", "spot_volume"): (sum(float(t["quoteVolume24h"] or 0) * usd[p.partition("/")[2]] for p, t in rows.items()),
                                             "Cardiv tickers at its own last prices")}
 
+    def canborsa():
+        vol = sum(float(t.get("volume24hUsd") or 0) for t in get(CANBORSA, None))
+        return {("canborsa", "perp_volume"): (vol, "Canborsa's tickers")}
+
     attempt("temple", temple)
+    attempt("canborsa", canborsa)
     attempt("rocky", rocky)
     attempt("ekiden", ekiden)
     attempt("oneswap", oneswap_volume)
@@ -301,6 +314,71 @@ def venue_figures(get: Get, now: datetime) -> dict:
     else:
         for name in ("cantex", "poolparty", "oneswap", "supanova", "cardiv"):
             out[("_failed", name)] = (None, f"{name} (no CoinGecko CC price)")
+    return out
+
+
+def _day(candles: list[tuple], now: float) -> float:
+    """What hourly candles (open time, base volume, close) traded in the last 24 hours, in the quote token: the hour the
+    window starts in counts for its part of it."""
+    since = now - 86400
+    return sum(v * c * min(1.0, max(0.0, (t + 3600 - since) / 3600)) for t, v, c in candles)
+
+
+def second_figures(get: Get, now: datetime, published: dict) -> dict:
+    """Each venue's 24h volume by another route of its own than the one the site reads (30 Dec 2026). The same route
+    asked twice agrees with itself whatever it says: a counter that changes units, or leaves out markets, is only seen
+    beside something it was not made from. Kora's and Edel's hourly candles, Cantex's tickers beside its volume route,
+    Tradecraft's five-minute history beside its daily figure, Temple's tickers beside its settled volume. Read together
+    on 30 Dec they were within 0.2% of each other. OneSwap, Supanova, Cardiv, Ekiden and Canborsa have no such
+    route that we found."""
+    out: dict = {}
+    t, shown = now.timestamp(), {s for s, v in (published.get("venues") or {}).items()
+                                 if ((v or {}).get("figures") or {}).get("spot_volume") is not None}
+
+    def kora() -> tuple:
+        usd = 0.0
+        for mk in get(f"{KORA}/markets", None)["markets"]:
+            if str(mk["quote"]).upper() not in KORA_DOLLARS:
+                continue
+            got = get(f"{KORA}/exchange/candlesticks/{mk['symbol']}", {
+                "interval": "1h", "startTime": (now - timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%SZ")})["candles"]
+            usd += _day([(datetime.fromisoformat(c["openTime"]).timestamp(), float(c["v"]), float(c["c"])) for c in got], t)
+        return usd, "Kora's own hourly candles"
+
+    def edel() -> tuple:
+        usd = sum(_day([(int(c[0]) / 1000, float(c[5]), float(c[4])) for c in get(
+            f"{EDEL}/markets/{urllib.parse.quote(mk['symbol'], safe='')}/candles", {"timeframe": "1h"})], t)
+            for mk in get(f"{EDEL}/markets", None))
+        return usd, "Edel's own hourly candles"
+
+    def cantex() -> tuple:
+        cc = sum(float(x["target_volume"] if x["target_currency"] == "CC" else x["base_volume"]) for x in get(CANTEX_TICKERS, None)
+                 if "CC" in (x["target_currency"], x["base_currency"]))
+        return cc * _cc_usd(get), "Cantex's tickers at CoinGecko CC"
+
+    def tradecraft() -> tuple:
+        q = lambda s: urllib.parse.quote(s, safe="")  # noqa: E731
+        usd = sum(float(x["volume_usd"] or 0) for p in get(f"{TRADECRAFT}/pools", None)["pools"] for x in get(
+            f"{TRADECRAFT}/volume_history/{q(p['token1'])}/{q(p['token2'])}", {"window": "day"})["history"])
+        usd += sum(float((x.get("volumeUsd") or {}).get("1d") or 0) for x in get(f"{TRADECRAFT}/v7/volume", None))
+        return usd, "Tradecraft's own five-minute history, its V7 pools by their daily figure"
+
+    def temple() -> tuple:
+        listed, usd = temple_listed(get), 0.0
+        for s, (v, _) in listed.items():
+            q = s.partition("/")[2]
+            usd += (v or 0) * (1.0 if q.upper() in TEMPLE_DOLLARS else
+                               (listed.get(f"{q}/USDC") or listed.get(f"{q}/USDCx") or (0, 0.0))[1] or 0)
+        return usd, "Temple's public tickers"
+
+    for slug, read in (("kora", kora), ("edel", edel), ("cantex", cantex), ("tradecraft", tradecraft), ("temple", temple)):
+        if slug not in shown:
+            continue
+        try:
+            out[(slug, "spot_volume")] = read()
+        except Exception as exc:  # noqa: BLE001 - one venue failing must not stop the rest
+            log.warning("%s, second route: %s", slug, type(exc).__name__)
+            out[("_failed", f"{slug} second")] = (None, f"{slug} (its second volume route)")
     return out
 
 
@@ -412,7 +490,8 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
     not answering}, updated here; without it every silent source is told on every run."""
     now = now or datetime.now(UTC)
     direct, llama = venue_figures(get, now), llama_figures(get)
-    own = compare(published, direct, GAP, zeros=True)
+    second = second_figures(get, now, published)
+    own = compare(published, direct, GAP, zeros=True) + compare(published, second, SECOND_GAP, zeros=True)
     agreed = {(r["venue"], r["figure"]) for r in own if not r["over"]}
     outside = compare(published, llama, LLAMA_GAP)
     for r in outside:  # the venue's own API confirmed the card: DefiLlama's window is not our fault
@@ -428,7 +507,7 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
         if (r["over"] and r["gap"] > 0 and "DefiLlama" in r["source"]
                 and (r["venue"] in LLAMA_FLOOR or r["figure"].rpartition(":")[2] in LLAMA_FLOOR)):
             r["over"], r["floor"] = False, True
-    failed = sorted({src for (k, _), (_, src) in {**direct, **llama, **wk}.items() if k == "_failed"})
+    failed = sorted({src for (k, _), (_, src) in {**direct, **second, **llama, **wk}.items() if k == "_failed"})
     lines = []
     if weekly is not None and not weekly.get("end"):
         lines.append("No weekly card published (api/v1/weekly.json is missing).")
@@ -446,6 +525,10 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
             lines.append(f"{html.escape(r['venue'])} {r['figure']}: card {_usd(r['ours'])}, "
                          f"{html.escape(r['source'])} {_usd(r['theirs'])} ({r['gap'] * 100:+.0f}%, "
                          f"limit {r['limit'] * 100:.0f}%)")
+    if state is not None:  # a volume in doubt holds the posts that add volumes up (selfcheck.held)
+        state["disagree"] = {"t": int(now.timestamp()), "figures": [
+            f"{r['venue']} {r['figure']}: {_usd(r['ours'])}, {r['source']} {_usd(r['theirs'])}" for r in rows
+            if r["over"] and "volume" in r["figure"] and "DefiLlama" not in r["source"]]}
     failed = [f for f in failed if _id(f) not in down]
     # a source that did not answer is told even when nothing disagrees (a silent cross-check is not a
     # pass), but once: not again on each run it stays silent
@@ -512,8 +595,8 @@ def main() -> None:
     elif args.dry_run:
         print(text)
         return
-    elif not send(text):
-        return  # not delivered: the state stays, so the next run tells it
+    elif not send(text):  # not delivered: the next run tells it; what holds the posts is kept all the same
+        state["failed"] = read(args.state).get("failed", [])
     if args.state and not args.dry_run:
         tmp = args.state.with_suffix(".tmp")
         tmp.write_text(json.dumps(state))

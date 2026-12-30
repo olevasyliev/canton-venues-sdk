@@ -2354,6 +2354,9 @@ def run(api: Path, state_path: Path, out: Path | None = None, now: float | None 
 
 # === the post-holding seam ========================================================================
 
+CROSSCHECK_HOLD_S = 26 * 3600  # until the next daily run says otherwise
+
+
 def held(state_dir: Path, about: str, doc: dict | None) -> str | None:
     """Why a post built from ``doc`` should wait: an open finding about ``about`` ("weekly") computed
     on this same file (its ``t``). None to post, and None when the self-check has no record: a
@@ -2361,6 +2364,12 @@ def held(state_dir: Path, about: str, doc: dict | None) -> str | None:
     t = _t(doc)
     if t is None:
         return None
+    try:  # the daily cross-check's volumes that disagree with the venue's own second route
+        told = json.loads((state_dir / "crosscheck.json").read_text()).get("disagree") or {}
+        if about == "weekly" and told.get("figures") and time.time() - told["t"] < CROSSCHECK_HOLD_S:
+            return told["figures"][0]
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        pass
     try:
         st = json.loads((state_dir / STATE_FILE).read_text())
     except (OSError, ValueError):

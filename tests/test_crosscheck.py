@@ -45,6 +45,11 @@ def fake_get(fail=(), **values):
             return [{"base_currency": "CC", "target_currency": "USDC", "target_volume": str(v["temple"]), "last_price": "1"}]
         if url == cx.CANTEX:
             return {"data": {"volume_cc": str(v["cantex_cc"])}}
+        if url == cx.CANTEX_TICKERS:  # the same day's CC, by pair, the CC on either side
+            return [{"base_currency": "CBTC", "target_currency": "CC", "target_volume": v["cantex_cc"] - 1000, "base_volume": 1},
+                    {"base_currency": "CC", "target_currency": "USDCx", "target_volume": 120, "base_volume": 1000}]
+        if url == cx.CANBORSA:
+            return [{"volume24hUsd": "350000"}]
         if url.endswith("/volume"):
             return {"perPool": {"Amulet-USDCx": {"volume": {"Amulet": str(v["pp_cc"]), "USDCx": "45"}},
                                 "HECTO-USDC.B": {"volume": {"USDC.B": "101"}}}}
@@ -215,11 +220,11 @@ def test_a_silent_source_is_told_once_and_a_venue_the_collector_reports_down_is_
     # read again but its API still silent here: told the first day, with nothing to do, then not again
     state: dict = {}
     first, _ = cx.run(published(), get, NOW, state=state)
-    assert "sources did not answer" in first and "Nothing for you to do" in first and state == {"failed": ["poolparty"]}
+    assert "sources did not answer" in first and "Nothing for you to do" in first and state["failed"] == ["poolparty"]
     assert cx.run(published(), get, NOW, state=state)[0] is None
     # another source going silent is new; one that answers again and fails later is told again
     assert "source did not answer): ekiden" in cx.run(published(), fake_get(fail=("pool-party", "ekiden")), NOW, state=state)[0]
-    assert cx.run(published(), fake_get(), NOW, state=state)[0] is None and state == {"failed": []}
+    assert cx.run(published(), fake_get(), NOW, state=state)[0] is None and state["failed"] == []
     assert "poolparty" in cx.run(published(), get, NOW, state=state)[0]
     # a figure that disagrees is told every day it holds, whatever was told before
     off = published(pool_party={"tvl": 115_000.0})
