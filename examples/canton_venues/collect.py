@@ -138,9 +138,18 @@ DESK_KEEP = 400
 LLAMA = "https://api.llama.fi"
 GECKO = "https://api.coingecko.com/api/v3/simple/price"
 GECKO_MARKETS = "https://api.coingecko.com/api/v3/coins/markets"
-# Cantex maps these to their underlying asset's CoinGecko id; that logo would
-# say they ARE that asset, so they get none.
-NO_LOGO = {"USX", "USDXLR"}
+# Token logos (``_logo``). Cantex names a CoinGecko id for the tokens it lists, but gives every dollar token
+# Tether's and some an id CoinGecko does not have: the token's own id here, read on CoinGecko 30 Dec 2026
+LOGO_ID = {"USDC": "usd-coin", "SBC": "stable-coin-2", "TRUSD": "tori-trusd", "STRUSD": "tori-staked-trusd",
+           "USDM1": "usdm1", "HANDL": "handl-pay", "HECTO": "hecto", "CSOL": "onrails-bridged-sol-canton"}
+# not on CoinGecko (or under another issuer's token): site/logo-*.png. The stock tokens and NEOPRIME as Edel's
+# API gives them, BETH and CHYPE as Temple shows them, MOD and aSOL as Rocky does, Trakx's and Excellar's own marks
+LOGO_FILE = {**{k.upper(): k for k in ("aaple", "amzne", "ante", "crcle", "glde", "google", "metae", "msfte", "mue", "nvdae",
+                                       "qqqe", "spcxe", "spye", "tslae", "ttwoe", "neoprime", "beth", "chype", "mod",
+                                       "asol", "usdxlr")},
+             **dict.fromkeys(("TRKXAI", "TRKXRWA", "TRKXDEFI", "TRKXBLOCK"), "trakx")}
+# Cantex gives these another token's id (Tether's, eXAU's); that logo would say they ARE it, so they get none
+NO_LOGO = {"USX", "ONE", "CXAU"}
 # What a perp tracks outside Canton, for its basis. CoinGecko ids; gold and silver are their spot
 # price instead (``METALS``), not a token's.
 PERP_SPOT = {"BTC": "bitcoin", "ETH": "ethereum", "CC": "canton-network", "HYPE": "hyperliquid"}
@@ -864,19 +873,26 @@ class Collector:
                                "read": {**self.supply.get("read", {}), **{k: now_s for k in got}}}
                 write_json(self.state / "supply.json", self.supply)
         await self._rocky_volume()
+        if "images" not in self.slow and self.slow.get("tokens_info"):
+            await self._read_logos()
+
+    async def _read_logos(self) -> None:
+        """CoinGecko's logos, once a start, each under the token's own id (``LOGO_ID``, else the one Cantex names)."""
+        named = {m.key(t["instrument_symbol"]): t["coingecko_id"] for t in self.slow["tokens_info"] if t.get("coingecko_id")}
+        named = {k: i for k, i in {**named, **LOGO_ID}.items() if k not in NO_LOGO and k not in LOGO_FILE}
         try:
-            ids = {t["coingecko_id"] for t in self.slow.get("tokens_info", []) if t.get("coingecko_id")}
-            if ids and "images" not in self.slow:
-                rows = await _within(self._json(GECKO_MARKETS, {"vs_currency": "usd", "ids": ",".join(sorted(ids))}),
-                                     READ_S, "coingecko images")
-                by_id = {c["id"]: c["image"] for c in rows}
-                self.slow["images"] = {
-                    m.key(t["instrument_symbol"]): by_id.get(t.get("coingecko_id"))
-                    for t in self.slow["tokens_info"]
-                    if m.key(t["instrument_symbol"]) not in NO_LOGO and by_id.get(t.get("coingecko_id"))
-                }
+            rows = await _within(self._json(GECKO_MARKETS, {"vs_currency": "usd", "ids": ",".join(sorted(set(named.values())))}),
+                                 READ_S, "coingecko images")
+            by_id = {c["id"]: c["image"] for c in rows}
+            self.slow["images"] = {k: by_id[i] for k, i in named.items() if by_id.get(i)}
         except Exception as exc:  # noqa: BLE001
             log.warning("coingecko images: %s", exc)
+
+    def _logo(self, sym: str) -> str | None:
+        """The token's own logo, None where we found none (its first letters stand in on the site)."""
+        if sym in LOGO_FILE:
+            return f"https://cantonvenues.com/logo-{LOGO_FILE[sym]}.png"
+        return self.slow.get("images", {}).get(sym)
 
     async def _venue(self, name: str):
         """An optional adapter, connected; None while its venue is unreachable or not configured."""
@@ -3142,7 +3158,7 @@ class Collector:
         return {
             "symbol": self._pool_label(sym) if sym in self.pool_only else _label(sym, books, ob),
             "key": sym,
-            "image": self.slow.get("images", {}).get(sym),
+            "image": self._logo(sym),
             "price_usd": r(price, 8),
             # two measures, never added on the site: what rests within 1% of the market price, bids and
             # asks together, on every venue that trades it (a pool's from its reserves, a book's from its
@@ -3599,7 +3615,7 @@ class Collector:
             "cc_depth_by_venue": {v: r(d, 2) for v, d in sorted(depth.items(), key=lambda kv: -kv[1])},
             "cc_spark_7d": [round(v, 8) for _, v in sorted(hourly.items())][-168:],
             "cc_global_usd": r(_gecko_usd(gecko, "canton-network", now), 8),
-            "cc_image": self.slow.get("images", {}).get(CC),
+            "cc_image": self._logo(CC),
             # CC's 24h volume on every DEX we read, per venue (``_cc_volume``): the home page's CC card
             "cc_24h": cc_24h,
             # Cantex's own platform figures, every Cantex pool; unknown (Cantex not read for over an hour, or a field missing) is None, never $0 or 0 swaps
