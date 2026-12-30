@@ -61,6 +61,10 @@ class _Venue:
         pass
 
     def __getattr__(self, name):
+        if name == "listed_volumes" and name not in self.reads and "settled_volume" in self.reads:
+            # Temple's public list: here the markets its settled-volume report holds, unless a test says otherwise
+            rows = self.reads["settled_volume"]["markets"]
+            self.reads[name] = {x["symbol"]: (D(str(x["quote_volume"])), None) for x in rows} or {"CC/USDC": (D(0), None)}
         if name not in self.reads:
             raise AttributeError(name)
 

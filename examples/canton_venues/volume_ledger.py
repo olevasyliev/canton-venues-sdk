@@ -57,7 +57,10 @@ OWN_SOURCE = {"temple": "Temple's settled volume for the day",
               "rocky": "Rocky's daily candles over every spot book it lists or listed, from 20 Oct 2026 (its "
                        "candles for 16-19 Oct, around an outage, disagree with its own 24-hour counter)"}
 # what a reader needs to know before comparing a venue's figures
-NOTES = {"pool-party": "Pool Party's own 24-hour headline and the outside record add up both sides of every "
+NOTES = {"temple": "Temple's volume report leaves out its markets quoted in another token than a dollar (cSOL/SBC, open "
+                   "since 8 Dec 2026). They are added here from Temple's own public list of what settled, since 30 Dec "
+                   "2026 and for the days before it too.",
+         "pool-party": "Pool Party's own 24-hour headline and the outside record add up both sides of every "
                        "swap; our reading counts the CC side of swaps in its CC pools only, so it reads lower "
                        "by design."}
 OUTSIDE_FINAL_S = 6 * 3600  # the aggregator's point for a closed day is final this long after (weekly.final_after)

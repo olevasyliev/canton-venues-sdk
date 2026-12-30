@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "canton_venues"))
 
+import crosscheck  # noqa: E402
 import exit_cost  # noqa: E402
 import market_archive  # noqa: E402
 import model as m  # noqa: E402
@@ -241,6 +242,8 @@ def test_trade_counts_go_to_the_private_record_only_and_a_final_day_keeps_its_do
         calls.append(url)
         if url == weekly.TEMPLE:
             return {"total_volume_usd": 5.0, "trade_count": 3, "markets": [{"symbol": "CC/USDCx", "quote_volume": 5.0, "trade_count": 3}]}
+        if url == crosscheck.TEMPLE_LIST:  # every market it lists is in its report: no trade list to add up
+            return [{"base_currency": "CC", "target_currency": "USDCx"}]
         return {"data": {"volume_cc": "1000", "swap_count": "7.0000000000"}}
     weekly.fetch_days(cache, {}, NOW, get, counts=counts)
     c = cache["cantex"][str(old)]
@@ -257,7 +260,7 @@ def test_trade_counts_go_to_the_private_record_only_and_a_final_day_keeps_its_do
     weekly.fetch_days(cache, {}, NOW, get, counts=counts)  # every day read is final and counted
     # but Temple's of the last 72 hours, which late settlement still moves
     young = sum(NOW < end - k * DAY + 72 * 3600 for k in range(4))
-    assert [u for u in calls if not u.startswith(weekly.ROCKY)] == [weekly.TEMPLE] * young and young == 3
+    assert [u for u in calls if not u.startswith(weekly.ROCKY)] == [weekly.TEMPLE, crosscheck.TEMPLE_LIST] * young and young == 3
     # on request: the average trade per venue and day, Temple per market
     rows = {(r["venue"], r["day"]): r for r in volume_ledger.averages(cache, counts, NOW)}
     t = rows[("temple", volume_ledger._day(old))]

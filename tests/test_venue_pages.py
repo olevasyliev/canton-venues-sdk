@@ -902,7 +902,7 @@ def test_the_overview_carries_every_figure_right_now_and_perpetuals_showed(tmp_p
     tm = _ov_text(page("temple"))
     for mk, vol in (("CBTC/USDCx", "$30M"), ("CC/USDCx", "$3.5M"), ("eXAU/USDCx", "$400")):
         assert re.search(rf"{re.escape(mk)} (book not read this tick ){{4}}{re.escape(vol)}", tm), mk
-    assert "its settled volume in its quote token, as Temple reports it" in tm
+    assert "its settled volume in dollars, as Temple reports it" in tm
     rk = _ov_text(page("rocky"))
     assert "CBTC/USDCx" in rk and "$2M" in rk and "cETH/USDC.B" in rk.replace("CETH", "cETH") and "$800K" in rk
     assert "converted to dollars (USDC.B at $1, other quote tokens at our price)" in rk

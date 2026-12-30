@@ -98,11 +98,11 @@ def test_a_temple_market_that_trades_unread_is_in_the_summary_and_told(tmp_path,
     volume = {**VOLUME, "CBTC/eXAU": "7.25", "CC/USDA": "0"}
     out = _tick(tmp_path, monkeypatch, optional={"temple": _temple(volume, ("CBTC/eXAU", "CC/USDA"))})
     s = out["summary"]
-    assert s["temple_unread"] == {"CBTC/eXAU": 7.25}  # in its quote token, not dollars; CC/USDA traded 0
+    assert s["temple_unread"] == {"CBTC/eXAU": None}  # no price of eXAU there: no dollar figure; CC/USDA traded 0
     now = time.time()
     down = wd.troubles({**s, "t": now}, now, False)
     line = down["unread:CBTC/eXAU"][1]
-    assert "CBTC/eXAU" in line and "7 eXAU" in line and "do not read" in line
+    assert "CBTC/eXAU" in line and "how much in dollars we cannot tell" in line and "do not read" in line
     msg, _ = wd.check({**s, "t": now}, {}, datetime.fromtimestamp(now, UTC))
     assert msg and "short of data" in msg and "CBTC/eXAU" in msg
 

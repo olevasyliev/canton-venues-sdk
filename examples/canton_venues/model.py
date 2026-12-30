@@ -865,17 +865,18 @@ def book_hop(b: BookVenue, base: str, quote: str) -> Hop:
 # in USDC and, for every comparison against USDCx, the venue's market there too, as USDC.B is in the
 # dollar pairs; what it pays out is USDC, and every answer names the market.
 COUNTS_AS = {"USDC": "USDCX"}
-# A dollar token that counts as no other: trUSD, which Kora quotes gold, CBTC and cSOL in (29 Dec 2026). A book in
-# it is a market in trUSD alone, and its way to USDCx is the second swap, on the venue's own trUSD/USDCx
-# book, at that book's price, depth and fee: no par is assumed.
-OWN_DOLLARS = ("TRUSD",)
+# A dollar token that counts as no other: trUSD, which Kora quotes gold, CBTC and cSOL in (29 Dec 2026), and SBC,
+# which Temple quotes a second cSOL book in (since 8 Dec 2026). A book in it is a market in that token alone, and
+# its way to USDCx is the second swap, on the venue's own trUSD/USDCx or SBC/USDC book, at that book's price,
+# depth and fee: no par is assumed.
+OWN_DOLLARS = ("TRUSD", "SBC")
 
 
 def quote_key(symbol: str) -> str:
-    """The quote token's key of a dollar book, from its market name (``CC/USDC``, ``CC-USDCx``): USDC or
-    trUSD where the name says so, else USDCx, which every other book this is asked of is quoted in."""
-    q = key(symbol.replace("/", "-").rpartition("-")[2])
-    return q if q in COUNTS_AS or q in OWN_DOLLARS else "USDCX"
+    """The quote token's key of a book, from its market name (``CC/USDC``, ``CC-USDCx``, ``CBTC/eXAU``); USDCx
+    for a name that has none."""
+    _, sep, q = symbol.replace("/", "-").rpartition("-")
+    return key(q) if sep and q else "USDCX"
 
 
 def book_hops(b: BookVenue, base: str, quote: str, counts_as: str | None = None) -> list[Hop]:

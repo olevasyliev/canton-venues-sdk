@@ -138,7 +138,7 @@ def test_an_old_outside_source_waits_a_day_and_a_new_temple_market_is_told_at_on
     assert "DefiLlama TVL last read" in wd.check(old, {}, NOW)[0]
     new = summary(3, temple_unread={"BETH/USDCx": 2_700_000.0})
     text, state = wd.check(new, {}, NOW)
-    assert "Temple's BETH/USDCx traded 2,700,000 USDCx in 24h" in text and "Nothing for you to do" in text
+    assert "Temple's BETH/USDCx traded $2,700,000 in 24h" in text and "Nothing for you to do" in text
     later = NOW + timedelta(days=2)
     assert wd.check(new | {"t": later.timestamp() - 120}, state, later)[0] is None
 

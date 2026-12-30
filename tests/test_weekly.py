@@ -170,7 +170,9 @@ def test_fetch_days_reads_each_venue_day_once_with_a_24_hour_window_and_fails_al
         if url == cx.TEMPLE:
             if params["start_time"].startswith("2026-10-04"):
                 raise OSError("502")
-            return {"total_volume_usd": 36e6}
+            return {"total_volume_usd": 36e6, "markets": [{"symbol": "CC/USDC", "quote_volume": 36e6}]}
+        if url == cx.TEMPLE_LIST:
+            return [{"base_currency": "CC", "target_currency": "USDC"}]
         return {"data": {"volume_cc": "1000"}}
 
     cache = wk.fetch_days({}, {}, NOW, get)
@@ -183,7 +185,7 @@ def test_fetch_days_reads_each_venue_day_once_with_a_24_hour_window_and_fails_al
     calls.clear()
     wk.fetch_days(cache, {}, END + 7 * 3600, get)
     assert {p["start_time"][:10] for u, p in calls if u == cx.TEMPLE} == {"2026-10-06", "2026-10-05", "2026-10-04"}
-    assert {next(iter(p.values()))[:10] for u, p in calls if u != cx.TEMPLE} == {"2026-10-06"}
+    assert {next(iter(p.values()))[:10] for u, p in calls if u not in (cx.TEMPLE, cx.TEMPLE_LIST)} == {"2026-10-06"}
 
 
 def _built(tmp_path, h=None, now=NOW, guard=None):
@@ -311,7 +313,10 @@ def test_crosscheck_compares_the_weekly_sums_and_reports_a_stale_or_missing_week
         if url == cx.TEMPLE:
             temple_calls.append(params)
             t = int(cx.datetime.fromisoformat(params["start_time"].replace("Z", "+00:00")).timestamp()) - 1
-            return {"total_volume_usd": LLAMA["temple"] * (1 + 0.01 * (7 + (t - START) // DAY))}
+            return {"total_volume_usd": LLAMA["temple"] * (1 + 0.01 * (7 + (t - START) // DAY)),
+                    "markets": [{"symbol": "CC/USDC"}]}
+        if url == cx.TEMPLE_LIST:
+            return [{"base_currency": "CC", "target_currency": "USDC"}]
         raise AssertionError(url)
 
     figs = cx.weekly_figures(get, weekly)
@@ -474,7 +479,10 @@ def test_temples_day_is_read_again_for_three_days():
 
     def get(url, params):
         asked.append((url, params))
-        return {"total_volume_usd": 36e6} if url == cx.TEMPLE else {"data": {"volume_cc": "1000"}}
+        if url == cx.TEMPLE_LIST:
+            return [{"base_currency": "CC", "target_currency": "USDC"}]
+        return ({"total_volume_usd": 36e6, "markets": [{"symbol": "CC/USDC"}]} if url == cx.TEMPLE
+                else {"data": {"volume_cc": "1000"}})
 
     cache = wk.fetch_days({}, {}, FINAL, get)
     asked.clear()

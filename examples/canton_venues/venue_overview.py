@@ -1599,7 +1599,7 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
                    f"({fee}) in. {e(_network_fee_line(rid, f['name'], 'trade'))}")
     if row.get("markets_24h_usd"):
         out.append("A market&#x27;s 24h volume: " + (
-            f"its settled volume in its quote token, as {name} reports it." if _vp().VOLUME_BASIS.get(rid) == "usd"
+            f"its settled volume in dollars, as {name} reports it." if _vp().VOLUME_BASIS.get(rid) == "usd"
             else "the book&#x27;s turnover in its quote token, converted to dollars (USDC.B at $1, other quote "
                  "tokens at our price)."))
     if pools:

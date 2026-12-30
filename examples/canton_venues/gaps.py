@@ -106,11 +106,13 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
                             "comparison here.")
             if n := len(never):
                 # 29 Dec 2026: gold read $1.3M a day with Kora's $6.0M in a book we do not read, said on no page but Kora's
-                most = [_market(k) for k in sorted(never, key=lambda k: -never[k])]
+                most = [_market(k) for k in sorted(never, key=lambda k: -(never[k] or 0))]
+                known = None not in never.values()  # a market we cannot value is in ``volume_missing_markets`` too
                 said.append(f"{n} order book{'' if n == 1 else 's'} that trade{'s' if n == 1 else ''} "
-                            f"{'is' if n == 1 else 'are'} not read by us ({listed(most)}; {_usd(sum(never.values()))} in "
-                            f"24 hours), so {'it is' if n == 1 else 'they are'} in no price, depth, comparison or "
-                            f"token's volume here. That volume is in {name}'s own figure and in the total.")
+                            f"{'is' if n == 1 else 'are'} not read by us ({listed(most)}"
+                            f"{f'; {_usd(sum(never.values()))} in 24 hours' if known else ''}), so "
+                            f"{'it is' if n == 1 else 'they are'} in no price, depth, comparison or token's volume here."
+                            f"{f' That volume is in {name}{chr(39)}s own figure and in the total.' if known else ''}")
                 them += most
             out.append(_entry(v, name, "markets", ["prices"], None, f"{name}'s {listed(them, 2)}",
                               f"{name}: {' '.join(said)}", [*failed, *never]))

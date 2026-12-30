@@ -10,7 +10,8 @@ after midnight UTC (deploy/canton-venues-weekly.timer); no model is involved any
 Each venue's volume for each UTC day comes from the first of these that has it:
 
 1. The venue's own record of that exact day, read here and kept in ``weekly/days.json``:
-   Temple ``/api/exchange/settled_volume`` (USD, one call per day: it refuses windows over 24 h),
+   Temple ``/api/exchange/settled_volume`` (USD, one call per day: it refuses windows over 24 h) and, for the
+   markets that report leaves out, ``/api/exchange/historical_trades`` (settled trades, added up),
    Cantex ``/v1/public/volume`` (CC, converted at the mean of our own CC price readings that day,
    ``history.json``, when they cover at least ``MIN_PRICE_HOURS`` of its hours), and Tradecraft's
    hourly ``/volume_history``, summed into complete UTC days by the collector (venue_history.py).
@@ -64,7 +65,7 @@ from urllib.parse import quote
 
 import gaps
 import volume_ledger
-from crosscheck import CANTEX, TEMPLE, http_get
+from crosscheck import CANTEX, TEMPLE, http_get, temple_beyond
 from publish_guard import PublishGuard
 from venue_pages import (SITE, THEMES, UP, VENUES, X_ICON, _fit, _font, _hex, _mix, _shell, _write,
                          draw_logo, e, money, stamp)
@@ -139,15 +140,19 @@ def own_day(get, slug: str, t: int) -> dict:
     """One venue's own figure for the UTC day starting at ``t``: the window DefiLlama's adapters ask
     for too, day start + 1 s to day end. With its trade count (None when the venue gives none) and,
     for Temple, each market's dollar volume and trade count (``markets`` always there: it says the
-    record was asked for them), for the volume ledger (volume_ledger.py)."""
+    record was asked for them), for the volume ledger (volume_ledger.py). ``beyond`` names the markets
+    added to Temple's report from its own trade list (``crosscheck.temple_beyond``)."""
     params = {"start_time": _iso(t + 1), "end_time": _iso(t + DAY)}
     if slug == "temple":
         raw = _get_twice(get, TEMPLE, params)
         n = raw.get("trade_count")
         rows = [x for x in raw.get("markets") or [] if x.get("symbol") and x.get("quote_volume") is not None]
-        return {"usd": float(raw["total_volume_usd"]), "trades": None if n is None else int(n),
-                "markets": {x["symbol"]: float(x["quote_volume"]) for x in rows},
-                "market_trades": {x["symbol"]: int(x.get("trade_count") or 0) for x in rows}}
+        more = temple_beyond(lambda url, q: _get_twice(get, url, q), t, raw)
+        return {"usd": float(raw["total_volume_usd"]) + sum(v for v, _ in more.values()),
+                "trades": None if n is None else int(n) + sum(k for _, k in more.values()),
+                "markets": {**{x["symbol"]: float(x["quote_volume"]) for x in rows}, **{s: v for s, (v, _) in more.items()}},
+                "market_trades": {**{x["symbol"]: int(x.get("trade_count") or 0) for x in rows},
+                                  **{s: k for s, (_, k) in more.items()}}, "beyond": sorted(more)}
     if slug == "rocky":
         return rocky_day(get, t)
     raw = _get_twice(get, CANTEX, params)["data"]
@@ -203,8 +208,8 @@ def cc_price_day(history: dict, t: int) -> float | None:
 
 def fetch_days(cache: dict, history: dict, now: int, get=http_get, counts: dict | None = None) -> dict:
     """Read every venue-own day record the period and the one before still lack, and the volume
-    ledger's days (``volume_ledger.DAYS``) read before Temple's markets and the trade counts were
-    kept. ``cache`` (weekly/days.json, under the web root) gets the volumes; ``counts`` (kept off
+    ledger's days (``volume_ledger.DAYS``) read before Temple's markets, those its report leaves out
+    (30 Dec 2026) and the trade counts were kept. ``cache`` (weekly/days.json, under the web root) gets the volumes; ``counts`` (kept off
     the web root, None to drop them) gets the trade counts (``COUNT_KEYS``), given on request only.
     Each venue and day fails alone: a day that cannot be read is simply not there (and the card
     leaves it out). A re-read keeps a converted dollar figure: Cantex's needs our CC price readings
@@ -216,7 +221,7 @@ def fetch_days(cache: dict, history: dict, now: int, get=http_get, counts: dict 
         for slug in sorted(OWN_DAY):
             have = cache.setdefault(slug, {}).get(str(t))
             final = have is not None and have["t"] >= t + DAY + FINAL_AFTER.get(slug, FINAL_AFTER_S)
-            lacks = ((slug == "temple" and "markets" not in have) if have else True) or (
+            lacks = ((slug == "temple" and "beyond" not in have) if have else True) or (
                 counts is not None and str(t) not in counts.get(slug, {}))
             if final and not lacks:
                 continue

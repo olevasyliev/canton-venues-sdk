@@ -197,6 +197,21 @@ class TempleAdapter(OrderTradingAdapter):
             raise VenueRequestError(f"unexpected settled_volume response: {raw!r}")
         return raw
 
+    async def listed_volumes(self) -> dict[str, tuple[Decimal | None, Decimal | None]]:
+        """Every market Temple lists on its public tickers (no key): ``{"cSOL/SBC": (24h volume in the quote
+        token, last price)}``. The settled-volume report leaves out the markets quoted in anything but a
+        dollar of its own (cSOL/SBC, CBTC/eXAU, 30 Dec 2026); on every market both hold, the two figures
+        were equal to the dollar that day, so this one counts settled trades too."""
+        raw = await self._get("/api/exchange/tickers", keyed=False)
+        if not isinstance(raw, list) or not raw:
+            raise VenueRequestError(f"unexpected tickers response: {raw!r}"[:300])
+        out = {}
+        for t in raw:
+            base, quote = t.get("base_currency"), t.get("target_currency")
+            if base and quote:
+                out[f"{base}/{quote}"] = (_maybe(t.get("target_volume")), _maybe(t.get("last_price")))
+        return out
+
     # === MarketDataAdapter ===============================================
 
     async def connect(self) -> None:

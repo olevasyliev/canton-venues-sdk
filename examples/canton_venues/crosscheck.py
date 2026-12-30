@@ -56,6 +56,9 @@ STALE_WEEKLY_S = 2 * 86400  # a weekly card whose period ended over two days ago
 
 GECKO = "https://api.coingecko.com/api/v3/simple/price"
 TEMPLE = "https://api.templedigitalgroup.com/api/exchange/settled_volume"
+TEMPLE_LIST = "https://api.templedigitalgroup.com/api/exchange/tickers"  # every market, with its 24h volume
+TEMPLE_TAPE = "https://api.templedigitalgroup.com/api/exchange/historical_trades"
+TEMPLE_DOLLARS = ("USDC", "USDCX")  # counted at $1
 CANTEX = "https://api.cantex.io/v1/public/volume"
 POOLPARTY = "https://api-mainnet.cantonwallet.com/canton/pool-party/public/v1"
 ONESWAP = "https://api.oneswap.cc/swapv2/api/rt/pools"
@@ -105,6 +108,53 @@ def http_get(url: str, params: dict | None = None, sleep: Callable[[float], None
 
 # === outside figures =======================================================
 # Each returns {(slug, figure): (value, source)}; a source that fails leaves its figures out.
+
+def temple_listed(get: Get) -> dict[str, tuple[float, float]]:
+    """Every market on Temple's public tickers: its 24h volume in its quote token and its last price."""
+    raw = get(TEMPLE_LIST, None)
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"no markets listed: {str(raw)[:80]}")
+    return {f"{x['base_currency']}/{x['target_currency']}": (float(x.get("target_volume") or 0),
+                                                             float(x.get("last_price") or 0)) for x in raw}
+
+
+def temple_beyond(get: Get, t: int, report: dict) -> dict[str, tuple[float, int]]:
+    """The markets Temple's settled-volume ``report`` of the UTC day from ``t`` leaves out, each with that
+    day's dollars and trades, added up from Temple's own list of settled trades (5,000 a page). The report
+    holds the markets quoted in a dollar only: cSOL/SBC, open since 8 Dec 2026, traded $0.9M on 24 Dec and is
+    in none. A quote token is worth its last trade of the day on Temple's own dollar market."""
+    held = {x.get("symbol") for x in report.get("markets") or []}
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    window = {"settled_only": "true", "start_time": datetime.fromtimestamp(t + 1, UTC).strftime(fmt),
+              "end_time": datetime.fromtimestamp(t + 86400, UTC).strftime(fmt)}
+
+    def trades(raw) -> list[dict]:
+        return [x for side in ("buy", "sell") for x in raw.get(side) or []]
+
+    def worth(quote: str) -> float:
+        for dollar in ("USDC", "USDCx"):
+            got = trades(get(TEMPLE_TAPE, {**window, "ticker_id": f"{quote}_{dollar}", "limit": 1}))
+            if got:
+                return float(got[0]["price"])
+        raise ValueError(f"no dollar price of {quote} that day")
+    out = {}
+    for symbol in sorted(set(temple_listed(get)) - held):
+        base, _, quote = symbol.partition("/")
+        total, n, cursor = 0.0, 0, None
+        while True:
+            raw = get(TEMPLE_TAPE, {**window, "ticker_id": f"{base}_{quote}", "limit": 5000,
+                                    **({"cursor": cursor} if cursor else {})})
+            rows = trades(raw)
+            total, n = total + sum(float(x["target_volume"]) for x in rows), n + len(rows)
+            if not raw.get("has_more"):
+                break
+            if not rows or raw.get("next_cursor") in (None, cursor):  # more, and no way to it: not the whole day
+                raise ValueError(f"{symbol}: its trades end before the day does")
+            cursor = raw["next_cursor"]
+        if n:
+            out[symbol] = (total * (1.0 if quote.upper() in TEMPLE_DOLLARS else worth(quote)), n)
+    return out
+
 
 def _cc_usd(get: Get) -> float:
     return float(get(GECKO, {"ids": "canton-network", "vs_currencies": "usd"})["canton-network"]["usd"])
@@ -165,7 +215,16 @@ def venue_figures(get: Get, now: datetime) -> dict:
     def temple():
         raw = get(TEMPLE, {"start_time": (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                            "end_time": now.strftime("%Y-%m-%dT%H:%M:%SZ")})
-        return {("temple", "spot_volume"): (float(raw["total_volume_usd"]), "Temple settled_volume")}
+        listed = temple_listed(get)  # its report leaves out the markets in another token than a dollar
+        held = {x.get("symbol") for x in raw.get("markets") or []}
+        rest = 0.0
+        for s, (v, _) in listed.items():
+            q = s.partition("/")[2]
+            if v and s not in held:
+                rest += v * (1.0 if q.upper() in TEMPLE_DOLLARS else
+                             (listed.get(f"{q}/USDC") or listed.get(f"{q}/USDCx") or (0, 0.0))[1])
+        return {("temple", "spot_volume"): (float(raw["total_volume_usd"]) + rest,
+                                            "Temple settled_volume and tickers")}
 
     def cantex():
         vol = float(get(CANTEX, None)["data"]["volume_cc"])
@@ -272,8 +331,8 @@ def weekly_figures(get: Get, weekly: dict) -> dict:
             for t in days:
                 raw = get(TEMPLE, {"start_time": datetime.fromtimestamp(t + 1, UTC).strftime(fmt),
                                    "end_time": datetime.fromtimestamp(t + 86400, UTC).strftime(fmt)})
-                total += float(raw["total_volume_usd"])
-            out[("weekly", "volume:temple:own")] = (total, "Temple settled_volume, same days")
+                total += float(raw["total_volume_usd"]) + sum(v for v, _ in temple_beyond(get, t, raw).values())
+            out[("weekly", "volume:temple:own")] = (total, "Temple settled_volume and trade list, same days")
         except Exception as exc:  # noqa: BLE001
             log.warning("temple weekly: %s", type(exc).__name__)
             out[("_failed", "temple weekly")] = (None, "temple weekly")

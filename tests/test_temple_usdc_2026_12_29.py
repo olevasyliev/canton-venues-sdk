@@ -102,7 +102,7 @@ def test_closed_markets_are_no_error_and_no_unread_market(tmp_path, monkeypatch)
 def test_a_market_unread_in_both_dollars_is_still_told(tmp_path, monkeypatch):
     volume = {"CC/USDC": "13448", "cSOL/USDC": "8077", "CBTC/eXAU": "7.25"}
     s = _tick(tmp_path, monkeypatch, optional={"temple": _temple(volume=volume)})["summary"]
-    assert s["temple_unread"] == {"CBTC/eXAU": 7.25, "cSOL/USDC": 8077.0}
+    assert s["temple_unread"] == {"CBTC/eXAU": None, "cSOL/USDC": 8077.0}
 
 
 def test_usdcs_own_book_alone_is_not_temple_read(tmp_path, monkeypatch):

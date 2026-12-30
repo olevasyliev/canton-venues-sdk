@@ -38,7 +38,9 @@ def fake_get(fail=(), **values):
         if url == cx.GECKO:
             return {"canton-network": {"usd": CC}}
         if url == cx.TEMPLE:
-            return {"total_volume_usd": str(v["temple"]), "markets": []}
+            return {"total_volume_usd": str(v["temple"]), "markets": [{"symbol": "CC/USDC"}]}
+        if url == cx.TEMPLE_LIST:
+            return [{"base_currency": "CC", "target_currency": "USDC", "target_volume": str(v["temple"]), "last_price": "1"}]
         if url == cx.CANTEX:
             return {"data": {"volume_cc": str(v["cantex_cc"])}}
         if url.endswith("/volume"):

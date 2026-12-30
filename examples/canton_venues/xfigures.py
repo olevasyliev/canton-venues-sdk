@@ -554,7 +554,7 @@ def _bought(b: dict, usd_in: float) -> float | None:
     return None if got is None else got * (1 - float(b["fee"]))
 
 
-QUOTED = {"USDC": "USDC", "TRUSD": "trUSD"}  # how a card writes what a book is quoted in, else USDCx
+QUOTED = {"USDC": "USDC", "TRUSD": "trUSD", "SBC": "SBC"}  # how a card writes what a book is quoted in, else USDCx
 SIZES = (1_000, 10_000, 50_000, 100_000, 250_000, 500_000)
 # what a trade is priced on: token key -> its row in execution.json
 COST = {"CC": "USDCX", "CBTC": "CBTC:USD", "EXAU": "EXAU:USD", "CSOL": "CSOL:USD", "EXAG": "EXAG:USD"}

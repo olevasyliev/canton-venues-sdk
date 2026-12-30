@@ -111,10 +111,15 @@ CAVEATS = {
                "Temple's books are quoted in USDC, the token Circle issues on Canton, since 29 Dec 2026 (in USDCx "
                "before). USDC counts as USDCx, the same dollar, while the two trade within 1% of each other; what a "
                "sale there pays is USDC.",
+               "A book in another token, cSOL/SBC (open since 8 Dec 2026) or CBTC/eXAU, is in our prices, depth and "
+               "comparisons since 30 Dec. SBC and eXAU are worth what Temple's own USDC books of them say; a trade "
+               "against USDC is two orders, each with its price impact and fee, and such a book weighs by the thinner "
+               "of the two. A comparison takes one book a trade: a size split over both cSOL books would cost less.",
                "Temple's CC/USDC book is in every CC/USDCx comparison and in the CC price (weighted by "
                "its depth), not in the token list.",
                "Temple's volume counts a trade once it has settled, so the last hours can still rise when "
-               "settlement runs late; a finished day is read again for three days."],
+               "settlement runs late; a finished day is read again for three days. Its volume report leaves out the "
+               "books in another token than a dollar; we add them from Temple's public tickers and trade list."],
     "rocky": ["Taker fee 0.025% is the rate in Rocky's own example on its homepage; it publishes no fee "
               "schedule. No network fee per trade: Rocky settles from your deposited balance in 5-second "
               "batches, by its docs; Rocky has not confirmed it to us.",
@@ -1298,7 +1303,7 @@ def stats(f: dict) -> list[dict]:
     out = []
     if f.get("spot_volume"):
         rank = ordinal_rank(f["spot_rank"], f["spot_n"])
-        out.append({"k": "Spot volume, 24h" + (", V4" if f.get("volume_scope") else ""),
+        out.append({"k": "Spot volume, 24h" + ("" if not (cut := f.get("volume_scope")) else ", V4" if cut.startswith("V4") else ", part"),
                     "v": short_money(f["spot_volume"]), "m": "spot_volume",
                     "n": rank or spot_share_text(f)})
     if f.get("perp_volume"):

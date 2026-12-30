@@ -11,7 +11,8 @@ Environment=PYTHONUNBUFFERED=1
 User=canton-venues
 Group=canton-venues
 ExecStart=/opt/canton-venues/.venv/bin/python weekly.py --api /var/www/canton-venues/api/v1 --out /var/www/canton-venues
-TimeoutStartSec=1200
+# a day of Temple's cSOL/SBC trades is about 25 pages; the first run after 30 Dec 2026 reads a month of them
+TimeoutStartSec=1800
 MemoryMax=200M
 CPUQuota=25%
 # Hardening, 30 Nov 2026 (audit C-4); see canton-venues.service. It writes the weekly pages and card
