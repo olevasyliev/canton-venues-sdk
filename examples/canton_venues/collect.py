@@ -306,7 +306,7 @@ VENUES = [
     {"id": "poolparty", "name": "Pool Party", "kind": "Spot AMM", "status": "priced",
      "note": "Reserves and volume from the public API. CC pairs priced; fee (0.30%) from CCTools."},
     {"id": "oneswap", "name": "OneSwap", "kind": "Spot AMM", "status": "priced",
-     "note": "Reserves from the public API. CC pairs priced. Volume is not published."},
+     "note": "Reserves and each pool's 24h volume from the public API, the volume as OneSwap reports it."},
     # read through its web app's public routes since 2026-10-28 (no documented API yet; one is on its Q4
     # roadmap); before that "waiting"
     {"id": "canborsa", "name": "Canborsa", "kind": "Perpetuals", "status": "priced",
@@ -561,6 +561,10 @@ class Collector:
         self.marketless: set[str] = set()  # tokens with no market left this tick (``_marketless``)
         self.temple_priced = False
         self.rocky_books: dict[str, float] = {}  # each Rocky spot book's 24h turnover in dollars, this tick
+        # OneSwap this tick: each pool's own 24h volume in dollars, the pools it gives none for, its CC pools
+        self.os_volume: dict[str, float] = {}
+        self.os_missing: list[str] = []
+        self.os_cc: set[str] = set()
         self.ekiden_unread: list[str] = []  # Ekiden's versions not read this tick while the other was
         self.canborsa_30d: float | None = None  # Canborsa's own 30-day perp volume, every market, this tick
         self.metal_spot: dict[str, Decimal] = {}  # gold and silver spot this tick (METALS), when usable
@@ -590,7 +594,7 @@ class Collector:
         self.fail_times: list[int] = []  # ticks that failed, for summary.json failed_ticks_1h
         self.last_error: dict | None = None  # the last failed tick's error and time
         self.temple_cc_book = False  # Temple's CC/USDCx book read this tick (it weighs most in the CC price)
-        self.vol_seen: dict[str, dict] = {"tc": {}, "tc7": {}, "pp": {}}  # per-pool 24h volume, last good read and when
+        self.vol_seen: dict[str, dict] = {"tc": {}, "tc7": {}, "pp": {}, "os": {}}  # per-pool 24h volume, last good read and when
         self.started = int(time.time())
         self.usdcx_last = Decimal(1)  # CoinGecko's last good USDCx price
         self.temple_error: str | None = None  # why Temple's keyed books were not read, when they were not
@@ -1923,6 +1927,8 @@ class Collector:
                 own[c] = sum(self.clob_volume[c].values())
         if "poolparty" in self.live and self.slow.get("pp_volume") is not None:
             own["poolparty"] = self._pp_volume_usd(self.cc_usd_last)[1]
+        if "oneswap" in self.live and self.os_volume:
+            own["oneswap"] = sum(self.os_volume.values())
         # A venue total that leaves out markets with no figure says so (30 Nov 2026): Kora's sum skipped a
         # market Kora marks stale, Tradecraft's a pool with no 24h figure in the last hour (its total still
         # ages out after an hour), Rocky's a market with no fresh candle and no ticker figure; each was a
@@ -1930,7 +1936,8 @@ class Collector:
         partial = {**{c: self.clob_missing[c] if own.get(c) is not None else [] for c in CLOB},
                    "tradecraft": (self.slow.get("tc_missing") or []) if own.get("tradecraft") is not None else [],
                    "rocky": self.rocky_unknown if own.get("rocky") is not None else [],
-                   "temple": temple_unvalued if own.get("temple") is not None else []}
+                   "temple": temple_unvalued if own.get("temple") is not None else [],
+                   "oneswap": self.os_missing if own.get("oneswap") is not None else []}
         rows = []
         for v in VENUES:
             vol = own.get(v["id"])
@@ -1988,8 +1995,8 @@ class Collector:
 
     def _cc_volume(self, books, tickers, tc_states, cc_usd, now) -> dict:
         """CC's own 24h volume on each DEX where it has a market we read: every pool and book with CC on
-        one side, in dollars. A DEX with CC markets and no volume figure this tick is None (OneSwap
-        publishes none; a read past its age limit), and the total is what is known. ``cantex_24h`` is all
+        one side, in dollars. A DEX with CC markets and no volume figure this tick is None (a read past
+        its age limit), and the total is what is known. ``cantex_24h`` is all
         of Cantex; this is CC on every venue (the home page's CC card showed Cantex alone until 6 Nov)."""
         cc = float(cc_usd)
         # every AMM pool we price pairs CC with a token, so each venue in the books has CC markets
@@ -2005,6 +2012,8 @@ class Collector:
             out["tradecraft"] = sum(tc_vol.get(a, 0.0) for a in tc_cc)
         if "poolparty" in self.live and self.slow.get("pp_volume") is not None:
             out["poolparty"] = self._pp_volume_usd(cc_usd)[1]  # the CC side of every CC pool, as its total
+        if self.os_volume.keys() & self.os_cc:
+            out["oneswap"] = sum(v for k, v in self.os_volume.items() if k in self.os_cc)
         if self.temple_cc_book:
             out.setdefault("temple", None)
         if self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S):
@@ -2143,6 +2152,7 @@ class Collector:
             by_inst[(t["instrument_admin"], t["instrument_id"])] = t["instrument_symbol"]
             by_id.setdefault(t["instrument_id"], set()).add(t["instrument_symbol"])
         self.slow["pp_pool_of"] = {}
+        self.os_volume, self.os_missing, self.os_cc = {}, [], set()
         for venue in ("oneswap", "poolparty"):
             src = await self._venue(venue)
             if src is None:
@@ -2157,6 +2167,8 @@ class Collector:
                     vols, _ = self._volume_seen("pp", got, list(got))
                     self.slow["pp_volume"] = vols
                 self.fresh[venue] = int(time.time())
+                if venue == "oneswap":
+                    await self._oneswap_volume(src, pools)
             except Exception as exc:  # noqa: BLE001
                 self._drop(venue, exc)
                 continue
@@ -2171,11 +2183,13 @@ class Collector:
                     if p.reserve_a > 0 and p.reserve_b > 0:  # a pool of two other tokens
                         self._other(venue, name(p.token_a) or (p.symbol_a or "?")[:8], name(p.token_b) or (p.symbol_b or "?")[:8],
                                     p.reserve_a, p.reserve_b, p.output, named=bool(name(p.token_a) and name(p.token_b)),
-                                    formula="cp", fee=p.fee)
+                                    formula="cp", fee=p.fee, pool_id=p.pool_id)
                     continue
                 cc_is_a = p.token_a.id == cc_inst.id
                 if venue == "oneswap" and (p.token_a if cc_is_a else p.token_b) != cc_inst:
                     continue  # an "Amulet" from another issuer is not CC
+                if venue == "oneswap":
+                    self.os_cc.add(p.pool_id)
                 tok = p.token_b if cc_is_a else p.token_a
                 if tok.admin:
                     sym = by_inst.get((tok.admin, tok.id))
@@ -2198,6 +2212,24 @@ class Collector:
                     venue, sym, cc_res, tok_res, p.fee, Decimal(0),
                     m.FORMULAS["cp"](cc_res, tok_res, p.fee), "cp", p.fee)
                 self.slow.setdefault("pp_pool_of", {})[(venue, m.key(sym))] = p.pool_id
+
+    async def _oneswap_volume(self, src, pools) -> None:
+        """OneSwap's own 24h volume of each pool, in dollars (``self.os_volume``: pool id -> USD), and the pools
+        with none it gives (``self.os_missing``). It failing leaves the pools read and the volume unknown."""
+        try:
+            got = await _within(src.volumes_usd([p.pool_id for p in pools]), READ_S, "oneswap volume")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("oneswap volume: %r", exc)
+            got = {}
+        self.os_volume, missing = self._volume_seen("os", {k: float(v) for k, v in got.items()}, [p.pool_id for p in pools])
+        names = {p.pool_id: f"{p.symbol_a}/{p.symbol_b}" for p in pools}
+        self.os_volume = {k: v for k, v in self.os_volume.items() if k in names}  # a pool taken off its list
+        self.os_missing = sorted("CC/" + n.removeprefix("Amulet/") if n.startswith("Amulet/") else n
+                                 for n in (names[k] for k in missing)) if self.os_volume else []
+
+    def _os_volume(self, sym: str) -> float | None:
+        """The 24h volume of ``sym``'s CC pool on OneSwap, None when it is not known."""
+        return self.os_volume.get((self.slow.get("pp_pool_of") or {}).get(("oneswap", sym)))
 
     def _feed_fresh(self, venue: str, src) -> None:
         """Raise when an adapter's feed carries its own as-of time (``as_of``: route -> time; Pool Party's
@@ -2285,13 +2317,14 @@ class Collector:
         return None
 
     def _other_json(self, prices) -> list[dict]:
-        """Pools without CC (lp.json other_pools), valued by ``_other_tvl``; a V7 pool's row carries its volume."""
+        """Pools without CC (lp.json other_pools), valued by ``_other_tvl``; a V7 pool's row and OneSwap's carry their volume."""
         vols = self._tc_volumes(int(time.time()))
         rows = [{"venue": p["venue"], "pair": f"{p['a']}/{p['b']}{p['tag']}",
                  "reason": "V7: concentrated liquidity" if p["cl"] else "pairs two tokens, not CC",
                  "tvl_usd": r(self._other_tvl(p, prices), 2),
                  **({"version": "V7", "depth_1pct_usd": r(self._other_depth(p, prices), 2),
                      "volume_24h_usd": r(vols.get(p["pool_id"]), 2)} if p["cl"] else {}),
+                 **({"volume_24h_usd": r(self.os_volume.get(p["pool_id"]), 2)} if p["venue"] == "oneswap" else {}),
                  **({"not_trading_since": p["still"]["since"]} if p.get("still") else {})} for p in self.other_pools]
         return sorted(rows, key=lambda x: -(x["tvl_usd"] or 0))
 
@@ -3024,7 +3057,7 @@ class Collector:
                          "liquidity_usd": r(2 * p.cc_reserve * cc_usd, 2),
                          "depth_1pct_usd": r(m.amm_depth_usd(p, cc_usd), 2),
                          **({"not_trading_since": st["since"]} if (st := self.still.get((v, sym))) else {})}
-        vol = vol_cx.get(sym, 0.0) + pp_vol.get(sym, 0.0) + temple_vol.get(sym, 0.0)
+        vol = vol_cx.get(sym, 0.0) + pp_vol.get(sym, 0.0) + temple_vol.get(sym, 0.0) + (self._os_volume(sym) or 0)
         for v, info in ob.get(sym, {}).items():
             # a book's liquidity is what rests within 1% of mid, not a pool's full reserves
             venues[v] = {"price_usd": info["price_usd"], "liquidity_usd": info["depth_usd"],
@@ -3063,7 +3096,7 @@ class Collector:
             week = list(hourly.values())
         spark = [round(v, 8) for t, v in week][-168:]
         # a Pool Party pool with no volume figure is unknown too, not 0 (its feed sent {} for every pool)
-        unknown = ("oneswap" in venues or ("tradecraft" in venues and not tc_live)
+        unknown = (("oneswap" in venues and self._os_volume(sym) is None) or ("tradecraft" in venues and not tc_live)
                    or ("temple" in venues and not temple_live)
                    or any(c in venues and not _volume_published(c) for c in CLOB)
                    or ("poolparty" in venues and sym not in pp_vol)
@@ -3093,8 +3126,7 @@ class Collector:
             "liquidity_usd": r(sum(x["liquidity_usd"] for x in live.values())
                                + sum(x["liquidity_usd"] or 0 for x in live_others), 2),
             "volume_24h_usd": r(vol, 2),
-            # False when it traded nowhere in 24h (OneSwap publishes no volume, so a token there is
-            # unknown): its price is then CC's times a frozen ratio, and alerts and the pegs post
+            # False when it traded nowhere in 24h (unknown where a venue's volume is): its price is then CC's times a frozen ratio, and alerts and the pegs post
             # skip it (USDM1's pool did not trade for 8 days while CC walked it "off its peg")
             "traded_24h": traded,
             "change_24h": None if quiet else r(m.change(src, now_ms, 86400_000)),
@@ -3108,7 +3140,7 @@ class Collector:
             "venues": venues,
             # its pools of two other tokens, one row each: the venue's pair, its price there (the other
             # token's price times the pool's ratio), depth within 1%, whole reserves and 24h volume
-            # (Tradecraft's own; null where the venue publishes none)
+            # (Tradecraft's and OneSwap's own; null where the venue gives none)
             "other_pools": others,
             "spark_7d": spark,
         }
@@ -3125,7 +3157,8 @@ class Collector:
             unit = self.cc_at.get(o["venue"], theirs_usd) if other == CC else theirs_usd
             px = unit * theirs / mine if unit else None
             side = theirs * theirs_usd if theirs_usd else mine * prices[sym]
-            vol = tc_vol.get(o["pool_id"]) if o["venue"] == "tradecraft" and (tc_live or o["cl"]) else None
+            vol = (self.os_volume.get(o["pool_id"]) if o["venue"] == "oneswap" else
+                   tc_vol.get(o["pool_id"]) if o["venue"] == "tradecraft" and (tc_live or o["cl"]) else None)
             rows.append({"venue": o["venue"], "pair": f"{o['a']}/{o['b']}{o['tag']}", "vs": other,
                          **({"version": "V7"} if o["cl"] else {}),
                          "price_usd": r(px, 8) if px is not None else None,
@@ -3410,7 +3443,8 @@ class Collector:
             for v, p in pools.items():
                 tvl = float(2 * p.cc_reserve * cc_usd)
                 vol = (cx_vol.get(sym) if v == "cantex" else tc_vol.get(tc_by_sym.get(sym, ""), None)
-                       if v == "tradecraft" else pp_vol.get(sym) if v == "poolparty" else None)
+                       if v == "tradecraft" else pp_vol.get(sym) if v == "poolparty"
+                       else self._os_volume(sym) if v == "oneswap" else None)
                 rows.append({
                     **({"not_trading_since": st["since"]} if (st := self.still.get((v, sym))) else {}),
                     "venue": v, "pair": f"CC/{p.token}", "tvl_usd": round(tvl, 2),

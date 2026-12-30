@@ -796,7 +796,7 @@ def cost_html(buy: float | None, sell: float | None, each_way_ok: bool = True) -
 
 
 # a figure a tile does not have: "none" read as zero (29 Dec 2026). Not published by the venue, else unknown to us
-NOT_KNOWN = {"oneswap": "not published"}
+NOT_KNOWN: dict[str, str] = {}
 
 
 def _tile(k: str, v: str, n: str, unknown: bool = False) -> str:
@@ -1182,7 +1182,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         if vol is not None:
             tiles.append(_tile("Spot volume, 24h", e(money(vol)), e(_volume_note(f, row))))
         else:
-            why = (f"{name} publishes no volume" if rid not in vp.VOLUME_BASIS or rid == "oneswap"
+            why = (f"{name} publishes no volume" if rid not in vp.VOLUME_BASIS
                    else "not read in the last hour")
             tiles.append(_tile("Spot volume, 24h", NOT_KNOWN.get(rid, "unknown"), e(why), True))
         d1, d7 = day_short(s7["days"][0]), day_short(s7["days"][-1])
@@ -1195,7 +1195,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                                f"{e(d1)} to {e(d7)}; {e(led_note)}"))
         elif vol is None and not s7["held"]:
             tiles.append(_tile("Spot volume, 7 days", NOT_KNOWN.get(rid, "unknown"),
-                               e(f"{name} publishes no volume" if rid == "oneswap" else "no day record kept"), True))
+                               e("no day record kept"), True))
         elif s7["ledger_t"] and not s7["listed"]:
             tiles.append(_tile("Spot volume, 7 days", "n/a", e(f"not in the volume {led_note}"), True))
         else:
@@ -1332,7 +1332,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             out.append(panel)
             charts["vs"] = {"keys": keep, "cls": ser_cls, "ranges": cdata}
         else:
-            why = (f"{e(name)} publishes no volume, so there is no daily volume to draw." if vol is None
+            why = (f"{e(name)}&#x27;s volume could not be read, and no day of it is on record." if vol is None and not rows_d
                    else f"No closed UTC day of {e(name)}&#x27;s volume is on record yet." if not rows_d
                    else f"{e(name)}&#x27;s daily record has {len(rows_d)} day{'' if len(rows_d) == 1 else 's'} so far; "
                         f"the chart draws from {MIN_CHART_DAYS}.")
@@ -1365,7 +1365,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         elif pools:
             big = [p for p in pools if p["liq"] >= FLOOR_USD]
             small_ps = [p for p in pools if p["liq"] < FLOOR_USD]
-            vol_none = ("OneSwap publishes no volume" if rid == "oneswap" else "read, not published per pool"
+            vol_none = ("not read right now" if rid == "oneswap" else "read, not published per pool"
                         if rid == "tradecraft" else f"none in {name}'s 24h report" if vol is not None else "unknown")
             for p in big[:CARDS]:
                 cards.append(pool_card(p, ctx, tok, vol_none if p["kind"] == "cc" or rid == "oneswap"
@@ -1583,7 +1583,7 @@ def _pool_row(p: dict, ctx: dict, tok: dict) -> str:
         res = none
     c = p["cost_sell_bps"] if p["cost_sell_bps"] is not None else p["cost_buy_bps"]
     cost = f'<span class="{cost_class(c)}">{c:.0f} bp</span>' if c is not None else none
-    vol = e(money(p["vol24"])) if p["vol24"] is not None else '<span class="none">not published</span>'
+    vol = e(money(p["vol24"])) if p["vol24"] is not None else '<span class="none">unknown</span>'
     nt = bool(p["since"])
     status = ('<td class="l flag hide-sm">not trading</td>' if nt else '<td class="l hide-sm"><span class="muted">trading</span></td>')
     ntm = '<span class="ntm">not trading</span>' if nt else ""

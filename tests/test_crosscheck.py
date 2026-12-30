@@ -16,7 +16,7 @@ CC = 0.12
 
 def published(**over):
     figs = {"temple": {"spot_volume": 34e6}, "cantex": {"spot_volume": 3.6e6, "tvl": 3.1e6},
-            "pool-party": {"spot_volume": 2600.0, "tvl": 168_000.0}, "oneswap": {"tvl": 234_000.0},
+            "pool-party": {"spot_volume": 2600.0, "tvl": 168_000.0}, "oneswap": {"tvl": 234_000.0, "spot_volume": 720_000.0},
             "rocky": {"perp_volume": 4.7e6, "spot_volume": 2.8e6}, "ekiden": {"perp_volume": 286_000.0}}
     for k, v in over.items():
         figs[k.replace("_", "-")].update(v)
@@ -26,7 +26,7 @@ def published(**over):
 def fake_get(fail=(), **values):
     """Outside sources agreeing with ``published()`` unless ``values`` says otherwise."""
     v = {"temple": 34.2e6, "cantex_cc": 3.6e6 / CC, "pp_cc": 2600 / CC, "pp_res": 168_000 / CC / 2,
-         "os_res": 234_000 / CC / 2, "rocky": 4.7e6, "ekiden": 286_000.0, "llama_cantex": 4.4e6,
+         "os_res": 234_000 / CC / 2, "os_vol": 720_000.0, "rocky": 4.7e6, "ekiden": 286_000.0, "llama_cantex": 4.4e6,
          "llama_tvl": 2.8e6, "llama_rocky": 2.6e6} | values
     calls = []
 
@@ -51,10 +51,12 @@ def fake_get(fail=(), **values):
                               "HECTO-USDC.B": {"HECTO": "9", "USDC.B": "9"}}}
         if url == cx.ONESWAP:
             cc = {"symbol": "CC", "id": "Amulet", "admin": "DSO::1220"}
-            return [{"assetX": cc, "assetY": {"symbol": "HANDL", "id": "HANDL", "admin": "x"},
+            return [{"id": "rt-1", "assetX": cc, "assetY": {"symbol": "HANDL", "id": "HANDL", "admin": "x"},
                      "reserveX": str(v["os_res"]), "reserveY": "1"},
                     {"assetX": {"symbol": "HECTO", "id": "HECTO", "admin": "h"}, "assetY": cc,
                      "reserveX": "1", "reserveY": "999999", "visible": False}]
+        if url.startswith(cx.ONESWAP[:-1] + "/") and url.endswith("/ticker"):  # the hidden pool, with no id, is not asked
+            return {"volume24h": {"usd": str(v["os_vol"]) if "/rt-1/" in url else None, "swaps": None}}
         if url == cx.ROCKY_PERP:
             return [{"quoteVolume": str(v["rocky"] - 1e6)}, {"quoteVolume": "1000000"}]
         if url in (cx.EKIDEN, cx.EKIDEN_V2):  # its two versions, one of them without a trade
@@ -74,7 +76,7 @@ def test_silent_when_every_figure_agrees():
     text, rows = cx.run(published(), fake_get(), NOW)
     assert text is None
     checked = {(r["venue"], r["figure"]) for r in rows}
-    assert {("temple", "spot_volume"), ("cantex", "spot_volume"), ("pool-party", "tvl"), ("oneswap", "tvl"),
+    assert {("temple", "spot_volume"), ("cantex", "spot_volume"), ("pool-party", "tvl"), ("oneswap", "tvl"), ("oneswap", "spot_volume"),
             ("rocky", "perp_volume"), ("ekiden", "perp_volume"), ("cantex", "tvl")} <= checked
     # Pool Party's DefiLlama TVL counts non-CC pools too: never compared with our CC-pool liquidity
     assert not any(r["venue"] == "pool-party" and r["figure"] == "tvl" and "DefiLlama" in r["source"] for r in rows)
@@ -112,11 +114,11 @@ def test_pools_without_cc_count_in_the_reference_as_on_the_card():
             out["pools"]["CBTC-USDC.B"] = {"CBTC": "0.37", "USDC.B": "30000"}
         if url == cx.ONESWAP:  # HECTO priced through its CC pool, then its HECTO/cETH pool counts
             cc = {"symbol": "CC", "id": "Amulet", "admin": "DSO::1220"}
-            out += [{"assetX": cc, "assetY": {"symbol": "HECTO", "id": "HECTO", "admin": "h"},
+            out += [{"id": "rt-2", "assetX": cc, "assetY": {"symbol": "HECTO", "id": "HECTO", "admin": "h"},
                      "reserveX": str(20_000 / CC), "reserveY": "200000"},
-                    {"assetX": {"symbol": "HECTO", "id": "HECTO", "admin": "h"},
+                    {"id": "rt-3", "assetX": {"symbol": "HECTO", "id": "HECTO", "admin": "h"},
                      "assetY": {"symbol": "cETH", "id": "cETH", "admin": "e"}, "reserveX": "100000", "reserveY": "4"},
-                    {"assetX": {"symbol": "CC", "id": "Amulet", "admin": "fake::1"},  # not CC: left out
+                    {"id": "rt-4", "assetX": {"symbol": "CC", "id": "Amulet", "admin": "fake::1"},  # not CC: left out
                      "assetY": {"symbol": "USDCx", "id": "USDCx", "admin": "u"}, "reserveX": "1", "reserveY": "50000"}]
         return out
 
@@ -138,10 +140,10 @@ def test_a_token_priced_two_pools_away_from_cc_still_values_its_pools():
         if url == cx.ONESWAP:
             cc = {"symbol": "CC", "id": "Amulet", "admin": "DSO::1220"}
             tok = lambda s: {"symbol": s, "id": s, "admin": s.lower()}  # noqa: E731
-            out += [{"assetX": cc, "assetY": tok("HECTO"), "reserveX": str(20_000 / CC), "reserveY": "200000"},
-                    {"assetX": tok("HECTO"), "assetY": tok("TUSDT"), "reserveX": "180000", "reserveY": "18000"},
-                    {"assetX": tok("cSOL"), "assetY": tok("TUSDT"), "reserveX": "300", "reserveY": "22000"},
-                    {"assetX": tok("AAA"), "assetY": tok("BBB"), "reserveX": "5", "reserveY": "5"}]  # no path: nothing
+            out += [{"id": "rt-5", "assetX": cc, "assetY": tok("HECTO"), "reserveX": str(20_000 / CC), "reserveY": "200000"},
+                    {"id": "rt-6", "assetX": tok("HECTO"), "assetY": tok("TUSDT"), "reserveX": "180000", "reserveY": "18000"},
+                    {"id": "rt-7", "assetX": tok("cSOL"), "assetY": tok("TUSDT"), "reserveX": "300", "reserveY": "22000"},
+                    {"id": "rt-8", "assetX": tok("AAA"), "assetY": tok("BBB"), "reserveX": "5", "reserveY": "5"}]  # no path: nothing
         return out
 
     # CC/HECTO $40K; HECTO/TUSDT $18K + $18K; cSOL/TUSDT twice its $22K of TUSDT

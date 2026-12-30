@@ -113,7 +113,7 @@ def tick() -> dict:
         {"id": "kora", "name": "Kora", "kind": "Spot order book", "status": "priced", "volume_24h_usd": 6068282.91},
         {"id": "ekiden", "name": "Ekiden", "kind": "Perpetuals", "status": "priced", "volume_24h_usd": 151402.49},
         {"id": "poolparty", "name": "Pool Party", "kind": "Spot AMM", "status": "down", "volume_24h_usd": None},
-        {"id": "oneswap", "name": "OneSwap", "kind": "Spot AMM", "status": "priced", "volume_24h_usd": None}]
+        {"id": "oneswap", "name": "OneSwap", "kind": "Spot AMM", "status": "priced", "volume_24h_usd": 1500.0}]
     usdcx_pair = {"key": "USDCX", "kind": "cc", "symbol": "USDCx", "venues": ["cantex", "kora", "tradecraft"],
                   "market_mid": 0.073514614096, "books": {"kora": {"market": "CC-USDCx", "fee": 0.00025}},
                   "rows": _rows(CC_ROWS)}
@@ -121,11 +121,11 @@ def tick() -> dict:
                  "books": {"kora": {"market": "CBTC-USDCx", "fee": 0.00025}}, "rows": _rows(CBTC_ROWS)}
     out = {
         "summary": {"t": T, "status": "ok", "cc_usd": 0.07348771, "cantex_24h": {"volume_usd": 1074321.85},
-                    "cc_24h": {"volume_usd": 2913546.2, "venues": {"temple": 1714056.49, "cantex": 1074285.02,
+                    "cc_24h": {"volume_usd": 2913646.2, "venues": {"temple": 1714056.49, "cantex": 1074285.02,
                                                                    "tradecraft": 97800.88, "kora": 27403.81,
-                                                                   "oneswap": None}},
+                                                                   "oneswap": 100.0}},
                     "down_since": {}, "optional_down": {"poolparty": T - 3600}},
-        "venues": {"t": T, "venues": venues, "spot_volume_24h_usd": 22247526.17, "spot_priced_share": 1.0,
+        "venues": {"t": T, "venues": venues, "spot_volume_24h_usd": 22249026.17, "spot_priced_share": 1.0,
                    "perp_volume_24h_usd": 375885.94},
         "tokens": {"t": T, "tokens": [
             {"key": "USDCX", "symbol": "USDCx", "price_usd": USDCX_USD, "liquidity_usd": _liq("cantex") + _liq("tradecraft"),
@@ -207,10 +207,10 @@ def test_the_live_figures_pass_every_check():
 def test_the_spot_total_is_the_sum_of_its_rows_and_names_the_one_left_out():
     s = snapshot()
     assert not sc.check_totals(s).findings  # Kora's own as-reported figure is in the total: no finding
-    s["venues"]["spot_volume_24h_usd"] = 22247526.17 - 6068282.91
+    s["venues"]["spot_volume_24h_usd"] = 22249026.17 - 6068282.91
     (f,) = [f for f in sc.check_totals(s).findings if f.key == "totals:spot_volume"]
     assert f.key == "totals:spot_volume" and f.published == "$16.2M"
-    assert f.expected.startswith("$22.2M, the sum of the 5 spot venue rows") and "(Kora is not in the total)" in f.expected
+    assert f.expected.startswith("$22.2M, the sum of the 6 spot venue rows") and "(Kora is not in the total)" in f.expected
 
 
 def test_the_cc_price_and_the_priced_share_are_one_figure_everywhere():

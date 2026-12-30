@@ -14,6 +14,9 @@ Venue-shape notes:
   "the pool's 0.30% swap fee"). On top, a per-swap network fee is carved from
   the input, "typically around $1.5–2" per the docs. It is not in the pool
   data and is NOT included in ``ReservePool.output``.
+- ``GET /api/rt/pool/{id}/ticker`` carries the pool's own 24h volume in dollars, ``volume24h.usd``, over a
+  rolling day (seen 30 Dec 2026: $722K over the 18 pools; on 2026-10-03 it was null on every pool). That day
+  14 swaps of ``/api/rt/pool/{id}/trades`` matched the changes in the pool's reserves.
 - Reserves come twice: as JSON numbers at the top level and as decimal strings
   under ``accounting``. The strings are used, so nothing is lost to floats.
 - The docs do not spell out the curve; constant product with the fee on the
@@ -23,6 +26,7 @@ Venue-shape notes:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from decimal import Decimal
 
@@ -90,6 +94,22 @@ class OneSwapPublicData:
             if pool.reserve_a > 0 and pool.reserve_b > 0:
                 out.append(pool)
         return out
+
+    async def volumes_usd(self, pool_ids: list[str]) -> dict[str, Decimal]:
+        """Each pool's own rolling 24h volume in dollars, as OneSwap's ticker reports it. A pool whose ticker
+        gives none, or does not answer, is left out: unknown, not 0."""
+        turn = asyncio.Semaphore(6)
+
+        async def one(pool_id: str) -> Decimal | None:
+            async with turn:
+                raw = await self._get(f"/api/rt/pool/{pool_id}/ticker")
+            usd = (raw.get("volume24h") or {}).get("usd") if isinstance(raw, dict) else None
+            return None if usd is None else to_decimal(usd)
+        got = await asyncio.gather(*map(one, pool_ids), return_exceptions=True)
+        for pool_id, x in zip(pool_ids, got, strict=True):
+            if isinstance(x, Exception):
+                log.warning("oneswap: ticker of %s: %r", pool_id, x)
+        return {k: x for k, x in zip(pool_ids, got, strict=True) if isinstance(x, Decimal) and x >= 0}
 
     @staticmethod
     def _pool(p: dict) -> ReservePool:

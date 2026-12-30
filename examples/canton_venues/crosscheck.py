@@ -260,6 +260,11 @@ def venue_figures(get: Get, now: datetime) -> dict:
                 pools.append(tuple(sides))
         return {("oneswap", "tvl"): (pools_usd(pools, cc), "OneSwap pools at CoinGecko CC")}
 
+    def oneswap_volume():
+        usd = [((get(f"{ONESWAP[:-1]}/{p['id']}/ticker", None) or {}).get("volume24h") or {}).get("usd")
+               for p in get(ONESWAP, None) if p.get("swapsEnabled", True) and p.get("visible", True)]
+        return {("oneswap", "spot_volume"): (sum(float(x) for x in usd if x is not None), "OneSwap pool tickers")}
+
     def rocky():
         vol = sum(float(t.get("quoteVolume") or 0) for t in get(ROCKY_PERP, None))
         return {("rocky", "perp_volume"): (vol, "Rocky /fapi ticker")}
@@ -271,6 +276,7 @@ def venue_figures(get: Get, now: datetime) -> dict:
     attempt("temple", temple)
     attempt("rocky", rocky)
     attempt("ekiden", ekiden)
+    attempt("oneswap", oneswap_volume)
     if cc:
         attempt("cantex", cantex)
         attempt("poolparty", poolparty)

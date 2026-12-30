@@ -43,7 +43,7 @@ def test_every_kind_of_gap_is_named_with_its_time_and_reason():
                  row("rocky", "Rocky", vol=None),
                  row("edel", "Edel", volume_partial=True, volume_missing_markets=["CBTC-USDCX"]),
                  row("tradecraft", "Tradecraft", "Spot AMM", volume_scope="V4 pools only"),
-                 row("oneswap", "OneSwap", "Spot AMM", vol=None), row("silvana", "Silvana", status="closed", vol=None)],
+                 row("oneswap", "OneSwap", "Spot AMM"), row("silvana", "Silvana", status="closed", vol=None)],
                 since={"kora": NOW - HOUR, "temple": NOW - 30 * HOUR}, stale={"poolparty": 1_793_600_000},
                 temple_books=False, books={"edel": ["CC-USDCX"]}, pairs=["CBTC:USD"])
     text = {(x["venue"], x["missing"]): x["text"] for x in got}
@@ -58,10 +58,15 @@ def test_every_kind_of_gap_is_named_with_its_time_and_reason():
 
 
 def test_nothing_missing_is_an_empty_list_and_no_sentence():
-    assert build([row("temple", "Temple"), row("oneswap", "OneSwap", "Spot AMM", vol=None)]) == []
+    assert build([row("temple", "Temple"), row("oneswap", "OneSwap", "Spot AMM")]) == []
     assert gaps.line([], "Not in it:") == ""
-    # a venue that publishes no volume is still named beside a volume total
-    assert [x["name"] for x in gaps.outside_total([])] == ["OneSwap"]
+
+
+def test_a_venue_that_publishes_no_volume_is_still_named_beside_a_volume_total(monkeypatch):
+    assert gaps.outside_total([]) == []  # OneSwap was the last one, until its volume was read on 30 Dec 2026
+    monkeypatch.setattr(gaps, "NO_VOLUME", {"quiet": "Quiet"})
+    assert build([row("quiet", "Quiet", "Spot AMM", vol=None)]) == []
+    assert [(x["name"], x["short"]) for x in gaps.outside_total([])] == [("Quiet", "Quiet (publishes no volume)")]
 
 
 def test_rocky_out_is_one_gap_not_two():
@@ -84,7 +89,7 @@ def test_a_book_that_trades_and_is_not_read_by_us_is_named_with_what_it_trades()
     assert "2 order books that trade are not read by us (eXAU/trUSD and CBTC/trUSD; $9.0M in 24 hours)" in x["text"]
     assert "token's volume" in x["text"] and "in Kora's own figure and in the total" in x["text"]
     assert gaps.touching(got, "EXAU") and gaps.touching(got, "CBTC") and not gaps.touching(got, "CETH")
-    assert gaps.outside_total(got) == [{**gaps.outside_total([])[0]}]  # the total has Kora's volume in it
+    assert gaps.outside_total(got) == []  # the total has Kora's volume in it
     # one book that failed and one never read: one entry, both said
     (y,) = build([row("kora", "Kora")], books={"kora": ["CC-USDCx"]}, unread={"kora": {"eXAU-trUSD": 400.0}})
     assert "1 order book gave no usable prices" in y["text"] and "1 order book that trades is not read by us" in y["text"]

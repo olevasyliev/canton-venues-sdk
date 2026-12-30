@@ -48,7 +48,7 @@ def test_a_deep_pool_against_another_token_sets_the_price_not_a_dust_cc_pool(tmp
     (row,) = ceth["other_pools"]
     assert (row["venue"], row["pair"], row["vs"]) == ("oneswap", "USDM1/cETH", "USDM1")
     assert row["price_usd"] == pytest.approx(1500, rel=1e-3)
-    assert row["volume_24h_usd"] is None  # OneSwap publishes no volume
+    assert row["volume_24h_usd"] is None  # this OneSwap gives no volume: unknown, not 0
     # one figure for the pool in the token's row and in lp.json (the self-check compares them)
     (lp,) = [x for x in got["lp"]["other_pools"] if x["pair"] == "USDM1/cETH"]
     assert row["liquidity_usd"] == pytest.approx(lp["tvl_usd"], rel=1e-9)

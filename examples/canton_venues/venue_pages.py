@@ -95,7 +95,7 @@ KEYED_BOOKS = {"temple"}
 PERP_VOLUME_USD = {"canborsa"}
 VOLUME_BASIS = {"temple": "usd", "tradecraft": "usd", "cantex": "cc", "poolparty": "cc_leg",
                 "rocky": "quote", "rocky_perp": "quote", "ekiden": "quote", "canborsa": "quote", "kora": "usd",
-                "edel": "quote"}
+                "edel": "quote", "oneswap": "usd"}
 
 # Venues that publish a 24h volume we do not count yet (collect.KORA_VOLUME_PUBLISHED): their pages say
 # "not counted yet", not "not published", which would be untrue of them.
@@ -149,7 +149,8 @@ CAVEATS = {
              "sides quote.",
              "Volume is Edel's own 24h turnover per market in USDCx, as Edel reports it, converted at our USDCx "
              "price."],
-    "oneswap": ["Volume is not published, so OneSwap has no volume figure or volume rank.",
+    "oneswap": ["Volume is the 24h figure OneSwap reports for each pool in dollars, added up; read since 30 Dec 2026, so "
+                "its daily record starts there. No fee income is shown: we have not confirmed what part of the fee its pools keep.",
                 "Priced from reserves as a constant-product pool with a 0.30% fee.",
                 "Network fee per trade: OneSwap's own quote, taken from the amount sold, read every hour. "
                 "Our own trades on 5 Nov 2026 returned what it quoted (12.20 CC selling CC, 1.47 USDCx "

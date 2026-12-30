@@ -285,8 +285,8 @@ server = MCPServer(
 
 @server.tool(title="Canton DEX market overview", annotations=read_only("Canton DEX market overview"))
 def market_overview() -> dict:
-    """Canton DEX market right now: CC price and CC's own 24h volume on each DEX (null where a venue
-    publishes no volume), spot volume per venue we read, Canton's TVL for the day named, top movers, the
+    """Canton DEX market right now: CC price and CC's own 24h volume on each DEX (null where a venue's
+    volume could not be read), spot volume per venue we read, Canton's TVL for the day named, top movers, the
     largest premiums to global prices, and the latest alerts."""
     s = load("summary")
     v = load("venues")

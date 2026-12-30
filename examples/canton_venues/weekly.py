@@ -41,8 +41,7 @@ Each venue's volume for each UTC day comes from the first of these that has it:
   none is missing); otherwise "Spot volume, Canton venues we read".
 
 Left out because the data does not exist for a week: best execution (we keep a snapshot, not a
-week of quotes), new markets listed (no market list from a week ago), perps (not spot) and OneSwap
-(publishes no volume).
+week of quotes), new markets listed (no market list from a week ago), and perps (not spot).
 
 Before anything is overwritten the period's total goes through the publish guard
 (publish_guard.py, state in ``weekly/published.json``): an implausible jump or stale data keeps the
@@ -755,7 +754,7 @@ def notes(w: dict) -> list[str]:
                        "its pools moved, so the day counts as $0.")
     if w["change"] is None:
         out.append("No week-on-week change: not every venue counted has all seven days before this period.")
-    out.append("Not in the total: perps, and OneSwap, which publishes no volume.")
+    out.append("Not in the total: perps.")
     return out
 
 

@@ -193,7 +193,7 @@ def build(hist: dict, cache: dict, now: int, venues: list[dict]) -> dict:
                        "daily record; for Kora and Edel their own daily candles stand only where our reading is "
                        "missing or over 10% short; a day marked still had no trade; figures lists every record the day has and check says whether they "
                        f"agree within {int(AGREE * 100)}%. A venue with no record for a day is missing that "
-                       "day, never estimated. Perpetuals are not counted; OneSwap publishes no volume."),
+                       "day, never estimated. Perpetuals are not counted; OneSwap's days start on 30 Dec 2026, when we first read its volume."),
             "on_request": ON_REQUEST}
 
 

@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 DAY = 86400
 SPOT, PERPS = ["prices", "volume"], ["perps"]
 # a venue that publishes no volume at all is in no volume total either; said there, not a reading that failed
-NO_VOLUME = {"oneswap": "OneSwap"}
+NO_VOLUME: dict[str, str] = {}  # OneSwap was here until its pools' tickers gave a 24h volume (30 Dec 2026)
 
 
 def when(t: float, now: float) -> str:
