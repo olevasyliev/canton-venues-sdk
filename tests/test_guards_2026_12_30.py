@@ -234,3 +234,16 @@ def test_the_collector_shows_a_volume_that_jumped_and_keeps_it_out_of_the_record
     out = _two(tmp_path, monkeypatch, {"volume": {"fees_cc": "10", "lp_fees_cc": "9", "volume_cc": "100000000", "swap_count": "100"}})
     row = next(v for v in out["venues"]["venues"] if v["id"] == "cantex")
     assert row["volume_24h_usd"] > 1e7 and _entry(out, "volume_odd")["doubt"]
+
+
+def test_a_book_with_one_side_empty_is_not_told_to_the_owner_as_a_market_we_do_not_read(tmp_path, monkeypatch):
+    """Edel's NEOPRIME/USDCx, 30 Dec 2026: read every tick, and nobody sells."""
+    import dataclasses
+
+    from test_accuracy_batch1 import _tick
+    from test_kora_trusd_2026_12_29 import VOLUME, _books, _kora
+    books = _books()
+    books["CBTC-trUSD"] = dataclasses.replace(books["CBTC-trUSD"], asks=())
+    out = _tick(tmp_path, monkeypatch, optional={"kora": _kora(books, VOLUME)})
+    assert "unread_markets" not in out["summary"]
+    assert any(x["venue"] == "kora" and "CBTC-trUSD" in x.get("markets", ()) for x in out["summary"]["not_read"])  # the site says it

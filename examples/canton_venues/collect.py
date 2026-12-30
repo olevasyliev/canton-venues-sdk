@@ -679,6 +679,7 @@ class Collector:
         # whether what a venue answers can be so, against what it answered before (guards.py)
         self.guards = guards.Guards(load_json(self.state / "guards.json", {}))
         self.odd: list[dict] = []
+        self.one_sided: set[tuple[str, str]] = set()  # books read this tick with a side empty
         self.unread_elsewhere: dict[str, dict[str, float]] = {}  # the other book venues' markets that trade and we do not read
         # last tick's prices, kept over a restart: token -> venue -> (price, depth), and CC's
         self.seen_at: dict[str, dict[str, tuple[float, float]]] = self.guards.state.get("seen") or {}
@@ -1574,6 +1575,7 @@ class Collector:
                 errors.append(f"{mk.symbol}: {type(exc).__name__}: {exc}"[:120])
                 continue
             if book.mid_price is None:  # a side empty: no market to compare
+                self.one_sided.add((name, mk.symbol))
                 continue
             if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
                 self._book_unread(name, mk.symbol)
@@ -2602,7 +2604,7 @@ class Collector:
         now_ms = now * 1000
         self._pair_fees(now)
         self.stale_feeds, self.pairs_failed, self.sections_failed, self.connect_failed = {}, [], [], set()
-        self.books_unread = {}
+        self.books_unread, self.one_sided = {}, set()
         self.guards.begin(now)
         # A core venue that does not answer is left out of this tick: none of its prices are shown (an
         # older read is never passed off as current), its row says down, and the rest is published.
@@ -3682,7 +3684,8 @@ class Collector:
         since.setdefault("rocky_perp", self.fresh.get("rocky_perp") or since.get("rocky"))
         books = {v: list(s) for v, s in self.books_unread.items()}
         unread = self._traded_unread(venues, read)
-        self.unread_elsewhere = {v: {s: r(x, 2) for s, x in u.items() if x >= 1000 and s not in books.get(v, ())}
+        self.unread_elsewhere = {v: {s: r(x, 2) for s, x in u.items() if x >= 1000 and s not in books.get(v, ())
+                                     and (v, s) not in self.one_sided}  # we read it, and nobody quotes one side
                                  for v, u in unread.items() if v not in self.halted}
         # a book asked for and not usable is named with that reason; one we never ask for, as not read by us
         if t := {s: v for s, v in self._temple_unread().items() if s not in books.get("temple", ())}:

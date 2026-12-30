@@ -69,3 +69,9 @@ def test_a_second_route_that_does_not_answer_is_told_once_and_is_no_disagreement
     assert "cantex (its second volume route)" in text and state["disagree"]["figures"] == []
     again, _ = cc.run(_pub(cantex=1e6), get=_get, now=NOW, state=state)
     assert again is None
+
+
+def test_a_venue_not_read_is_not_told_as_a_card_that_disagrees():
+    get = lambda url, params=None: _get(url, params)  # noqa: E731
+    assert "kora spot_volume" in cc.run(_pub(kora=245_000), get=get, now=NOW)[0]
+    assert "kora spot_volume" not in (cc.run(_pub(kora=245_000), get=get, now=NOW, down=frozenset({"kora"}))[0] or "")

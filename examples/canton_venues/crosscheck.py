@@ -521,7 +521,7 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
         if now.timestamp() - t > STALE_CARDS_S and _id(slug) not in down:
             lines.append(f"{html.escape(slug)} card not republished for {(now.timestamp() - t) / 3600:.1f} h.")
     for r in rows:
-        if r["over"]:
+        if r["over"] and _id(r["venue"]) not in down:  # its card is held at the day it was last read
             lines.append(f"{html.escape(r['venue'])} {r['figure']}: card {_usd(r['ours'])}, "
                          f"{html.escape(r['source'])} {_usd(r['theirs'])} ({r['gap'] * 100:+.0f}%, "
                          f"limit {r['limit'] * 100:.0f}%)")
