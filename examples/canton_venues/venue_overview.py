@@ -957,6 +957,11 @@ def _funding_text(x: dict) -> str:
 # and commodities since its open API, 21 Dec 2026)
 PERP_KIND = {"stock": "stock perpetual", "index": "index perpetual", "commodity": "commodity perpetual"}
 
+# said under a venue's daily perps chart: a step in it that is ours, not the market's
+PERP_DAYS_NOTE = {"ekiden": " Up to 29 Dec 2026 these are its V1 alone, from 30 Dec both versions, V1 and V2: the step "
+                            "between them is our reading, not growth."}
+
+
 def perp_card(x: dict, ctx: dict, tok: dict) -> str:
     base = tkey(x.get("base") or "?")
     price = x.get("mark") or x.get("last")
@@ -975,7 +980,7 @@ def perp_card(x: dict, ctx: dict, tok: dict) -> str:
     quote = x.get("quote") or ""
     bidask = (f'Bid {px(x["bid"])}, ask {px(x["ask"])}' if x.get("bid") and x.get("ask") else "no bid and ask read")
     return f"""<article class="mcard">
-  <header><i class="sw {_cls(tok, base)}"></i>{_logo(ctx, base) if base == "CC" else ""}<b>{e(x.get("base") or "?")}/{e(quote)}</b><span class="kind">{e(PERP_KIND.get(x.get("category"), "perpetual"))}</span></header>
+  <header><i class="sw {_cls(tok, base)}"></i>{_logo(ctx, base) if base == "CC" else ""}<b>{e(x.get("base") or "?")}/{e(quote)}</b><span class="kind">{e(PERP_KIND.get(x.get("category"), "perpetual"))}{f", {e(x['version'])}" if x.get("version") else ""}</span></header>
   <div class="mpx num">{e(px(price)) if price else "n/a"}<small>{e(quote)} {which}</small></div>
   <p class="mpx2">{e(bidask)}</p>
   <dl>
@@ -1466,10 +1471,11 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                        "venue</span></h3>")
         out.append(f'<div class="stats ovstats">{"".join(tiles)}</div>')
         # open interest by market
-        ois = {f"{x.get('base')}/{x.get('quote')}": x["open_interest_usd"] for x in perps
-               if x.get("open_interest_usd")}
+        def pair(x: dict) -> str:  # one name a market: Ekiden lists the same pairs on both of its versions
+            return f"{x.get('base')}/{x.get('quote')}" + (f" {x['version']}" if x.get("version") else "")
+        ois = {pair(x): x["open_interest_usd"] for x in perps if x.get("open_interest_usd")}
         if ois:
-            okeys = {f"{x.get('base')}/{x.get('quote')}": tkey(x.get("base") or "?") for x in perps}
+            okeys = {pair(x): tkey(x.get("base") or "?") for x in perps}
             tot_oi = sum(ois.values())
             segs, keys_ = [], []
             for k, v in sorted(ois.items(), key=lambda kv: -kv[1]):
@@ -1489,7 +1495,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         prow_d = perp_days(slug, ctx)
         if len([r for r in prow_d if r["usd"]]) >= MIN_CHART_DAYS:
             sub = (f"Our reading of {e(name)}&#x27;s 24-hour perps volume just after each midnight UTC, kept since "
-                   f"{e(day_long(prow_d[0]['t']))}. Venue total only: perps volume by market is not kept per day.")
+                   f"{e(day_long(prow_d[0]['t']))}. Venue total only: perps volume by market is not kept per day."
+                   f"{e(PERP_DAYS_NOTE.get(slug, ''))}")
             panel, cdata = chart_panel("vp", "Daily perps volume", prow_d, sub, {}, False, [], "")
             out.append(panel)
             charts["vp"] = {"keys": [], "cls": {}, "ranges": cdata}
@@ -1505,7 +1512,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         perp_notes = _perp_notes(f, perps)
         if prest:
             rows_html = "".join(
-                f'<tr><td class="l"><i class="sw {_cls(ptok, tkey(x.get("base") or "?"))}"></i><b>{e(x.get("base") or "?")}/{e(x.get("quote") or "")}</b></td>'
+                f'<tr><td class="l"><i class="sw {_cls(ptok, tkey(x.get("base") or "?"))}"></i><b>{e(x.get("base") or "?")}/{e(x.get("quote") or "")}</b>{" " + e(x["version"]) if x.get("version") else ""}</td>'
                 f'<td>{e(px(x.get("mark") or x.get("last"))) if (x.get("mark") or x.get("last")) else "n/a"}</td>'
                 f'<td>{"n/a" if x.get("basis") is None else e(signed(x["basis"] * 100, 2)) + "%"}</td>'
                 f'<td class="hide-sm">{_funding_text(x)}</td>'

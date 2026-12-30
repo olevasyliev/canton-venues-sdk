@@ -72,6 +72,7 @@ from cantonvenues import (
     TempleAdapter,
     TradecraftAdapter,
 )
+from cantonvenues.venues.ekiden import MAINNET_V2_BASE_URL as EKIDEN_V2_URL
 
 log = logging.getLogger("venues")
 
@@ -300,7 +301,8 @@ VENUES = [
     {"id": "edel", "name": "Edel", "kind": "Spot order book", "status": "priced",
      "note": "Order books, each market's taker fee and 24h volume per market from the public API."},
     {"id": "ekiden", "name": "Ekiden", "kind": "Perpetuals", "status": "priced",
-     "note": "MainNet tickers, mark, index and funding from the public API."},
+     "note": "Tickers, mark, index and funding of both its MainNet versions, V1 and V2, from their public APIs. "
+             "Volume as Ekiden reports it."},
     {"id": "poolparty", "name": "Pool Party", "kind": "Spot AMM", "status": "priced",
      "note": "Reserves and volume from the public API. CC pairs priced; fee (0.30%) from CCTools."},
     {"id": "oneswap", "name": "OneSwap", "kind": "Spot AMM", "status": "priced",
@@ -374,6 +376,35 @@ def write_json(path: Path, data) -> None:
         log.warning("%s: %d non-finite number(s) written as null", path.name, len(bad))
     tmp.write_text(json.dumps(clean, separators=(",", ":"), default=float, allow_nan=False))
     os.replace(tmp, path)
+
+
+class EkidenVersions:
+    """Ekiden runs two exchanges on MainNet, both listed as Production in its docs: V1 (single-collateral) and
+    V2 (multi-collateral), each with its own markets, positions and volume. We read V1 alone until 30 Dec 2026,
+    by when all of its trading was on V2, and showed it as $0. One that does not answer leaves the other read."""
+
+    def __init__(self) -> None:
+        self.versions = {"V2": EkidenAdapter(base_url=EKIDEN_V2_URL), "V1": EkidenAdapter()}
+        self.up: set[str] = set()
+
+    async def ready(self, version: str) -> EkidenAdapter:
+        if version not in self.up:
+            await self.versions[version].connect()
+            self.up.add(version)
+        return self.versions[version]
+
+    def lost(self, version: str) -> None:
+        self.up.discard(version)  # asked who it is again before its next read
+
+    async def connect(self) -> None:
+        got = await asyncio.gather(*map(self.ready, self.versions), return_exceptions=True)
+        if not self.up:
+            raise next(x for x in got if isinstance(x, BaseException))
+
+    async def close(self) -> None:
+        self.up.clear()
+        for a in self.versions.values():
+            await a.close()
 
 
 async def _within(coro, budget: float, what: str):
@@ -520,7 +551,7 @@ class Collector:
         self.tradecraft = TradecraftAdapter()
         # order-book venues: optional, each fails alone and reconnects on a later tick
         self.optional = {"rocky": RockyAdapter(), "rocky_perp": RockyAdapter("perp"), "kora": KoraAdapter(),
-                         "edel": EdelAdapter(), "ekiden": EkidenAdapter(), "oneswap": OneSwapPublicData(),
+                         "edel": EdelAdapter(), "ekiden": EkidenVersions(), "oneswap": OneSwapPublicData(),
                          "poolparty": PoolPartyPublicData(), "temple": TempleAdapter(),
                          "canborsa": CanborsaPublicData()}
         self.live: set[str] = set()
@@ -530,6 +561,7 @@ class Collector:
         self.marketless: set[str] = set()  # tokens with no market left this tick (``_marketless``)
         self.temple_priced = False
         self.rocky_books: dict[str, float] = {}  # each Rocky spot book's 24h turnover in dollars, this tick
+        self.ekiden_unread: list[str] = []  # Ekiden's versions not read this tick while the other was
         self.canborsa_30d: float | None = None  # Canborsa's own 30-day perp volume, every market, this tick
         self.metal_spot: dict[str, Decimal] = {}  # gold and silver spot this tick (METALS), when usable
         self.metal_seen: dict[str, tuple[Decimal, int]] = {}  # each index's last value and since when
@@ -1513,7 +1545,7 @@ class Collector:
         return index
 
     async def _perps(self, gecko, cc_usd, now: int | None = None) -> list[dict]:
-        """Every perp market on Rocky and Ekiden and Canborsa's markets that traded or hold open interest
+        """Every perp market on Rocky, those of Ekiden's two versions and Canborsa's markets that traded or hold open interest
         (``_canborsa_perps``), each with its basis to an outside spot price where there is one."""
         rows = []
         now = now or int(time.time())
@@ -1555,48 +1587,68 @@ class Collector:
                 self.fresh["rocky_perp"] = int(time.time())
             except Exception as exc:  # noqa: BLE001
                 self._drop("rocky_perp", exc)
+        self.ekiden_unread = []
         ekiden = await self._venue("ekiden")
         if ekiden is not None:
-            async def read_ekiden() -> list[dict]:
+            async def read_version(version: str | None, adapter) -> list[tuple]:
+                if version is not None:
+                    adapter = await ekiden.ready(version)
                 # its funding rate is per its own interval, in minutes (10 on every market on 2026-11-30;
                 # ekiden.py): read with its markets each tick, unknown (null) when that read fails
                 interval: dict[str, int] = {}
                 try:
-                    interval = {mk.symbol: mk.funding_interval_minutes * 60 for mk in await ekiden.markets()
+                    interval = {mk.symbol: mk.funding_interval_minutes * 60 for mk in await adapter.markets()
                                 if mk.funding_interval_minutes and mk.funding_interval_minutes > 0}
                 except Exception as exc:  # noqa: BLE001
                     log.warning("ekiden funding intervals: %r", exc)
-                read = []  # kept only once the whole read succeeds, as Rocky's perps are
-                tickers = await ekiden.tickers()
+                tickers = await adapter.tickers()
                 if not tickers:
                     raise ValueError("no tickers returned")
-                for t in tickers:
-                    base, _, quote = t.symbol.partition("-")
-                    # dollars resting within 1% of mid, the quote token counted at $1 like turnover; a
-                    # crossed or frozen book measures nothing (Ekiden's was not checked before 30 Nov 2026)
-                    book = await ekiden.order_book(t.symbol, 200)
-                    usable = bool(book.mid_price) and book.best_bid.price < book.best_ask.price
-                    if book.mid_price and not usable:
-                        log.warning("ekiden book %s: crossed, no depth taken", t.symbol)
-                    usable = usable and not self._stale_book("ekiden", t.symbol, book)
-                    depth = m.book_depth_usd(book.bids, book.asks, book.mid_price, Decimal(1)) if usable else None
-                    ref = self._metal(base, t.index_price, now) if base in METALS else spot(base)
-                    # gold and silver are measured against Ekiden's own index, which its mark follows: a
-                    # basis of 0.00% there is the same number twice, not a market (1 Dec 2026). The index
-                    # still prices eXAU and eXAG elsewhere; this row shows no basis
-                    ref_row = None if base in METALS else ref
-                    read.append(self._perp_row("ekiden", t.symbol, base, quote, t.last_price, t.mark_price,
-                                               t.index_price, t.funding_rate, t.open_interest * t.mark_price,
-                                               t.turnover_24h, t.best_bid, t.best_ask,
-                                               float(ref_row) if ref_row is not None else None, depth,
-                                               funding_interval_s=interval.get(t.symbol),
-                                               category="commodity" if base in METALS else "crypto"))
-                return read
-            try:
-                rows += await _within(read_ekiden(), READ_S, "ekiden")
+                # kept only once the version's whole read succeeds, as Rocky's perps are
+                return [(version, t, await adapter.order_book(t.symbol, 200), interval.get(t.symbol)) for t in tickers]
+
+            # both of its exchanges, each failing alone: V2 first, whose index prices gold and silver
+            versions = getattr(ekiden, "versions", None) or {None: ekiden}
+            got = await asyncio.gather(*(_within(read_version(v, a), READ_S, f"ekiden {v or ''}".strip())
+                                         for v, a in versions.items()), return_exceptions=True)
+            failed = {v: x for v, x in zip(versions, got, strict=True) if isinstance(x, BaseException)}
+            for v, exc in failed.items():
+                log.warning("ekiden %s: %r", v or "", exc)
+                if v is not None:
+                    ekiden.lost(v)
+            if len(failed) == len(versions):
+                self._drop("ekiden", next(iter(failed.values())))
+            else:
+                self.ekiden_unread = [v for v in versions if v in failed]
                 self.fresh["ekiden"] = int(time.time())
-            except Exception as exc:  # noqa: BLE001
-                self._drop("ekiden", exc)
+            metals: dict[str, Decimal | None] = {}
+            for version, t, book, interval_s in (x for xs in got if not isinstance(xs, BaseException) for x in xs):
+                base, _, quote = t.symbol.partition("-")
+                if base in METALS and base not in metals:
+                    metals[base] = self._metal(base, t.index_price, now)
+                # a market nobody traded in the 24 hours or holds a position in is no row, as Canborsa's
+                if version is not None and not t.turnover_24h and not t.open_interest:
+                    continue
+                # dollars resting within 1% of mid, the quote token counted at $1 like turnover; a
+                # crossed or frozen book measures nothing (Ekiden's was not checked before 30 Nov 2026)
+                name = " ".join(filter(None, (version, t.symbol)))
+                usable = bool(book.mid_price) and book.best_bid.price < book.best_ask.price
+                if book.mid_price and not usable:
+                    log.warning("ekiden book %s: crossed, no depth taken", name)
+                usable = usable and not self._stale_book("ekiden", name, book)
+                depth = m.book_depth_usd(book.bids, book.asks, book.mid_price, Decimal(1)) if usable else None
+                # gold and silver are measured against Ekiden's own index, which its mark follows: a
+                # basis of 0.00% there is the same number twice, not a market (1 Dec 2026). The index
+                # still prices eXAU and eXAG elsewhere; this row shows no basis
+                ref = None if base in METALS else spot(base)
+                rows.append(self._perp_row("ekiden", t.symbol, base, quote, t.last_price, t.mark_price,
+                                           t.index_price, t.funding_rate, t.open_interest * t.mark_price,
+                                           t.turnover_24h, t.best_bid, t.best_ask,
+                                           float(ref) if ref is not None else None, depth,
+                                           funding_interval_s=interval_s,
+                                           category="commodity" if base in METALS else "crypto"))
+                if version is not None:
+                    rows[-1]["version"] = version
         rows += await self._canborsa_perps(spot)
         return sorted(rows, key=lambda x: -(x["turnover_24h_usd"] or 0))
 
@@ -1907,6 +1959,9 @@ class Collector:
                     rows[-1]["volume_from_tickers"] = temple_beyond
                 if not self._fresh("temple_tickers", now, TEMPLE_MAX_AGE_S):
                     rows[-1]["volume_scope"] = TEMPLE_REPORT_ONLY
+            if v["id"] == "ekiden" and self.ekiden_unread:
+                read = [x for x in ("V1", "V2") if x not in self.ekiden_unread]
+                rows[-1]["volume_scope"] = f"{gaps.listed(read)} alone"  # what the figure covers this tick
             if v["id"] == "canborsa" and self.canborsa_30d is not None:
                 # its own 30-day figure over every perp market, the only volume it publishes
                 rows[-1]["volume_30d_usd"] = r(self.canborsa_30d, 2)

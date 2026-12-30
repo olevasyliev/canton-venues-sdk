@@ -62,7 +62,7 @@
     {
       "name": "perps",
       "url": "https://cantonvenues.com/api/v1/perps.json",
-      "about": "perp markets on Rocky, Ekiden and Canborsa: price, basis, funding, spread"
+      "about": "perp markets on Rocky, Ekiden and Canborsa: price, basis, funding, spread; Ekiden runs two exchanges, V1 and V2, and version says which a market is on (both read since 30 Dec 2026, V1 alone before)"
     },
     {
       "name": "history",

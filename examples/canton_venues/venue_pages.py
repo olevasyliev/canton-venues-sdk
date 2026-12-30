@@ -156,7 +156,11 @@ CAVEATS = {
                 "selling USDCx)."],
     "poolparty": ["Fee (0.30%) from CCTools; priced from reserves as a constant-product pool.",
                   "Pool Party publishes no issuer, so its tokens match by instrument id."],
-    "ekiden": ["MainNet tickers, mark, index and funding from the public API."],
+    "ekiden": ["Ekiden runs two exchanges on MainNet, V1 (single-collateral) and V2 (multi-collateral), each with its "
+               "own markets and positions. Both are read since 30 Dec 2026, V1 alone before. A market with no trade in "
+               "24 hours and no open position is left out.",
+               "Volume is what Ekiden reports; the open interest beside it is Ekiden's too.",
+               "Tickers, mark, index and funding come from both versions' public APIs."],
     "canborsa": ["Every perp market that traded or held open interest in the last 24 hours, crypto, stocks, "
                  "indices and commodities, against its four dollar tokens (it lists about 95 assets), plus "
                  "its USDCx markets of CC, BTC, ETH, HYPE, gold and silver always. From its open API, no key.",
@@ -1277,15 +1281,16 @@ def perp_tile(f: dict) -> dict:
     the "most perp markets" headline draws."""
     ms = f["perp_markets"]
     if all(m["turnover_24h_usd"] is None for m in ms):  # no 24h figure published: trading is unknown
-        names = [m["base"] for m in ms]
+        names = list(dict.fromkeys(m["base"] for m in ms))
         return {"k": "Perp markets", "v": names_text(names), "names": names, "m": "perp_markets_read",
                 "n": f"{len(ms)} we read"}
-    live = [m["base"] for m in ms if (m["turnover_24h_usd"] or 0) >= MIN_PERP_TURNOVER_USD]
+    trading = [m["base"] for m in ms if (m["turnover_24h_usd"] or 0) >= MIN_PERP_TURNOVER_USD]
+    live = list(dict.fromkeys(trading))  # a name once: Ekiden lists the same pairs on both of its versions
     if not live:
-        names = [m["base"] for m in ms]
+        names = list(dict.fromkeys(m["base"] for m in ms))
         return {"k": "Perp markets", "v": names_text(names), "names": names, "m": "perp_markets",
                 "n": f"{len(ms)} listed, none trading"}
-    n = f"{len(ms)} listed, all trading" if len(live) == len(ms) else f"{len(live)} trading, {len(ms)} listed"
+    n = f"{len(ms)} listed, all trading" if len(trading) == len(ms) else f"{len(trading)} trading, {len(ms)} listed"
     return {"k": "Perp markets trading", "v": names_text(live), "names": live, "n": n, "m": "perp_markets"}
 
 

@@ -911,7 +911,7 @@ function renderPerps() {
   const rows = D.perps.markets || [];
   const px = (v) => v == null ? "–" : price(v);
   $("perptable").innerHTML = `<thead><tr><th class="l">Market</th><th class="l">Venue</th><th>Price</th><th>Basis</th><th class="hide-sm">Funding / 1h</th><th class="hide-sm">Spread</th><th class="hide-sm">Open interest</th><th>Volume (24h)</th></tr></thead><tbody>` +
-    rows.map((x) => `<tr><td class="l"><b>${esc(x.base)}</b><span class="muted"> / ${esc(x.quote)}</span></td><td class="l" style="color:${VC[x.venue]};font-weight:600">${V[x.venue] || esc(x.venue)}</td>
+    rows.map((x) => `<tr><td class="l"><b>${esc(x.base)}</b><span class="muted"> / ${esc(x.quote)}</span></td><td class="l" style="color:${VC[x.venue]};font-weight:600">${V[x.venue] || esc(x.venue)}${x.version ? ` <span class="muted" style="font-weight:400">${esc(x.version)}</span>` : ""}</td>
       <td class="num">${px(x.mark || x.last)}</td><td class="num ${tone(x.basis)}">${pct(x.basis)}</td>
       <td class="num hide-sm">${x.funding_rate_1h == null ? "–" : pct(x.funding_rate_1h, 4)}</td>
       <td class="num hide-sm">${x.spread_bps == null ? "one-sided" : x.spread_bps < 1 ? "<0.01%" : (x.spread_bps / 100).toFixed(2) + "%"}</td>

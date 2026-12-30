@@ -57,8 +57,8 @@ def fake_get(fail=(), **values):
                      "reserveX": "1", "reserveY": "999999", "visible": False}]
         if url == cx.ROCKY_PERP:
             return [{"quoteVolume": str(v["rocky"] - 1e6)}, {"quoteVolume": "1000000"}]
-        if url == cx.EKIDEN:
-            return {"list": [{"turnover_24h": str(v["ekiden"])}]}
+        if url in (cx.EKIDEN, cx.EKIDEN_V2):  # its two versions, one of them without a trade
+            return {"list": [{"turnover_24h": str(v["ekiden"] if url == cx.EKIDEN_V2 else 0)}]}
         if url == cx.LLAMA_DEXS:
             return {"protocols": [{"name": "Temple", "total24h": 34.5e6}, {"name": "Cantex", "total24h": v["llama_cantex"]},
                                   {"name": "Rocky Exchange Spot", "total24h": v["llama_rocky"]}, {"name": "Pool Party", "total24h": 2900}]}

@@ -63,7 +63,8 @@ CANTEX = "https://api.cantex.io/v1/public/volume"
 POOLPARTY = "https://api-mainnet.cantonwallet.com/canton/pool-party/public/v1"
 ONESWAP = "https://api.oneswap.cc/swapv2/api/rt/pools"
 ROCKY_PERP = "https://api.rocky.exchange/fapi/v1/ticker/24hr"
-EKIDEN = "https://api.ekiden.fi/api/v1/market/tickers"
+EKIDEN = "https://api.ekiden.fi/api/v1/market/tickers"  # V1, and V2 beside it (its docs, Configuration)
+EKIDEN_V2 = "https://api.dev.ekiden.fi/api/v1/market/tickers"
 LLAMA_DEXS = "https://api.llama.fi/overview/dexs/Canton"
 LLAMA_PROTOCOLS = "https://api.llama.fi/protocols"
 # our venue slug -> DefiLlama protocol name (overview/dexs/Canton and /protocols, read 2026-10-07)
@@ -264,8 +265,8 @@ def venue_figures(get: Get, now: datetime) -> dict:
         return {("rocky", "perp_volume"): (vol, "Rocky /fapi ticker")}
 
     def ekiden():
-        vol = sum(float(t.get("turnover_24h") or 0) for t in get(EKIDEN, None)["list"])
-        return {("ekiden", "perp_volume"): (vol, "Ekiden tickers")}
+        vol = sum(float(t.get("turnover_24h") or 0) for url in (EKIDEN, EKIDEN_V2) for t in get(url, None)["list"])
+        return {("ekiden", "perp_volume"): (vol, "Ekiden tickers, V1 and V2")}
 
     attempt("temple", temple)
     attempt("rocky", rocky)
@@ -351,17 +352,19 @@ def weekly_published(weekly: dict) -> dict:
 
 # === compare ===============================================================
 
-def compare(published: dict, theirs: dict, limit: float) -> list[dict]:
-    """Every figure both sides have, with its gap; ``over`` when the gap is past ``limit``."""
+def compare(published: dict, theirs: dict, limit: float, zeros: bool = False) -> list[dict]:
+    """Every figure both sides have, with its gap; ``over`` when the gap is past ``limit``. ``zeros``: a zero
+    of theirs is a figure too (a venue's own API read directly), so ours above it is a gap; an aggregator's
+    zero is one it could not read."""
     rows = []
     venues = published.get("venues") or {}
     for (slug, fig), (value, source) in sorted(theirs.items()):
         if slug == "_failed":
             continue
         ours = ((venues.get(slug) or {}).get("figures") or {}).get(fig)
-        if ours is None or not value:
+        if ours is None or not value and not (zeros and ours):
             continue
-        gap = ours / value - 1
+        gap = ours / value - 1 if value else 1.0  # against nothing: all of ours is the gap
         rows.append({"venue": slug, "figure": fig, "ours": ours, "theirs": value, "source": source,
                      "gap": gap, "limit": limit, "over": abs(gap) > limit})
     return rows
@@ -386,7 +389,7 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
     not answering}, updated here; without it every silent source is told on every run."""
     now = now or datetime.now(UTC)
     direct, llama = venue_figures(get, now), llama_figures(get)
-    own = compare(published, direct, GAP)
+    own = compare(published, direct, GAP, zeros=True)
     agreed = {(r["venue"], r["figure"]) for r in own if not r["over"]}
     outside = compare(published, llama, LLAMA_GAP)
     for r in outside:  # the venue's own API confirmed the card: DefiLlama's window is not our fault

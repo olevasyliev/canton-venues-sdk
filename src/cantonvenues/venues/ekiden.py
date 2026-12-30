@@ -62,6 +62,10 @@ from ..core.venue import MarketDataAdapter, VenueRequestError
 log = logging.getLogger("cantonvenues")
 
 MAINNET_BASE_URL = "https://api.ekiden.fi"
+# Its second exchange, with markets, positions and books of its own: "V2 (Multi-Collateral)", which its
+# configuration page lists as Production under this address beside "V1 (Single-Collateral)" (read 30 Dec 2026).
+# The routes and payloads are the same. Trading moved there: that day V1 had no trade and V2 210,000.
+MAINNET_V2_BASE_URL = "https://api.dev.ekiden.fi"
 TESTNET_BASE_URL = "https://api.cnt.ekiden.fi"
 STAGING_BASE_URL = "https://api.canton.ekiden.fi"
 BASE_URL_ENV = "EKIDEN_BASE_URL"

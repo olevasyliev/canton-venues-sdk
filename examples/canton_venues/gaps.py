@@ -130,9 +130,9 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
                               f"{name}: its 24-hour volume leaves out {some}, so it and the volume total read low.",
                               r.get("volume_missing_markets") or ()))
         elif r.get("volume_scope"):
-            out.append(_entry(v, name, "volume_part", ["volume"], None, f"part of {name}'s volume",
+            out.append(_entry(v, name, "volume_part", PERPS if perps else ["volume"], None, f"part of {name}'s volume",
                               f"{name}: its 24-hour volume covers its {r['volume_scope']} right now, so it and the "
-                              "volume total read low."))
+                              f"{'perps' if perps else 'volume'} total read low."))
     if pairs:
         named = listed(sorted(p.replace(":", "/") for p in pairs))
         out.append(_entry(None, None, "pairs", ["prices"], None, f"{len(pairs)} comparison{'' if len(pairs) == 1 else 's'}",
