@@ -308,7 +308,10 @@ def test_a_wrong_week_is_drawn_again_and_says_what_it_said(tmp_path):
 
 def test_every_corrected_week_says_what_it_first_said():
     import weekly as wk
-    assert len(wk.CORRECTED) == 1 + len(wk.LEFT_OUT) + len(wk.NOT_SAID) == 22
+    assert len(wk.CORRECTED) == 1 + len(wk.LEFT_OUT) + len(wk.NOT_SAID) + len(wk.CSOL_LEFT_OUT) == 28
+    # every kept week from the day cSOL/SBC opened to the day it was counted says so
+    assert all("cSOL/SBC" in wk.CORRECTED[f"2026-12-{d:02d}"] for d in range(8, 29))
+    assert "first said $143.7M, with Temple at 68.3% of it" in wk.CORRECTED["2026-12-08"]
     text = wk.CORRECTED["2026-12-24"]
     assert "first said $165.9M, with Temple at 60.0% of it" in text and "Cantex and Edel are counted" in text
     assert "a day of its volume; we hold those days now, and Cantex is counted" in wk.CORRECTED["2026-12-27"]

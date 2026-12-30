@@ -386,6 +386,19 @@ for _slug, (_total, _share, *_out) in LEFT_OUT.items():
 for _slug, (_total, _share, _out) in NOT_SAID.items():
     CORRECTED[_slug] = (f"29 Dec 2026: this page first said {_total}, with Temple at {_share} of it, and did not say that "
                         f"{_out} was not counted: we hold {_out}'s volume for only some of these seven days.")
+# Temple's cSOL/SBC market opened on 8 Dec 2026 and is in no volume report of Temple's (``crosscheck.temple_beyond``):
+# every week that holds a day of it was short of it until 30 Dec. What the page first said, where no other correction does.
+CSOL_LEFT_OUT = {
+    "2026-12-08": ("$143.7M", "68.3%"), "2026-12-09": ("$139.9M", "67.0%"), "2026-12-10": ("$135.3M", "66.6%"),
+    "2026-12-11": ("$131.0M", "67.3%"), "2026-12-12": ("$128.6M", "67.9%"), "2026-12-28": ("$201.0M", "54.0%"),
+}
+for _slug, (_total, _share) in CSOL_LEFT_OUT.items():
+    CORRECTED[_slug] = (f"30 Dec 2026: this page first said {_total}, with Temple at {_share} of it. Temple's cSOL/SBC market, "
+                        "open since 8 Dec, had been left out: Temple's own volume report does not name it. It is counted "
+                        "now, from Temple's list of trades, and Temple's other markets are read again.")
+for _slug in ("2026-12-20", *LEFT_OUT):
+    CORRECTED[_slug] += (" 30 Dec 2026: Temple's cSOL/SBC market, which Temple's own volume report does not name, is "
+                         "counted too.")
 
 
 def _date(t: int, year: bool = True) -> str:
