@@ -2107,6 +2107,8 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
                 want[(v, "volume_part")] = f"{name}'s 24h volume is without some markets"
             if v == "temple" and sm.get("temple_priced") is False and not sm.get("temple_cc_book"):
                 want[(v, "books")] = f"{name}'s order books were not read"
+            elif v in (sm.get("halted") or {}):
+                want[(v, "books")] = f"every market of {name} is halted"
             elif v == "temple" and sm.get("temple_unread"):
                 want[(v, "markets")] = f"some of {name}'s order books were not read"
             elif v != "temple" and _unread_usd(x, kept):

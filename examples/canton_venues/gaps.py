@@ -71,12 +71,14 @@ def _entry(venue, name, missing, affects, since, short, text, markets=()) -> dic
 
 def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str, int],
           temple_books: bool = True, books: dict[str, list[str]] | None = None,
-          unread: dict[str, dict[str, float]] | None = None, pairs: list[str] | None = None) -> list[dict]:
+          unread: dict[str, dict[str, float]] | None = None, pairs: list[str] | None = None,
+          halted: dict[str, int] | None = None) -> list[dict]:
     """The tick's gaps, the widest first. ``rows`` are venues.json's; ``since`` a venue's last good read, or
     since when it is out; ``stale`` summary.json's ``stale_feeds``; ``temple_books`` whether Temple's books
     were read (its row stays up on its volume alone); ``books`` the books that gave no usable prices, by
     venue; ``unread`` the markets that trade by the venue's own report and whose book is in none of our figures,
-    with their 24h volume in dollars; ``pairs`` the comparisons that failed."""
+    with their 24h volume in dollars; ``pairs`` the comparisons that failed; ``halted`` the venues whose every
+    market is halted by the venue itself, and since when."""
     out, books, unread = [], books or {}, unread or {}
     down = {r["id"] for r in rows if r["status"] == "down"}
     for r in rows:
@@ -95,7 +97,14 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
             continue
         if r["status"] not in ("priced", "volume"):
             continue  # no public market data, or a testnet: never read, and listed so
-        if v == "temple" and not temple_books:
+        if since_h := (halted or {}).get(v):  # it answers, and nothing on it is open (Kora, 30 Dec 2026)
+            out.append(_entry(v, name, "books", ["prices"], since_h, f"{name}'s order books (every market halted by "
+                              f"{name}; last seen open {when(since_h, now)})",
+                              f"{name}: it has halted every one of its markets, last seen open {when(since_h, now)}, so it is in "
+                              "no price, depth or comparison here until they open."
+                              + (" Its 24-hour volume is what it traded before." if r.get("volume_24h_usd") else ""))
+                       | {"halted": True})
+        elif v == "temple" and not temple_books:
             at = f"since {when(since[v], now)}" if since.get(v) else "right now"
             what, been = f"not read {at}", f"are not read {at}"
             if v in stale:  # answered, but the same books every time (feed_watch.py)

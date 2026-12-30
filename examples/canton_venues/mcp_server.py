@@ -240,7 +240,7 @@ def _stale_warning(fresh: dict) -> dict:
                        "refreshed them; do not read them as live."}
 
 
-def _said(as_of, entries: list[dict], lead: str = "Not in these figures, because we could not read them:") -> dict:
+def _said(as_of, entries: list[dict], lead: str = "Not in these figures:") -> dict:
     """The end of every answer that compares or adds up venues: how old it is, ``not_read`` (what it leaves
     out, one sentence each, empty when nothing) and one ``warning`` to pass on with both. 29 Dec 2026: with a
     venue out, an answer named the best of the rest and said nothing."""
@@ -255,7 +255,7 @@ def _gaps(name: str, *what: str) -> list[dict]:
     return gaps.of(entries, *what) if what else entries
 
 
-NOT_COMPARED = "Not in this comparison, because we could not read them:"
+NOT_COMPARED = "Not in this comparison:"  # each entry says why: not read, or halted by the venue
 
 server = MCPServer(
     "canton-venues",
@@ -648,7 +648,7 @@ def venues() -> dict:
     # the API files end with a line for bots that poll them (collect.BOT_NOTICE); not for an agent
     d = load("venues")
     out = {k: v for k, v in d.items() if k != "notice"}
-    said = gaps.line(d.get("not_read") or [], "Not in these figures, because we could not read them:")
+    said = gaps.line(d.get("not_read") or [], "Not in these figures:")
     return {**out, **({"warning": said} if said else {})}
 
 

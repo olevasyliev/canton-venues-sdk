@@ -183,6 +183,10 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
                                         f"{_ago(now_s - still)} ago. The site leaves it out and says so."
                                  if still else
                                  f"{_name(v)} has not been read since {_when(since)}, {_ago(now_s - since)} ago.")
+    for v, since in sorted((summary.get("halted") or {}).items()):  # the venue's own doing: nothing to fix here
+        if now_s - since > STALE_S:
+            out[f"venue:{v}"] = (since, f"{_name(v)} has halted every one of its markets, last seen open {_when(since)}, "
+                                        f"{_ago(now_s - since)} ago. The site shows its volume only and says so.")
     sources = summary.get("sources") or {}
     book_t = sources.get("temple_book")
     if summary.get("temple_priced") is False and (book_t is None or now_s - book_t > STALE_S):

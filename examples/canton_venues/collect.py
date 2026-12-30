@@ -593,6 +593,7 @@ class Collector:
         self.cc_usd_last = Decimal(0)
         self.marketless: set[str] = set()  # tokens with no market left this tick (``_marketless``)
         self.temple_priced = False
+        self.halted: dict[str, int] = {}  # order-book venues whose every market is halted, and since when
         self.rocky_books: dict[str, float] = {}  # each Rocky spot book's 24h turnover in dollars, this tick
         # per reserve venue that gives each pool's own 24h volume (``POOL_VOLUME``), this tick: pool id -> dollars,
         # the names of the pools it gives none for, and the ids of its CC pools
@@ -1466,6 +1467,7 @@ class Collector:
         self.clob_volume[name] = {}
         self.clob_missing[name] = []
         self.clob_rules[name] = {}
+        self.halted.pop(name, None)
         venue = await self._venue(name)
         if venue is None:
             return {}, {}, None
@@ -1494,6 +1496,11 @@ class Collector:
         worth = {USDCX: usdcx_usd, **({"USDC": usdcx_usd} if self.usdc_par else {})}
         way: dict[str, Decimal] = {}
         listed = [(mk, m.key(mk.base), m.key(mk.quote)) for mk in markets if mk.is_trading]
+        if markets and not listed:  # 30 Dec 2026, 12:01 UTC: Kora halted all nine of its markets and went on
+            # answering; the site showed it as priced, with no price of its in anything and nothing said. The
+            # venue was read, so its own 24h volume stands; since when: the last time a book of its moved here
+            self.halted[name] = (self.watch.state.get(name) or {}).get("moved") or int(time.time())
+            log.warning("%s: every one of its %d markets is halted", name, len(markets))
         for mk, k, q in sorted((x for x in listed if x[2] in CLOB_QUOTES),
                                key=lambda x: (x[1] not in m.OWN_DOLLARS, CLOB_QUOTES.index(x[2]))):
             tried += 1
@@ -1541,7 +1548,8 @@ class Collector:
         out = {k: {name: {**_over_books(bs), "volume_24h_usd": None}} for k, bs in found.items()}
         if tried and not out and cc_book is None:  # every book failed or one-sided: the venue was not read
             raise ValueError(f"no usable book ({'; '.join(errors)[:200]})")
-        self._moving(name)
+        if name not in self.halted:
+            self._moving(name)
         for e in errors:
             log.warning("%s book %s", name, e)
         try:  # its own dollar figure per market, kept apart (``_volume_published``)
@@ -1995,6 +2003,8 @@ class Collector:
                 live = temple_live
             status = v["status"] if live else "down"
             note = v["note"]
+            if live and v["id"] in self.halted:  # it answers, and none of its markets is open: nothing to price
+                status, note = "volume", f"Every market is halted by {v['name']} right now. 24h volume per market from the public API."
             if v["id"] == "temple" and self.temple_priced:
                 status = "priced"
                 note = ("Order books from Temple's API (account key); settled volume per market"
@@ -2312,6 +2322,7 @@ class Collector:
                 self.cardiv_missing.append(pair)
             else:
                 self.cardiv_volume[pair] = float(vol * unit) if vol else 0.0
+        self.fresh["cardiv"] = int(time.time())
         if self.cardiv_volume:
             self.sources["cardiv_volume"] = int(time.time())
 
@@ -3584,6 +3595,7 @@ class Collector:
         out = gaps.build(venues["venues"], now, since=since,
                          stale={v: t for v, t in self.stale_feeds.items() if ":" not in v},
                          temple_books=self.temple_priced or self.temple_cc_book, books=books, unread=unread,
+                         halted=self.halted,
                          pairs=[p["key"] for p in self.pairs_failed])
         for x in gaps.of(out, "volume"):  # how much is missing, from our own hourly record: its last 24h figure
             slug = next((v["slug"] for v in venue_pages.VENUES if x["venue"] in v["rows"]), None)
@@ -3679,7 +3691,9 @@ class Collector:
             # Temple markets that traded in 24h but whose book we did not read (a quote token with no dollar
             # book there, or a book that failed): what they traded, in dollars (watchdog.py tells the owner)
             **({"temple_unread": u} if (u := self._temple_unread()) else {}),
-            "venues_priced": [v for v in CORE if v not in self.down] + sorted(self.live),
+            "venues_priced": [v for v in CORE if v not in self.down] + sorted(self.live - set(self.halted) - {"cardiv"}),
+            # venues that answer with every market halted, and since when: volume alone (watchdog.py tells the owner)
+            **({"halted": dict(self.halted)} if self.halted else {}),
             # a core venue left out since this time (watchdog.py tells the owner after 30 min)
             "down_since": dict(self.down),
             # any other venue read every tick, out since its last good read; Temple's keyed books, and

@@ -576,8 +576,14 @@ def _left(doc: dict, *keys: str) -> str:
             names = list(dict.fromkeys(low(ASSET.get(b, b)) for b in bases))
             out.append(f"{x['name']}'s {gaps.listed(names, 3)} book{'' if len(names) == 1 else 's'}")
         elif x["venue"]:
-            out.append(x["name"])
+            out.append(f"{x['name']} (halted)" if x.get("halted") else x["name"])
     return gaps.listed(out) if out else ""
+
+
+def _not_in(lead: str, left: str) -> str:
+    """The post's own sentence on it: "not read" is said of what we could not read, not of a venue that has
+    halted its markets (Kora, 30 Dec 2026)."""
+    return f"\n\n{lead}: {left}." if "(halted)" in left else f"\n\n{lead}, because we could not read them: {left}."
 
 
 def _when(t: int) -> str:
@@ -648,7 +654,7 @@ def _cost(data: Data, key: str, pair: dict | None, books: dict, price: float | N
     if sizes[-1] > 100_000:
         text += f"\n\nAt ${sizes[-1]:,} it is ${most:,.0f}."
     if left := _left(ex, key):
-        text += f"\n\nNot compared, because we could not read them: {left}."
+        text += _not_in("Not compared", left)
     x = choose([Line("sell100k", c, 0.05, f"Selling $100,000 of {low(asset)} costs about ${c:,.0f}", text)], "cost", key, last)
     best = f"{VENUE.get(v := venues.pop(), v)}, the best price at every size" if len(venues) == 1 else "The best venue at each size"
     return checked(Story("cost", x.title, "Spread, price impact and fee against the middle price, by order size",
@@ -714,7 +720,7 @@ def depth(data: Data, last: Last, **_) -> Story:
                [sum(_sells_within(b, p) for b in _dollar_books(r, key).values()) for r in past if (p := _then(r, key))])
     table = "\n".join(f"{n} {usd(v)}" for n, _, v, *_ in top)
     if left := _left(ex, *(r[1] for r in top)):
-        table += f"\n\nNot counted, because we could not read them: {left}."
+        table += _not_in("Not counted", left)
     lines = [Line(key, v, 0.05, f"{usd(v)} of {low(name)} can be sold at a cost of 1% or less",
                   f"How much sells on Canton at a cost of 1% or less:\n\n{table}") for name, key, v, *_ in top[:3]]
     x = choose(lines, "depth", "", last)
@@ -793,7 +799,7 @@ def book(data: Data, last: Last, used=lambda s: 0, subject: str | None = None, *
         token = (sym or key).replace("/", "-").partition("-")[0]
         paid = gaps.listed(sorted({QUOTED.get(b["quote"], "USDCx") for b in books.values()}, reverse=True))
         if left := _left(pools, key):
-            x.text += f"\n\nNot counted, because we could not read them: {left}."
+            x.text += _not_in("Not counted", left)
         return checked(Story("book", x.title, f"{token} for {paid} on {on.replace(' Canton', '')}, by distance from the middle price",
                              f"{f'Not counted: {left}.{chr(10)}' if left else ''}"
                              f"{', '.join(sorted(VENUE.get(v, v) for v in books))}, {_when(pools['t'])}", x.text,

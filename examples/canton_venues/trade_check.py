@@ -206,7 +206,7 @@ def check(directory: Path, sell: str, buy: str, amount_in: float | str, amount_o
     missing = {x["venue"]: x for p in priced for x in p["not_read"] or []}
     if missing:
         out["warning"] = gaps.line(list(missing.values()),
-                                   "Not compared at that time, because we could not read them:")
+                                   "Not compared at that time:")
     if v is not None:
         mine = [p["net"].get(v) for p in priced]
         if all(x is None for x in mine):

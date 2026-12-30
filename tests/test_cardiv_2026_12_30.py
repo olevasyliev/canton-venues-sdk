@@ -68,6 +68,19 @@ def test_its_volume_is_in_its_row_the_total_the_token_and_cc(out):
     assert set(collect._market_readings(out["venues"], out["lp"])["cardiv"]) == {"CC/cETH", "cETH/CC"}
 
 
+def test_read_it_is_not_out_for_the_watchdog(tmp_path, monkeypatch):
+    venue, keep = _Venue(quote_volumes=dict(VOLS)), {}
+    real = collect.Collector._cardiv
+
+    async def spy(self, prices):
+        self.started -= 3600  # an hour after the start, it was read this tick
+        await real(self, prices)
+        keep.update(self._optional_down(int(collect.time.time())))
+    monkeypatch.setattr(collect.Collector, "_cardiv", spy)
+    _tick(tmp_path, monkeypatch, optional={"cardiv": venue}, states=[_state("cETH", "100000", "4")])
+    assert "cardiv" not in keep
+
+
 def test_its_books_are_in_no_comparison_and_the_page_says_so(out, www):
     assert not any("cardiv" in p["venues"] for p in out["execution"]["pairs"])
     page = (www / "www" / "venues" / "cardiv" / "index.html").read_text()
