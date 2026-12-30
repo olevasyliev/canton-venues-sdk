@@ -75,3 +75,6 @@ def test_a_venue_not_read_is_not_told_as_a_card_that_disagrees():
     get = lambda url, params=None: _get(url, params)  # noqa: E731
     assert "kora spot_volume" in cc.run(_pub(kora=245_000), get=get, now=NOW)[0]
     assert "kora spot_volume" not in (cc.run(_pub(kora=245_000), get=get, now=NOW, down=frozenset({"kora"}))[0] or "")
+    state: dict = {}  # nor does its old card hold the weekly post, which adds up days already kept
+    cc.run(_pub(kora=245_000), get=get, now=NOW, down=frozenset({"kora"}), state=state)
+    assert state["disagree"]["figures"] == []

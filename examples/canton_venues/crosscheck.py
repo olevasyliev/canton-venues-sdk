@@ -528,7 +528,8 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
     if state is not None:  # a volume in doubt holds the posts that add volumes up (selfcheck.held)
         state["disagree"] = {"t": int(now.timestamp()), "figures": [
             f"{r['venue']} {r['figure']}: {_usd(r['ours'])}, {r['source']} {_usd(r['theirs'])}" for r in rows
-            if r["over"] and "volume" in r["figure"] and "DefiLlama" not in r["source"]]}
+            if r["over"] and "volume" in r["figure"] and "DefiLlama" not in r["source"]
+            and _id(r["venue"]) not in down]}
     failed = [f for f in failed if _id(f) not in down]
     # a source that did not answer is told even when nothing disagrees (a silent cross-check is not a
     # pass), but once: not again on each run it stays silent
