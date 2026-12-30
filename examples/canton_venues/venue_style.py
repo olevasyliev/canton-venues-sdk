@@ -132,6 +132,16 @@ STYLES = {
         "head": "Montserrat-Bold", "label": "Montserrat-SemiBold", "num": "Montserrat-Bold",
         "body": "Montserrat-Light", "head_case": None, "label_case": None, "track": 0, "radius": 10, "border": 1,
     },
+    "supanova": {
+        "source": "https://launch.supanova.app (CSS, dark theme: --bg #05060a, --surface #090b12, --surface-raised "
+                  "#0d1018, --muted white at 60%, --line white at 10%; its face is General Sans, Inter stands in; "
+                  "read 2026-12-30)",
+        "bg": "#05060a", "ink": "#ffffff", "muted": "#9b9c9e", "accent": "#ffffff", "rule": "#1e1f23",
+        "tile": "#0d1018", "tile_edge": "#1e1f23", "tile_label": "#9b9c9e", "tile_ink": "#ffffff",
+        "tile_note": "#9b9c9e", "up": "#ffffff",
+        "head": "Inter-Bold", "label": "Inter-SemiBold", "num": "Inter-Bold", "body": "Inter-Regular",
+        "head_case": None, "label_case": None, "track": 0, "radius": 14, "border": 1,
+    },
     "canborsa": {
         "source": "https://app.canborsa.com (CSS --background #050505, --card #0a0908, --foreground #f5ead4, "
                   "--muted-foreground #c9a476, --primary #e5a13a, --border #bf772540 on the page; its face is "

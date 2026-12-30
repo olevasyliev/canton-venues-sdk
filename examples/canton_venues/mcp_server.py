@@ -260,7 +260,7 @@ NOT_COMPARED = "Not in this comparison, because we could not read them:"
 server = MCPServer(
     "canton-venues",
     title="Canton Venues",
-    description="Live market data for Canton Network DEXes (Temple, Cantex, Tradecraft, Rocky, Kora, Edel, OneSwap, Pool Party, Ekiden): prices, "
+    description="Live market data for Canton Network DEXes (Temple, Cantex, Tradecraft, Rocky, Kora, Edel, OneSwap, Pool Party, Supanova, Ekiden): prices, "
                 "premium to global markets, best execution, spreads, perps, alerts.",
     instructions=(
         "Market data for Canton Network DEXes, refreshed every five minutes. Prices are in USD. "
@@ -475,7 +475,7 @@ def quote(
 ) -> dict:
     """Best execution for selling `amount` of token `sell` (or `amount_usd` worth) for token `buy`, on
     every venue that can make the trade on its own markets in one or two swaps: an AMM pool (Cantex,
-    Tradecraft, OneSwap, Pool Party), an order book (Temple, Rocky, Kora, Edel), or two of them in a row on the same
+    Tradecraft, OneSwap, Pool Party, Supanova), an order book (Temple, Rocky, Kora, Edel), or two of them in a row on the same
     venue (Temple: CC to USDC, then USDC to CBTC; Pool Party: CC to USDC.B, then USDC.B to CBTC). The
     same comparison as the site's best execution, at any size. A venue whose book is in USDC (Temple's,
     since 29 Dec 2026) also answers for USDCx, the same dollar, while the two trade within 1% of each other:
@@ -606,7 +606,7 @@ def premiums(
 def spreads(limit: Annotated[int, Field(description="How many routes to return, best first, 1 to 50")] = 10) -> dict:
     """Buy-on-one-venue, sell-on-the-other round trips at their best size, after each venue's network
     fee: `cost_cc` per route, `swap_cost_cc` per venue (Cantex and OneSwap their own quotes, checked
-    against our trades; Tradecraft, Temple, Kora and Rocky none per trade; Pool Party and Edel assumed at 1.5 CC). A trip through an order book in dollars (via=usd) also
+    against our trades; Tradecraft, Temple, Kora, Rocky and Supanova none per trade; Pool Party and Edel assumed at 1.5 CC). A trip through an order book in dollars (via=usd) also
     pays the CC/USDCx leg of each pool side. `clears` is true when one nets at least $0.50."""
     s = load("scan")
     return {"as_of": s["t"], "swap_cost_cc": s.get("swap_cost_cc"), "routes": s["routes"][:max(1, min(limit, 50))],
@@ -627,7 +627,7 @@ def pools(
         description="Order of the list, largest first: tvl (USD), volume (24h USD) or apr (LP fee APR)")] = "tvl",
     limit: Annotated[int, Field(description="How many pools to return, 1 to 60")] = 20,
 ) -> dict:
-    """CC pools on every AMM (Cantex, Tradecraft, OneSwap, Pool Party) with liquidity, 24h volume where
+    """CC pools on every AMM (Cantex, Tradecraft, OneSwap, Pool Party, Supanova) with liquidity, 24h volume where
     the venue publishes it, fee and LP fee APR from the last 24 hours of volume; a pool whose reserves
     have stood still while its price left the market carries `not_trading_since`. sort_by: tvl, volume
     or apr."""
@@ -716,7 +716,7 @@ def check_trade(
         description="When the trade ran: ISO 8601 such as 2026-10-27T18:05:00Z, or unix seconds; the archive "
                     "starts 27 Oct 2026 21:01 UTC")],
     venue: Annotated[str | None, Field(
-        description="Optional: the venue it ran on, e.g. cantex, tradecraft, oneswap, temple, rocky, kora, edel or poolparty")] = None,
+        description="Optional: the venue it ran on, e.g. cantex, tradecraft, oneswap, temple, rocky, kora, edel, poolparty or supanova")] = None,
 ) -> dict:
     """Was a trade well executed? Give the token sold and bought, the amount sold, the amount received,
     the time (ISO such as 2026-10-27T18:05:00Z, or unix seconds) and optionally the venue. The trade

@@ -85,10 +85,12 @@ NO_ACT = ("\nNothing for you to do: the site runs without it. No reminders, one 
           "it is on the next Canton session's start report.")
 # an outside source read longer ago than this is a trouble (summary.json ``sources``: last good read)
 SOURCE_MAX_AGE_S = {"gecko": 30 * 60, "candles": 3600, "tc_volume": 3600, "tc_v7_volume": 3600, "temple_volume": 3600, "temple_tickers": 3600,
+                    "oneswap_volume": 3600, "supanova_volume": 3600,
                     "llama": 6 * 3600, "temple_cc_book": 30 * 60}
 SOURCE_NAME = {"gecko": "CoinGecko prices", "candles": "Cantex candles", "tc_volume": "Tradecraft volume",
                "tc_v7_volume": "Tradecraft's V7 volume (its total is V4 alone without it)",
                "temple_volume": "Temple settled volume", "temple_tickers": "Temple's public market list",
+               "oneswap_volume": "OneSwap's volume", "supanova_volume": "Supanova's volume",
                "llama": "DefiLlama TVL",
                "temple_cc_book": "Temple's CC book (CC is priced by the pools alone without it)"}
 # this many failed ticks in an hour (of about 12) is a trouble: the watchdog sees every other tick at
@@ -97,7 +99,7 @@ FLAKY_TICKS_1H = 3
 UNREAD_NAMED = 3  # up to this many unread Temple markets each have their own line
 # trouble keys that are not a venue (a core venue's key is its bare id)
 NOT_VENUE = ("temple_book", "error", "flaky", "empty", "unreadable")
-NAMES = {"poolparty": "Pool Party", "oneswap": "OneSwap", "rocky_perp": "Rocky perps"}
+NAMES = {"poolparty": "Pool Party", "oneswap": "OneSwap", "supanova": "Supanova", "rocky_perp": "Rocky perps"}
 
 # --- the box itself (30 Nov 2026, audit C-6) ------------------------------------------------------
 API_DIR = Path("/var/www/canton-venues/api/v1")

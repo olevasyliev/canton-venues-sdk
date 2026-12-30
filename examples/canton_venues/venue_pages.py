@@ -75,6 +75,8 @@ VENUES = [
      "x": "Oneswapcc", "x_source": "founder, 2026-10-09"},
     {"slug": "pool-party", "name": "Pool Party", "rows": ["poolparty"], "site": "https://poolparty.fun",
      "x": "PoolPartyDEX", "x_source": "founder, 2026-10-09"},
+    {"slug": "supanova", "name": "Supanova", "rows": ["supanova"], "site": "https://www.supanova.app",
+     "x": "supanova_app", "x_source": "https://www.supanova.app"},
     {"slug": "canborsa", "name": "Canborsa", "rows": ["canborsa"], "site": "https://canborsa.com",
      "x": "Canborsa_DEX", "x_source": "https://docs.canborsa.com/ecosystem/support-and-official-links"},
 ]
@@ -85,7 +87,7 @@ KEYED_BOOKS = {"temple"}
 # How each row's 24h volume reaches us. Only "usd" is a dollar figure the venue itself publishes;
 # every other figure is converted by us, and the card says how.
 #   usd    the venue reports dollars (Temple settled_volume total_volume_usd, Tradecraft /volume USD)
-#   cc     the venue reports CC, converted at our CC price (Cantex /v1/public/volume volume_cc)
+#   cc     the venue reports CC, converted at our CC price (Cantex /v1/public/volume volume_cc, Supanova /pools)
 #   cc_leg the CC leg of each CC pool, converted at our CC price (Pool Party /volume per pool, token
 #          units; its non-CC legs, e.g. EDELx, may be the other side of the same trades, unresolved)
 #   quote  turnover in each book's quote token, stablecoins counted at $1 and USDCx at its price
@@ -95,7 +97,7 @@ KEYED_BOOKS = {"temple"}
 PERP_VOLUME_USD = {"canborsa"}
 VOLUME_BASIS = {"temple": "usd", "tradecraft": "usd", "cantex": "cc", "poolparty": "cc_leg",
                 "rocky": "quote", "rocky_perp": "quote", "ekiden": "quote", "canborsa": "quote", "kora": "usd",
-                "edel": "quote", "oneswap": "usd"}
+                "edel": "quote", "oneswap": "usd", "supanova": "cc"}
 
 # Venues that publish a 24h volume we do not count yet (collect.KORA_VOLUME_PUBLISHED): their pages say
 # "not counted yet", not "not published", which would be untrue of them.
@@ -157,6 +159,13 @@ CAVEATS = {
                 "selling USDCx)."],
     "poolparty": ["Fee (0.30%) from CCTools; priced from reserves as a constant-product pool.",
                   "Pool Party publishes no issuer, so its tokens match by instrument id."],
+    "supanova": ["Read here: its Canton Coin pools of tokens issued elsewhere, since 30 Dec 2026. The coins launched on "
+                 "Supanova, on their curves and in pools of their own, are not read, and their volume is not in this figure.",
+                 "Priced from reserves as a constant-product pool with its 1% trading fee, taken on the Canton Coin side.",
+                 "No network fee per trade: its fees page lists the trading fee alone on a trade (read 30 Dec 2026). Its "
+                 "wallet may charge for moving Canton Coin out.",
+                 "Volume is Supanova's own 24h figure per pool in Canton Coin, at our CC price. No fee income is shown: we "
+                 "have not confirmed what part of the fee its pools' providers keep."],
     "ekiden": ["Ekiden runs two exchanges on MainNet, V1 (single-collateral) and V2 (multi-collateral), each with its "
                "own markets and positions. Both are read since 30 Dec 2026, V1 alone before. A market with no trade in "
                "24 hours and no open position is left out.",

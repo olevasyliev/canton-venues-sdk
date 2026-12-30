@@ -35,6 +35,7 @@ from .venues.oneswap import OneSwapPublicData
 from .venues.poolparty import PoolPartyPublicData
 from .venues.reserves import ReservePool, constant_product_output
 from .venues.rocky import RockyAdapter
+from .venues.supanova import SupanovaPublicData
 from .venues.temple import TempleAdapter
 from .venues.dexref import (
     AllocationSwapRoute,
@@ -88,6 +89,7 @@ __all__ = [
     "PoolPartyPublicData",
     "ReservePool",
     "RockyAdapter",
+    "SupanovaPublicData",
     "TempleAdapter",
     "constant_product_output",
     "LiquidityQuote",

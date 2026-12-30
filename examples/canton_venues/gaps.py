@@ -180,7 +180,7 @@ def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: fl
 
 def line(entries: list[dict], lead: str) -> str:
     """"``lead`` Kora (not read since 15:24 UTC) and part of Edel's volume.", or "" with nothing left out."""
-    return f"{lead} {listed([x['short'] for x in entries], 6)}." if entries else ""
+    return f"{lead} {listed([x['short'] for x in entries], 12)}." if entries else ""  # every venue by name
 
 
 def outside_total(entries: list[dict] | None) -> list[dict]:

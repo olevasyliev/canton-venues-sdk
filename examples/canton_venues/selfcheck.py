@@ -96,8 +96,8 @@ ABSENCES = {
     "post_top": 4,
     # the channel's post names every left-out venue, as the X draft does (since 29 Dec 2026)
     "channel_names_left_out": True,
-    # a venue with no volume reading at all (venues.json volume null, no midnight reading: OneSwap,
-    # which publishes none) has no row in the ledger or on the card, and no line saying so
+    # a venue with no volume reading at all (venues.json volume null, no midnight reading: OneSwap
+    # until 30 Dec 2026) has no row in the ledger or on the card, and no line saying so
     "no_volume": "publishes no volume",
     # perps are not spot volume: no perps venue is in the spot total, the ledger or the card
     "perps": "perps are not spot",
@@ -1185,13 +1185,16 @@ def _D(x) -> Decimal:
 
 
 def amm_out(formula: str | None, rin: Decimal, rout: Decimal, amount: Decimal, fee: Decimal) -> Decimal | None:
-    """A constant-product pool's output. Cantex and the plain pools take the fee off what goes in;
+    """A constant-product pool's output. Cantex and the plain pools take the fee off what goes in, ``fee_out``
+    off what comes out;
     Tradecraft charges half its fee on each leg (SOURCES.md, its engine matched to ~1e-16)."""
     if rin <= 0 or rout <= 0 or amount <= 0:
         return None
     if formula in ("cantex", "cp"):
         n = CTX.multiply(amount, 1 - fee)
         return CTX.divide(CTX.multiply(rout, n), rin + n)
+    if formula == "fee_out":
+        return CTX.multiply(CTX.divide(CTX.multiply(rout, amount), rin + amount), 1 - fee)
     if formula == "tradecraft":
         leg = 1 - fee / 2
         n = CTX.multiply(amount, leg)
@@ -1315,7 +1318,12 @@ def swap(m: dict, frm: str, amount: Decimal) -> Decimal | None:
         return walk_sell(b.get("bids") or [], amount, fee) if frm == m["a"] else walk_buy(b.get("asks") or [], amount, fee)
     ra, rb = _D(m["ra"]), _D(m["rb"])
     rin, rout = (ra, rb) if frm == m["a"] else (rb, ra)
-    return amm_out(m.get("formula"), rin, rout, amount, _D(m.get("fee") or 0))
+    return amm_out(_fee_side(m.get("formula"), frm), rin, rout, amount, _D(m.get("fee") or 0))
+
+
+def _fee_side(formula: str | None, frm: str) -> str | None:
+    """Supanova's pools take the fee on the CC side: off what goes in when CC is sold, else off what comes out."""
+    return formula if formula != "cp_cc" else "cp" if frm == "CC" else "fee_out"
 
 
 def _hop(markets: list[dict], a: str, b: str) -> list[dict]:
@@ -1412,10 +1420,12 @@ def needs(m: dict, frm: str, out: Decimal) -> Decimal | None:
         return None
     ra, rb, fee = _D(m["ra"]), _D(m["rb"]), _D(m.get("fee") or 0)
     rin, rout = (ra, rb) if frm == m["a"] else (rb, ra)
-    leg = {"cantex": 1 - fee, "cp": 1 - fee, "tradecraft": 1 - fee / 2}.get(m.get("formula"))
+    formula = _fee_side(m.get("formula"), frm)
+    leg = {"cantex": 1 - fee, "cp": 1 - fee, "tradecraft": 1 - fee / 2, "fee_out": Decimal(1)}.get(formula)
     if leg is None:
         return None
-    o = out if m.get("formula") != "tradecraft" else CTX.divide(out, leg)  # Tradecraft: fee on the output too
+    # Tradecraft: fee on the output too; ``fee_out``: on the output alone
+    o = CTX.divide(out, {"tradecraft": leg, "fee_out": 1 - fee}[formula]) if formula in ("tradecraft", "fee_out") else out
     if o >= rout:
         return None
     return CTX.divide(CTX.divide(CTX.multiply(o, rin), CTX.subtract(rout, o)), leg)

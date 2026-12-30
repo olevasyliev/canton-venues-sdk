@@ -71,6 +71,7 @@ NO_KEYS = "no Cantex keys on this machine"
 NO_ONESWAP_KEY = "no OneSwap SDK key on this machine"
 ONESWAP = "https://api.oneswap.cc/swapv2"
 UNCHECKED = {"poolparty": "it publishes no quote",
+             "supanova": "it quotes only to a signed-in wallet",
              "temple": "an order book: the book we walk is its own",
              "rocky": "an order book: the book we walk is its own",
              "kora": "an order book: the book we walk is its own",

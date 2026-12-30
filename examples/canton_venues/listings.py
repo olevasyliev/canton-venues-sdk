@@ -1,6 +1,6 @@
 """New pools on the AMMs, told to the owner (11 Dec 2026).
 
-Every tick reads each AMM's whole pool list (Cantex, Tradecraft, OneSwap, Pool Party), so a new listing is on the
+Every tick reads each AMM's whole pool list (Cantex, Tradecraft, OneSwap, Pool Party, Supanova), so a new listing is on the
 site at the next tick, but nobody was told: on 11 Dec the founder saw aSOL on Tradecraft, iSOL on Cantex and
 cBNB/USDXLR on Tradecraft on X first. Now the owner's chat (CONTACT_CHAT_ID, the watchdog's) gets one message on
 the tick a pool first holds ``MIN_USD`` or more at our prices, the moment an X reply with our figure fits.

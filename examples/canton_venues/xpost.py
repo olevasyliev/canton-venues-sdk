@@ -30,7 +30,7 @@ LIMIT = 280
 # each venue's own account on X, by site slug and by the key the hourly samples use
 HANDLES = {"temple": "@temple_ny", "cantex": "@cantex_io", "rocky": "@Rocky_exchange", "tradecraft": "@TradecraftFi",
            "ekiden": "@ekidenfi", "oneswap": "@Oneswapcc", "pool-party": "@PoolPartyDEX", "poolparty": "@PoolPartyDEX",
-           "canborsa": "@Canborsa_DEX", "kora": "@Kora_Protocol",
+           "canborsa": "@Canborsa_DEX", "supanova": "@supanova_app", "kora": "@Kora_Protocol",
            "edel": "@edeldotfinance"}
 SHORT_SITE = SITE.removeprefix("https://")
 # X counts a link as 23 characters whatever its length; these are the links a post here can carry

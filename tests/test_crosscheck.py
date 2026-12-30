@@ -17,6 +17,7 @@ CC = 0.12
 def published(**over):
     figs = {"temple": {"spot_volume": 34e6}, "cantex": {"spot_volume": 3.6e6, "tvl": 3.1e6},
             "pool-party": {"spot_volume": 2600.0, "tvl": 168_000.0}, "oneswap": {"tvl": 234_000.0, "spot_volume": 720_000.0},
+            "supanova": {"tvl": 400_000.0, "spot_volume": 170_000.0},
             "rocky": {"perp_volume": 4.7e6, "spot_volume": 2.8e6}, "ekiden": {"perp_volume": 286_000.0}}
     for k, v in over.items():
         figs[k.replace("_", "-")].update(v)
@@ -26,7 +27,7 @@ def published(**over):
 def fake_get(fail=(), **values):
     """Outside sources agreeing with ``published()`` unless ``values`` says otherwise."""
     v = {"temple": 34.2e6, "cantex_cc": 3.6e6 / CC, "pp_cc": 2600 / CC, "pp_res": 168_000 / CC / 2,
-         "os_res": 234_000 / CC / 2, "os_vol": 720_000.0, "rocky": 4.7e6, "ekiden": 286_000.0, "llama_cantex": 4.4e6,
+         "os_res": 234_000 / CC / 2, "os_vol": 720_000.0, "sn_res": 400_000 / CC / 2, "sn_cc": 170_000 / CC, "rocky": 4.7e6, "ekiden": 286_000.0, "llama_cantex": 4.4e6,
          "llama_tvl": 2.8e6, "llama_rocky": 2.6e6} | values
     calls = []
 
@@ -57,6 +58,9 @@ def fake_get(fail=(), **values):
                      "reserveX": "1", "reserveY": "999999", "visible": False}]
         if url.startswith(cx.ONESWAP[:-1] + "/") and url.endswith("/ticker"):  # the hidden pool, with no id, is not asked
             return {"volume24h": {"usd": str(v["os_vol"]) if "/rt-1/" in url else None, "swaps": None}}
+        if url == cx.SUPANOVA:  # a halted pool counts in neither figure
+            return {"pools": [{"reserveCc": str(v["sn_res"]), "volume24hCc": str(v["sn_cc"])},
+                              {"reserveCc": "9e9", "volume24hCc": "9e9", "halted": True}]}
         if url == cx.ROCKY_PERP:
             return [{"quoteVolume": str(v["rocky"] - 1e6)}, {"quoteVolume": "1000000"}]
         if url in (cx.EKIDEN, cx.EKIDEN_V2):  # its two versions, one of them without a trade
@@ -76,7 +80,7 @@ def test_silent_when_every_figure_agrees():
     text, rows = cx.run(published(), fake_get(), NOW)
     assert text is None
     checked = {(r["venue"], r["figure"]) for r in rows}
-    assert {("temple", "spot_volume"), ("cantex", "spot_volume"), ("pool-party", "tvl"), ("oneswap", "tvl"), ("oneswap", "spot_volume"),
+    assert {("temple", "spot_volume"), ("cantex", "spot_volume"), ("pool-party", "tvl"), ("oneswap", "tvl"), ("oneswap", "spot_volume"), ("supanova", "tvl"), ("supanova", "spot_volume"),
             ("rocky", "perp_volume"), ("ekiden", "perp_volume"), ("cantex", "tvl")} <= checked
     # Pool Party's DefiLlama TVL counts non-CC pools too: never compared with our CC-pool liquidity
     assert not any(r["venue"] == "pool-party" and r["figure"] == "tvl" and "DefiLlama" in r["source"] for r in rows)

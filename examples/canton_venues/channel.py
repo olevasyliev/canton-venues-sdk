@@ -94,7 +94,7 @@ HEAD_MAX_AGE_S = 30 * 60
 CARD_LAG_S = 4 * TICK_S
 PRICE_HEADS = {"best_count", "best_quote"}  # headlines about this hour's prices, net of network fees
 NAMES = {"cantex": "Cantex", "tradecraft": "Tradecraft", "rocky": "Rocky", "temple": "Temple",
-         "oneswap": "OneSwap", "poolparty": "Pool Party", "ekiden": "Ekiden", "kora": "Kora", "edel": "Edel",
+         "oneswap": "OneSwap", "poolparty": "Pool Party", "supanova": "Supanova", "ekiden": "Ekiden", "kora": "Kora", "edel": "Edel",
          OTHER: "other venues"}
 
 

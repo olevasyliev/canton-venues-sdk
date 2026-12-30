@@ -528,6 +528,9 @@ NETWORK_FEE: dict[str, tuple[str, Decimal, Decimal, Decimal, str]] = {
     # 2026-10-08): the default assumption.
     "temple": ("cc", Decimal("0"), Decimal("0"), Decimal("0"), "documented"),
     "poolparty": ("cc", SWAP_COST_CC, SWAP_COST_CC, SWAP_COST_CC, "assumed"),
+    # Supanova: its fees page lists the 1% trading fee and nothing else on a trade; its wallet fee is on moving
+    # CC out of the wallet's funding balance (docs.supanova.app/launchpad/fees, read 2026-12-30)
+    "supanova": ("cc", Decimal("0"), Decimal("0"), Decimal("0"), "documented"),
     # Kora and Rocky, the other order books, trade from a deposited balance and the venue settles: Kora's
     # own validator pays the network's traffic for its trades (3.48M CC burned on 22-23 Nov 2026, read on
     # Lighthouse), Rocky settles in 5-second batches (its docs, 2026-10-08). Neither has answered us, so
@@ -551,6 +554,7 @@ FEE_SOURCE: dict[str, str] = {
     "rocky": "none per trade: Rocky settles from your deposited balance in 5-second batches, by its docs; not confirmed by Rocky",
     "kora": "none per trade: Kora's own validator pays the network's traffic for its trades, seen on chain on 22-23 Nov 2026; not confirmed by Kora",
     "poolparty": "our assumption, 1.5 CC: Pool Party shows its fee only to a signed-in wallet",
+    "supanova": "none per trade: Supanova's fees page lists the 1% trading fee alone on a trade, read on 30 Dec 2026",
     "edel": "our assumption, 1.5 CC: Edel publishes no network fee per trade and we have not seen one on chain",
 }
 
@@ -1478,8 +1482,20 @@ def _cp_out(cc: Decimal, tok: Decimal, fee: Decimal):
     return out
 
 
+def _cp_cc_out(cc: Decimal, tok: Decimal, fee: Decimal):
+    from cantonvenues import constant_product_output
+
+    def out(sell_cc: bool, amount: Decimal) -> Decimal:
+        if sell_cc:
+            return constant_product_output(cc, tok, amount, fee)
+        return constant_product_output(tok, cc, amount, Decimal(0)) * (1 - fee)
+    return out
+
+
 # cp: plain constant product, fee on the input (OneSwap, Pool Party; assumed, see their adapters)
-FORMULAS = {"cantex": _cantex_out, "tradecraft": _tradecraft_out, "cp": _cp_out}
+# cp_cc: constant product, fee always on the CC side: off the CC paid in, or off the CC paid out (Supanova:
+# its docs, and 10,692.81 CC paid out for 1.480809 SPYe on 30 Dec 2026 left its reserves' product unchanged)
+FORMULAS = {"cantex": _cantex_out, "tradecraft": _tradecraft_out, "cp": _cp_out, "cp_cc": _cp_cc_out}
 
 
 def pool_to_json(p: VenuePool) -> dict:

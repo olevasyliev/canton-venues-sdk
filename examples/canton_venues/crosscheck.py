@@ -62,6 +62,7 @@ TEMPLE_DOLLARS = ("USDC", "USDCX")  # counted at $1
 CANTEX = "https://api.cantex.io/v1/public/volume"
 POOLPARTY = "https://api-mainnet.cantonwallet.com/canton/pool-party/public/v1"
 ONESWAP = "https://api.oneswap.cc/swapv2/api/rt/pools"
+SUPANOVA = "https://launch-api.supanova.app/api/v1/pools"
 ROCKY_PERP = "https://api.rocky.exchange/fapi/v1/ticker/24hr"
 EKIDEN = "https://api.ekiden.fi/api/v1/market/tickers"  # V1, and V2 beside it (its docs, Configuration)
 EKIDEN_V2 = "https://api.dev.ekiden.fi/api/v1/market/tickers"
@@ -273,6 +274,11 @@ def venue_figures(get: Get, now: datetime) -> dict:
         vol = sum(float(t.get("turnover_24h") or 0) for url in (EKIDEN, EKIDEN_V2) for t in get(url, None)["list"])
         return {("ekiden", "perp_volume"): (vol, "Ekiden tickers, V1 and V2")}
 
+    def supanova():
+        on = [p for p in get(SUPANOVA, None)["pools"] if not p.get("paused") and not p.get("halted")]
+        return {("supanova", "spot_volume"): (cc * sum(float(p["volume24hCc"]) for p in on), "Supanova pools at CoinGecko CC"),
+                ("supanova", "tvl"): (2 * cc * sum(float(p["reserveCc"]) for p in on), "Supanova pools at CoinGecko CC")}
+
     attempt("temple", temple)
     attempt("rocky", rocky)
     attempt("ekiden", ekiden)
@@ -281,8 +287,9 @@ def venue_figures(get: Get, now: datetime) -> dict:
         attempt("cantex", cantex)
         attempt("poolparty", poolparty)
         attempt("oneswap", oneswap)
+        attempt("supanova", supanova)
     else:
-        for name in ("cantex", "poolparty", "oneswap"):
+        for name in ("cantex", "poolparty", "oneswap", "supanova"):
             out[("_failed", name)] = (None, f"{name} (no CoinGecko CC price)")
     return out
 

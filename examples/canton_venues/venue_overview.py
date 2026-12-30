@@ -72,7 +72,7 @@ COST_CHEAP_BPS = 50
 COST_DEAR_BPS = 150
 # venues whose per-market day record is kept (weekly/days.json for Temple and Rocky, venue_history.json
 # ``market_days`` for the rest): the others say their split by market is not kept
-MARKET_RECORD = {"temple", "rocky", "kora", "edel", "tradecraft", "cantex", "oneswap"}
+MARKET_RECORD = {"temple", "rocky", "kora", "edel", "tradecraft", "cantex", "oneswap", "supanova"}
 LIVE = ("priced", "volume")
 # the venue's own day record under its daily chart, in a few words (volume_ledger.OWN_SOURCE has the
 # ledger's longer version)
@@ -1365,10 +1365,10 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         elif pools:
             big = [p for p in pools if p["liq"] >= FLOOR_USD]
             small_ps = [p for p in pools if p["liq"] < FLOOR_USD]
-            vol_none = ("not read right now" if rid == "oneswap" else "read, not published per pool"
+            vol_none = ("not read right now" if rid in ("oneswap", "supanova") else "read, not published per pool"
                         if rid == "tradecraft" else f"none in {name}'s 24h report" if vol is not None else "unknown")
             for p in big[:CARDS]:
-                cards.append(pool_card(p, ctx, tok, vol_none if p["kind"] == "cc" or rid == "oneswap"
+                cards.append(pool_card(p, ctx, tok, vol_none if p["kind"] == "cc" or rid in ("oneswap", "supanova")
                                        else "read, not published per pool"))
             for p in big[CARDS:]:
                 rest_rows.append(_pool_row(p, ctx, tok))

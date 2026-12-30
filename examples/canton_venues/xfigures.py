@@ -51,7 +51,7 @@ ICON = {"Bitcoin": "CBTC", "Ether": "CETH", "Gold": "EXAU", "Silver": "EXAG", "S
 METALS = "Gold and silver"
 TRADED_ON = {"temple": "Temple", "kora": "Kora"}
 VENUE = {"temple": "Temple", "kora": "Kora", "rocky": "Rocky", "cantex": "Cantex", "oneswap": "OneSwap",
-         "tradecraft": "Tradecraft", "poolparty": "Pool Party"}
+         "tradecraft": "Tradecraft", "poolparty": "Pool Party", "supanova": "Supanova"}
 
 
 class Hold(Exception):
