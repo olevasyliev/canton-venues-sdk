@@ -10,6 +10,7 @@ Sources, all public, no keys:
   OneSwap     pool reserves                          (OneSwapPublicData)
   Pool Party  pool reserves and volume               (PoolPartyPublicData)
   Supanova    pool reserves and volume               (SupanovaPublicData)
+  Cardiv      24h volume alone                       (CardivPublicData)
   Temple      settled volume per market, no key      (TempleAdapter)
   Canborsa    perp tickers: price, funding, 24h volume, open interest (CanborsaPublicData)
   DefiLlama   Canton chain TVL, and DEX volume as an internal cross-check
@@ -63,6 +64,7 @@ from cantonvenues import (
     BookLevel,
     CanborsaPublicData,
     CantexPublicData,
+    CardivPublicData,
     EdelAdapter,
     EkidenAdapter,
     Instrument,
@@ -265,6 +267,8 @@ EDEL_VOLUME_PUBLISHED = True
 CLOB = ("kora", "edel")
 # the reserve venues that give each pool's own 24h volume, and the source it is dated by in summary.json
 POOL_VOLUME = {"oneswap": "oneswap_volume", "supanova": "supanova_volume"}
+# venues whose row carries each market's 24h volume, kept once a day for the split by market (``_market_readings``)
+MARKET_ROWS = (*CLOB, "cardiv")
 # The tokens their books are quoted in that we read, in the order they are read: USDCx; USDC, which counts
 # as USDCx while the two trade within 1% of each other; trUSD, worth what the venue's own trUSD book says
 # (``_clob_read``). Kora moved gold and CBTC to trUSD on 16 Dec 2026: most of what it trades.
@@ -313,11 +317,15 @@ VENUES = [
      "note": "Order books, each market's taker fee and 24h volume per market from the public API."},
     {"id": "edel", "name": "Edel", "kind": "Spot order book", "status": "priced",
      "note": "Order books, each market's taker fee and 24h volume per market from the public API."},
+    {"id": "cardiv", "name": "Cardiv", "kind": "Spot order book", "status": "volume",
+     "note": "24h volume per market from the public API, as Cardiv reports it. Its order books are not read: they are in "
+             "no price, depth or comparison here."},
     {"id": "ekiden", "name": "Ekiden", "kind": "Perpetuals", "status": "priced",
      "note": "Tickers, mark, index and funding of both its MainNet versions, V1 and V2, from their public APIs. "
              "Volume as Ekiden reports it."},
     {"id": "poolparty", "name": "Pool Party", "kind": "Spot AMM", "status": "priced",
-     "note": "Reserves and volume from the public API. CC pairs priced; fee (0.30%) from CCTools."},
+     "note": "Reserves and volume from the public API. CC pairs priced; fee (0.30%) from CCTools. Its team is retiring "
+             "its pools and refunding their providers (its Canton Wallet app, read 30 Dec 2026)."},
     {"id": "oneswap", "name": "OneSwap", "kind": "Spot AMM", "status": "priced",
      "note": "Reserves and each pool's 24h volume from the public API, the volume as OneSwap reports it."},
     {"id": "supanova", "name": "Supanova", "kind": "Spot AMM", "status": "priced",
@@ -329,7 +337,7 @@ VENUES = [
      "note": "Perp prices, funding, 24h volume and open interest from its open API, no key; "
              "its own 30-day volume too."},
     {"id": "silvana", "name": "Silvana", "kind": "Private order book", "status": "closed",
-     "note": "Prices need a KYC-onboarded account."},
+     "note": "Its list of markets is public, without prices or volume; its order book is private and needs an account."},
     # trading on Canton with no public market data yet (venue_pages.COMING): in the same list as the rest, so
     # the home page, the venues page and llms.txt count one set of venues (they said 12, 13 and 9 on 1 Dec 2026)
     {"id": "tradefast", "name": "Trade.Fast", "kind": "Spot AMM and RFQ", "status": "closed",
@@ -339,10 +347,13 @@ VENUES = [
     {"id": "kairo", "name": "Kairo", "kind": "RFQ", "status": "closed",
      "note": "Open to traders with a Loop or AskarDEX wallet. Quotes go only to a signed-in trader who holds the "
              "tokens; the price it publishes is a Chainlink reference, not a quote."},
-    {"id": "ibex", "name": "Ibex", "kind": "Perpetuals", "status": "testnet", "note": "Testnet only."},
+    {"id": "ibex", "name": "Ibex", "kind": "Perpetuals", "status": "testnet", "note": "Testnet, with a MainNet whitelist open."},
     {"id": "titan", "name": "Titan", "kind": "Perpetuals", "status": "testnet",
      "note": "Testnet and a MainNet waitlist."},
 ]
+
+
+LIVE_ROWS = ("priced", "volume")  # a row read every tick: "down" when its venue did not answer
 
 
 def _finite(x, where: list):
@@ -517,7 +528,7 @@ def _market_readings(venues: dict | None, lp_doc: dict | None) -> dict[str, dict
     reading after midnight UTC for the day that closed."""
     out: dict[str, dict[str, float]] = {}
     for row in (venues or {}).get("venues") or []:
-        if row.get("id") in CLOB and row.get("status") in ("priced", "volume") and row.get("markets_24h_usd"):
+        if row.get("id") in MARKET_ROWS and row.get("status") in ("priced", "volume") and row.get("markets_24h_usd"):
             out[row["id"]] = dict(row["markets_24h_usd"])
     cx = {p["pair"]: p["volume_24h_usd"] for p in (lp_doc or {}).get("pools") or []
           if p.get("venue") == "cantex" and p.get("volume_24h_usd") is not None}
@@ -575,7 +586,7 @@ class Collector:
         self.optional = {"rocky": RockyAdapter(), "rocky_perp": RockyAdapter("perp"), "kora": KoraAdapter(),
                          "edel": EdelAdapter(), "ekiden": EkidenVersions(), "oneswap": OneSwapPublicData(),
                          "poolparty": PoolPartyPublicData(), "supanova": SupanovaPublicData(), "temple": TempleAdapter(),
-                         "canborsa": CanborsaPublicData()}
+                         "canborsa": CanborsaPublicData(), "cardiv": CardivPublicData()}
         self.live: set[str] = set()
         self.cc_inst = None  # CC's instrument, from Cantex's pools; kept while Cantex is down
         self.cx_stats: dict = {}  # Cantex's last 24h volume and tickers, with the time they were read
@@ -685,6 +696,9 @@ class Collector:
         # which then says it is partial (venues.json ``volume_partial``); what its market list states about
         # taking liquidity (Kora's taker delay and order caps)
         self.clob_cc_book: dict[str, bool] = {v: False for v in CLOB}
+        # Cardiv's own 24h volume per market in dollars, and its markets with none we can value (``_cardiv``)
+        self.cardiv_volume: dict[str, float] = {}
+        self.cardiv_missing: list[str] = []
         self.clob_volume: dict[str, dict[str, float]] = {v: {} for v in CLOB}
         self.clob_missing: dict[str, list[str]] = {v: [] for v in CLOB}
         self.clob_rules: dict[str, dict] = {v: {} for v in CLOB}
@@ -1960,6 +1974,8 @@ class Collector:
         for v, vols in self.rp_volume.items():
             if v in self.live and vols:
                 own[v] = sum(vols.values())
+        if "cardiv" in self.live and self.cardiv_volume:
+            own["cardiv"] = sum(self.cardiv_volume.values())
         # A venue total that leaves out markets with no figure says so (30 Nov 2026): Kora's sum skipped a
         # market Kora marks stale, Tradecraft's a pool with no 24h figure in the last hour (its total still
         # ages out after an hour), Rocky's a market with no fresh candle and no ticker figure; each was a
@@ -1968,11 +1984,12 @@ class Collector:
                    "tradecraft": (self.slow.get("tc_missing") or []) if own.get("tradecraft") is not None else [],
                    "rocky": self.rocky_unknown if own.get("rocky") is not None else [],
                    "temple": temple_unvalued if own.get("temple") is not None else [],
+                   "cardiv": self.cardiv_missing if own.get("cardiv") is not None else [],
                    **{v: x if own.get(v) is not None else [] for v, x in self.rp_missing.items()}}
         rows = []
         for v in VENUES:
             vol = own.get(v["id"])
-            live = (v["status"] != "priced" or v["id"] in self.live
+            live = (v["status"] not in LIVE_ROWS or v["id"] in self.live
                     or (v["id"] in CORE and v["id"] not in self.down))
             if v["id"] == "temple":  # Temple can read down too: its settled volume not read for 45 min
                 live = temple_live
@@ -2012,6 +2029,8 @@ class Collector:
             if v["id"] in CLOB and own.get(v["id"]) is not None:
                 # each market's 24h volume in dollars as the venue reports it (only under its switch)
                 rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.clob_volume[v["id"]].items())}
+            if v["id"] == "cardiv" and own.get("cardiv") is not None:
+                rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.cardiv_volume.items())}
             if partial.get(v["id"]):  # last in the row: the total is the sum of the markets with a figure
                 rows[-1]["volume_partial"] = True
                 rows[-1]["volume_missing_markets"] = list(partial[v["id"]])
@@ -2046,6 +2065,8 @@ class Collector:
         for venue, vols in self.rp_volume.items():
             if vols.keys() & self.rp_cc[venue]:
                 out[venue] = sum(v for k, v in vols.items() if k in self.rp_cc[venue])
+        if ours := [v for k, v in self.cardiv_volume.items() if CC in map(m.key, k.split("/"))]:
+            out["cardiv"] = sum(ours)
         if self.temple_cc_book:
             out.setdefault("temple", None)
         if self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S):
@@ -2271,6 +2292,28 @@ class Collector:
         self.rp_volume[venue] = {k: v for k, v in vols.items() if k in names}  # not a pool taken off its list
         self.rp_missing[venue] = sorted("CC/" + n.removeprefix("Amulet/") if n.startswith("Amulet/") else n
                                         for n in (names[k] for k in missing)) if self.rp_volume[venue] else []
+
+    async def _cardiv(self, prices) -> None:
+        """Cardiv's own 24h volume per market, in dollars at our price of the token each is quoted in (CC, cETH and
+        USDXLR on 30 Dec 2026). Volume alone: its books held about $3K within 1% of their prices that day and every
+        order costs $1, so they are in no price, depth or comparison, and its page says so."""
+        self.cardiv_volume, self.cardiv_missing = {}, []
+        venue = await self._venue("cardiv")
+        if venue is None:
+            return
+        try:
+            got = await _within(venue.quote_volumes(), READ_S, "cardiv")
+        except Exception as exc:  # noqa: BLE001
+            self._drop("cardiv", exc)
+            return
+        for pair, vol in got.items():
+            unit = self._px(prices, m.key(pair.partition("/")[2]))
+            if vol is None or not unit and vol:
+                self.cardiv_missing.append(pair)
+            else:
+                self.cardiv_volume[pair] = float(vol * unit) if vol else 0.0
+        if self.cardiv_volume:
+            self.sources["cardiv_volume"] = int(time.time())
 
     def _rp_volume(self, venue: str, sym: str) -> float | None:
         """The 24h volume of ``sym``'s CC pool on a ``POOL_VOLUME`` venue, None when it is not known."""
@@ -2588,6 +2631,7 @@ class Collector:
         base = self._prices(books, cc_usd, ob)
         self._still_others(candidates, base, now)
         prices = self._with_other_pools(base, books, cc_usd, ob)
+        await self._cardiv(prices)
         hops = self._hops(books, cc_markets, ob_books, prices)
 
         try:  # without it each token's history falls back to our own samples
@@ -3117,6 +3161,7 @@ class Collector:
             vol += sum(v for k, v in tc_vol.items()
                        if k.upper().replace("TC ", "").replace(" LP", "") in
                        (f"CC/{sym}", f"{sym}/CC"))
+        vol += sum(v for k, v in self.cardiv_volume.items() if sym in map(m.key, k.split("/")))
         # its pools of two other tokens (11 Dec 2026): markets of it like its CC pools, in its price,
         # depth, reserves, venues and volume; one marked not trading is listed and counts in none
         others = self._other_rows(sym, prices, tc_vol, tc_live)

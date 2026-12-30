@@ -18,7 +18,7 @@ and four adapter interfaces, all with a shared `VenueError` hierarchy.
   off unless the adapter is built with `trading=True`, so a market-data reader
   holding the same key can never place an order.
 
-Ten venues, four market structures, one client:
+Eleven venues, four market structures, one client:
 
 | Adapter | Venue | Shape | Surface |
 |---|---|---|---|
@@ -31,6 +31,7 @@ Ten venues, four market structures, one client:
 | `OneSwapPublicData` | [OneSwap](https://oneswap.cc/) | spot AMM | keyless reserves and volume, mainnet |
 | `PoolPartyPublicData` | [Pool Party](https://cantonwallet.com/) | spot AMM | keyless reserves and volume, mainnet |
 | `SupanovaPublicData` | [Supanova](https://supanova.app/) | spot AMM | keyless reserves and volume of its CC pools, mainnet (not its launch coins) |
+| `CardivPublicData` | [Cardiv](https://www.cardiv.xyz/) | spot order book | keyless 24h volume per market, mainnet |
 | `EkidenAdapter` | [Ekiden](https://ekiden.fi/) | perpetual futures | market data, mainnet (testnet available) |
 | `CanborsaPublicData` | [Canborsa](https://canborsa.com/) | perpetual futures | keyless tickers (price, index, bid, ask, 24h volume, open interest, funding) from its open API, plus markets, funding and execution depth from its web app's routes, mainnet |
 | `DexRefAdapter` | [Canton DEX reference implementation](https://github.com/srikanth-bitdynamics/Canton-Dex-Reference-Implementation) | spot order book + RFQ | read + swap, its hosted testnet |
@@ -160,6 +161,8 @@ real response shapes captured from each venue.
   Party, per-pool volume) without a key, priced locally as constant product.
 - **Supanova** (mainnet, 2026-12-30) — its pools of tokens issued elsewhere against Canton
   Coin: reserves and each pool's 24h volume without a key.
+- **Cardiv** (mainnet, 2026-12-30): each market's 24h volume without a key, equal to the sum
+  of its own trade list that day.
 - **Ekiden** moved to mainnet as the default on 2026-10-03 (live since 2026-09-08);
   the same routes answer there as on testnet.
 - **Canborsa** (mainnet, 2026-10-28) — perp markets, funding, 30-day volume, and

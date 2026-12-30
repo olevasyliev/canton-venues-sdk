@@ -72,8 +72,9 @@ COST_CHEAP_BPS = 50
 COST_DEAR_BPS = 150
 # venues whose per-market day record is kept (weekly/days.json for Temple and Rocky, venue_history.json
 # ``market_days`` for the rest): the others say their split by market is not kept
-MARKET_RECORD = {"temple", "rocky", "kora", "edel", "tradecraft", "cantex", "oneswap", "supanova"}
+MARKET_RECORD = {"temple", "rocky", "kora", "edel", "tradecraft", "cantex", "oneswap", "supanova", "cardiv"}
 LIVE = ("priced", "volume")
+VOLUME_ONLY = {"cardiv"}  # venues whose 24h volume alone is read, their books never
 # the venue's own day record under its daily chart, in a few words (volume_ledger.OWN_SOURCE has the
 # ledger's longer version)
 OWN_CHART = {"temple": "Temple's own settled volume per UTC day",
@@ -1206,7 +1207,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             tiles.append(_tile("Depth within 1% of mid", e(money(depth)), e(", ".join(kinds) + rank)))
         else:
             tiles.append(_tile("Depth within 1% of mid", "unknown",
-                               e("no book read this tick" if not pools else "no pool read this tick"), True))
+                               e(("its books are not read here" if rid in VOLUME_ONLY else "no book read this tick") if not pools else "no pool read this tick"), True))
         if books or pools:
             # one rule for every venue (1 Dec 2026; a pool venue counted pools holding $1K, a book venue
             # markets with $1K within 1%): markets with $1K or more within 1% of mid, of every market it
@@ -1226,7 +1227,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             tiles.append(_tile("Markets $1K+ deep", f"{k1}<small>of {n_all}</small>", e("; ".join(why))))
             n_mk, k_mk = n_all, k1
         else:
-            tiles.append(_tile("Markets $1K+ deep", "unknown", "no book read this tick", True))
+            tiles.append(_tile("Markets $1K+ deep", "unknown", "its books are not read here" if rid in VOLUME_ONLY else
+                               "no book read this tick", True))
             n_mk = k_mk = None
         share = f.get("spot_share")
         if share:
@@ -1273,6 +1275,9 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                              "shown": printed}
         else:
             out.append(f'<div class="panel pempty"><div class="phead"><h3>By token</h3></div>'
+                       f'<p class="sub">{e(name)}&#x27;s order books are not read here, so what rests on them is not shown.</p></div>'
+                       if rid in VOLUME_ONLY else
+                       f'<div class="panel pempty"><div class="phead"><h3>By token</h3></div>'
                        f'<p class="sub">No {"book" if rid in ("temple", "rocky", "kora", "edel") else "pool"} of {e(name)} was '
                        "read this tick, so what rests on it is unknown right now.</p></div>")
 
@@ -1387,13 +1392,14 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         else:
             # no book read this tick: the venue's own 24h figure per market still stands, each marked so
             traded = sorted((k for k in mk24 if (_f(mk24[k]) or 0) > 0), key=lambda k: -float(mk24[k]))
-            rest_rows = [_unread_row(k, ctx, tok, float(mk24[k]), "book not read this tick") for k in traded]
-            heading = (f'<h3 class="mh">Markets <span>{len(traded)} traded in the last 24 hours, no book read this '
-                       "tick</span></h3>" if traded else '<h3 class="mh">Markets</h3>')
+            rest_rows = [_unread_row(k, ctx, tok, float(mk24[k]), "book not read here" if rid in VOLUME_ONLY else
+                                     "book not read this tick") for k in traded]
+            heading = (f'<h3 class="mh">Markets <span>{len(traded)} traded in the last 24 hours, '
+                       f"{'books not read here' if rid in VOLUME_ONLY else 'no book read this tick'}</span></h3>" if traded else '<h3 class="mh">Markets</h3>')
             table_head = ("<th class=\"l\">Market</th><th>Mid</th><th class=\"hide-sm\">Spread</th><th>Within 1%</th>"
                           "<th class=\"hide-sm\">Cost of $1K</th><th class=\"hide-sm\">24h volume</th>")
             rest_title = f"{len(traded)} market{'' if len(traded) == 1 else 's'}"
-            rest_sub = f"Each market&#x27;s 24h volume as {e(name)} reports it; its book was not read this tick."
+            rest_sub = f"Each market&#x27;s 24h volume as {e(name)} reports it; its book {'is not read here' if rid in VOLUME_ONLY else 'was not read this tick'}."
             small = ""
         out.append(heading)
         rest_html = (f'<div class="panel mrest"><h3>{e(rest_title)}</h3><p class="sub">{rest_sub}{small}</p>'

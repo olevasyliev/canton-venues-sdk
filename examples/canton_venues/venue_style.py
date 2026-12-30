@@ -142,6 +142,16 @@ STYLES = {
         "head": "Inter-Bold", "label": "Inter-SemiBold", "num": "Inter-Bold", "body": "Inter-Regular",
         "head_case": None, "label_case": None, "track": 0, "radius": 14, "border": 1,
     },
+    "cardiv": {
+        "source": "https://app.cardiv.xyz (CSS, dark theme: --background 228 30% 4%, --card 228 26% 6%, --foreground 222 "
+                  "22% 93%, --muted-foreground 224 12% 58%, --border 226 18% 13%, --primary 160 74% 52% in HSL; its face "
+                  "is Inter; read 2026-12-30)",
+        "bg": "#07080d", "ink": "#eaecf1", "muted": "#878da1", "accent": "#2adfa3", "rule": "#1b1e27",
+        "tile": "#0b0d13", "tile_edge": "#1b1e27", "tile_label": "#878da1", "tile_ink": "#eaecf1",
+        "tile_note": "#878da1", "up": "#2adfa3",
+        "head": "Inter-Bold", "label": "Inter-SemiBold", "num": "Inter-Bold", "body": "Inter-Regular",
+        "head_case": None, "label_case": None, "track": 0, "radius": 14, "border": 1,
+    },
     "canborsa": {
         "source": "https://app.canborsa.com (CSS --background #050505, --card #0a0908, --foreground #f5ead4, "
                   "--muted-foreground #c9a476, --primary #e5a13a, --border #bf772540 on the page; its face is "

@@ -57,6 +57,12 @@ def base(symbol: str) -> str:
     return re.split(r"[-/:]", symbol)[0].upper()
 
 
+# Pool Party's team, in its own Canton Wallet app (cantonwallet.com, read 30 Dec 2026): "On November 10, the Canton
+# Wallet security upgrade moved wallets to a new validator. We're retiring the pools on the previous one", with
+# providers refunded. Said while its feed stands still; whether pools open again it does not say
+RETIRING = {"poolparty": "its team is retiring its pools"}
+
+
 def _entry(venue, name, missing, affects, since, short, text, markets=()) -> dict:
     return {"venue": venue, "name": name, "missing": missing, "affects": list(affects),
             "since": int(since) if since else None, "short": short, "text": text,
@@ -78,10 +84,14 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
         if r["status"] == "down":
             why = (f"its public feed has not changed since {when(stale[v], now)}" if v in stale
                    else f"not read since {when(since[v], now)}" if since.get(v) else "not read right now")
+            ending = v in stale and RETIRING.get(v)
+            if ending:
+                why = f"{ending}; its public feed has not changed since {when(stale[v], now)}"
             where = "it is in no perps figure" if perps else "it is in no price, depth, comparison or volume total"
             out.append(_entry(v, name, "all", PERPS if perps else SPOT, stale.get(v) or since.get(v),
                               f"{name} ({why})", f"{name}: {why}, so {where} here until it is."
-                              if v not in stale else f"{name}: {why}, so {where} here until it moves again."))
+                              if v not in stale else f"{name}: {why}, so {where} here"
+                              f"{'' if ending else ' until it moves again'}."))
             continue
         if r["status"] not in ("priced", "volume"):
             continue  # no public market data, or a testnet: never read, and listed so

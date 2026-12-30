@@ -72,6 +72,7 @@ NO_ONESWAP_KEY = "no OneSwap SDK key on this machine"
 ONESWAP = "https://api.oneswap.cc/swapv2"
 UNCHECKED = {"poolparty": "it publishes no quote",
              "supanova": "it quotes only to a signed-in wallet",
+             "cardiv": "we read its volume alone, no price of it to check",
              "temple": "an order book: the book we walk is its own",
              "rocky": "an order book: the book we walk is its own",
              "kora": "an order book: the book we walk is its own",

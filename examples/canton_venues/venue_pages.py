@@ -73,10 +73,11 @@ VENUES = [
     # neither site links an X account; the founder confirmed both handles (2026-10-09)
     {"slug": "oneswap", "name": "OneSwap", "rows": ["oneswap"], "site": "https://www.oneswap.cc",
      "x": "Oneswapcc", "x_source": "founder, 2026-10-09"},
-    {"slug": "pool-party", "name": "Pool Party", "rows": ["poolparty"], "site": "https://poolparty.fun",
+    {"slug": "pool-party", "name": "Pool Party", "rows": ["poolparty"], "site": "https://cantonwallet.com",
      "x": "PoolPartyDEX", "x_source": "founder, 2026-10-09"},
     {"slug": "supanova", "name": "Supanova", "rows": ["supanova"], "site": "https://www.supanova.app",
      "x": "supanova_app", "x_source": "https://www.supanova.app"},
+    {"slug": "cardiv", "name": "Cardiv", "rows": ["cardiv"], "site": "https://www.cardiv.xyz", "x": None, "x_source": None},
     {"slug": "canborsa", "name": "Canborsa", "rows": ["canborsa"], "site": "https://canborsa.com",
      "x": "Canborsa_DEX", "x_source": "https://docs.canborsa.com/ecosystem/support-and-official-links"},
 ]
@@ -97,7 +98,7 @@ KEYED_BOOKS = {"temple"}
 PERP_VOLUME_USD = {"canborsa"}
 VOLUME_BASIS = {"temple": "usd", "tradecraft": "usd", "cantex": "cc", "poolparty": "cc_leg",
                 "rocky": "quote", "rocky_perp": "quote", "ekiden": "quote", "canborsa": "quote", "kora": "usd",
-                "edel": "quote", "oneswap": "usd", "supanova": "cc"}
+                "edel": "quote", "oneswap": "usd", "supanova": "cc", "cardiv": "quote"}
 
 # Venues that publish a 24h volume we do not count yet (collect.KORA_VOLUME_PUBLISHED): their pages say
 # "not counted yet", not "not published", which would be untrue of them.
@@ -159,6 +160,11 @@ CAVEATS = {
                 "selling USDCx)."],
     "poolparty": ["Fee (0.30%) from CCTools; priced from reserves as a constant-product pool.",
                   "Pool Party publishes no issuer, so its tokens match by instrument id."],
+    "cardiv": ["Volume alone is read, since 30 Dec 2026: each market's own 24h figure in the token it is quoted in (Canton "
+               "Coin, cETH or USDXLR), at our price of that token. On that day it equalled the sum of the trades Cardiv lists.",
+               "Its order books are not in our prices, depth or best execution: they held about $3K within 1% of their "
+               "prices that day, and placing an order costs $1 whatever its size ($0.50 to cancel, a fill nothing, no "
+               "percentage fee: its docs, read 30 Dec 2026)."],
     "supanova": ["Read here: its Canton Coin pools of tokens issued elsewhere, since 30 Dec 2026. The coins launched on "
                  "Supanova, on their curves and in pools of their own, are not read, and their volume is not in this figure.",
                  "Priced from reserves as a constant-product pool with its 1% trading fee, taken on the Canton Coin side.",
