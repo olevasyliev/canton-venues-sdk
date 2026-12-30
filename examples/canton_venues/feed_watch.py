@@ -17,6 +17,8 @@ from __future__ import annotations
 import zlib
 
 STILL_S = 3600
+QUIET_S = 900  # one book unchanged this long and over ``OFF`` from the other venues' price: left out (30 Dec 2026)
+OFF = 0.01
 LEVELS = 10  # a side, of each book
 MIN_BOOKS = 2
 # venues found standing before this check existed, from our own archive of every reading: the reading at which
@@ -31,7 +33,7 @@ def _signature(book) -> int:
 
 class FeedWatch:
     """``state``: {venue: {"moved": unix time, "books": {market: signature}}}, kept on disk by the collector so
-    that a restart does not start a standing venue's hour again."""
+    that a restart does not start a standing venue's hour again. ``at``: when each book last changed."""
 
     def __init__(self, state: dict | None) -> None:
         self.state: dict[str, dict] = state or {v: {"moved": t, "books": {}} for v, t in KNOWN.items()}
@@ -43,7 +45,14 @@ class FeedWatch:
             held["compared"] = True
             if old != new:
                 held["moved"] = int(now)
+        if old != new:
+            held.setdefault("at", {})[symbol] = int(now)
         held["books"][symbol] = new
+
+    def quiet(self, venue: str, symbol: str, now: float) -> float:
+        """How long this one book has read the same, 0 when we do not know."""
+        at = (self.state.get(venue) or {}).get("at", {}).get(symbol)
+        return now - at if at else 0
 
     def since(self, venue: str, now: float) -> int | None:
         """The time from which every book of ``venue`` has stood still, or None while it moves, and until

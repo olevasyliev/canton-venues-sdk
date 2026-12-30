@@ -571,7 +571,11 @@ def _left(doc: dict, *keys: str) -> str:
     venues we read is not a sum of Canton."""
     want, out = {k.upper() for k in keys} | {"CC"}, []
     for x in gaps.touching(gaps.of(doc.get("not_read"), "prices"), *keys):
-        if x["missing"] == "markets":  # "Kora's gold and Bitcoin books"
+        if x["missing"] == "fees":  # priced, at its last good fee
+            continue
+        if x["missing"] in ("levels", "list"):
+            out.append(f"part of {x['name']}")
+        elif x["missing"] in ("markets", "pools_odd"):  # "Kora's gold and Bitcoin books"
             bases = dict.fromkeys(b for sym in x.get("markets") or () if (b := gaps.base(sym)) in want)
             names = list(dict.fromkeys(low(ASSET.get(b, b)) for b in bases))
             out.append(f"{x['name']}'s {gaps.listed(names, 3)} book{'' if len(names) == 1 else 's'}")

@@ -657,9 +657,13 @@ const premOf = (key) => (D.premium?.assets || []).find((a) => a.key === key && a
 const gapsOf = (...what) => ((D.summary || {}).not_read || []).filter((x) => (x.affects || []).some((a) => what.includes(a)));
 const gapBase = (s) => String(s).split(/[-\/:]/)[0].toUpperCase();
 // those that bear on one token: every venue out, a single book only when it trades the token or CC
-const gapsFor = (key, ...what) => gapsOf(...what).filter((x) => x.missing === "markets" ? (x.markets || []).some((s) => [String(key).toUpperCase(), "CC"].includes(gapBase(s))) : x.missing !== "pairs");
+// (a pool of CC bears on its other token, not on CC: gaps._tokens)
+const gapToken = (s) => /^CC\//i.test(s) ? String(s).slice(3).split(" ")[0].toUpperCase() : gapBase(s);
+const gapsFor = (key, ...what) => gapsOf(...what).filter((x) => ["markets", "pools_odd", "list", "fees", "funding"].includes(x.missing) ? (x.markets || []).some((s) => [String(key).toUpperCase(), "CC"].includes(gapToken(s))) : x.missing !== "pairs");
 const andList = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
-const gapLine = (xs, lead) => xs.length ? `${lead} ${andList(xs.map((x) => `<span title="${esc(x.text)}">${esc(x.short)}</span>`))}.` : "";
+// what is in the figures and not confirmed (``doubt``) is said apart: it is not left out
+const gapSay = (xs, lead) => xs.length ? `${lead} ${andList(xs.map((x) => `<span title="${esc(x.text)}">${esc(x.short)}</span>`))}.` : "";
+const gapLine = (xs, lead) => [gapSay(xs.filter((x) => !x.doubt), lead), gapSay(xs.filter((x) => x.doubt), "Shown but not confirmed:")].filter(Boolean).join(" ");
 
 /* ---------- strip, headline, cards ---------- */
 function renderTop() {
@@ -899,7 +903,7 @@ function renderVenues() {
   // Rocky's spot and perp books are two rows but one venue
   const venue = (x) => x.id.replace(/_perp$/, ""), uniq = (xs) => new Set(xs.map(venue)).size;
   const total = d.spot_volume_24h_usd || 1, priced = uniq(rows.filter((x) => x.status === "priced"));
-  $("venlead").innerHTML = `We read <b>${priced} of the ${uniq(rows)}</b> Canton venues we know of, live. Their spot volume over 24 hours, as each venue reports it: <b>${money(d.spot_volume_24h_usd)}</b>, plus ${money(d.perp_volume_24h_usd)} of perps. ${gapLine(d.spot_volume_leaves_out || [], "Not in the spot figure:")} ${gapLine(gapsOf("perps"), "Not in the perps figure:")}`;
+  $("venlead").innerHTML = `We read <b>${priced} of the ${uniq(rows)}</b> Canton venues we know of, live. Their spot volume over 24 hours, as each venue reports it: <b>${money(d.spot_volume_24h_usd)}</b>, plus ${money(d.perp_volume_24h_usd)} of perps. ${gapLine([...(d.spot_volume_leaves_out || []), ...gapsOf("volume").filter((x) => x.doubt)], "Not in the spot figure:")} ${gapLine(gapsOf("perps"), "Not in the perps figure:")}`;
   $("venbar").innerHTML = `<p class="sub" style="margin:0 0 8px">Spot volume, last 24 hours, as each venue reports it.${spot.some((x) => x.status !== "priced") ? " Grey: volume we see but cannot price." : ""}</p>
     <div class="vbar">${spot.map((x) => `<i class="${x.status === "priced" ? "" : "off"}" style="width:${x.volume_24h_usd / total * 100}%;${x.status === "priced" ? "background:" + (VC[x.id] || "var(--text-3)") : ""}" title="${esc(x.name)} ${money(x.volume_24h_usd)}"></i>`).join("")}</div>
     <div class="vbarkey">${spot.map((x) => `<span>${x.status === "priced" ? `<i style="background:${VC[x.id]}"></i>` : `<i class="off" style="background:var(--line-2)"></i>`}${esc(x.name)} ${x.volume_24h_usd / total < 0.005 ? "<1" : Math.round(x.volume_24h_usd / total * 100)}%</span>`).join("")}</div>`;

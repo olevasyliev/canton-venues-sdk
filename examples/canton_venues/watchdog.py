@@ -79,7 +79,8 @@ URL = "https://cantonvenues.com/api/v1/summary.json"
 STALE_S = 30 * 60      # six missed five-minute ticks
 REMIND_S = 6 * 3600    # while still stale, one reminder per six hours
 MINOR_S = 24 * 3600    # a trouble the site runs without is told once it has lasted this long
-MINOR = ("venue:", "source:", "unread:")  # trouble keys the site runs without: told once, no reminders
+ODD_S = 10 * 60        # an answer that cannot be so is told once it has stood three readings
+MINOR = ("venue:", "source:", "unread:", "odd:")  # trouble keys the site runs without: told once, no reminders
 ACT = "\nVisitors see this. What to do: open a Canton session so it gets looked at."
 NO_ACT = ("\nNothing for you to do: the site runs without it. No reminders, one message when it is back; "
           "it is on the next Canton session's start report.")
@@ -170,6 +171,23 @@ def troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[f
         return {"unreadable": (now_s, f"The snapshot could not be read: {html.escape(type(exc).__name__)}.")}
 
 
+def _odd_line(x: dict) -> str:
+    name, names = _name(x["venue"]), html.escape(", ".join((x.get("names") or [])[:4]))
+    what = {
+        "volume": lambda: f"its 24h volume jumped from ${x['was']:,.0f} to ${x['now']:,.0f} in one reading. Shown as it reports "
+                          "it, marked not confirmed, and kept out of our own history",
+        "fee": lambda: f"it states a fee of {x['stated']:.4%} on {names}, which cannot be right. The last good fee is used",
+        "reserves": lambda: f"the reserves of {x['n']} of its {x['of']} pools all moved at once by {x['times']:,.3g} times. "
+                            "The site leaves the venue out",
+        "funding": lambda: f"it states a funding rate of {x['stated']:.1%} an hour on {names}. Shown as unknown",
+        "pool": lambda: f"the price of {names} jumped over three times and no other market agrees. Left out",
+        "list": lambda: f"{x['gone']} of its {x['of']} markets are gone from its list ({names}). It may have moved them "
+                        "to a route we do not read",
+        "levels": lambda: f"its order books come with {x['now']} levels instead of {x['was']}. Its depth reads low",
+    }.get(x["kind"], lambda: "it answered something that cannot be so")()
+    return f"{name}, since {_when(x['since'])}: {what}. The site says so."
+
+
 def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[float, str]]:
     out: dict[str, tuple[float, str]] = {}
     for v, since in sorted((summary.get("down_since") or {}).items()):
@@ -194,6 +212,9 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
         out["temple_book"] = (book_t or now_s, f"Temple's order books are not read ({html.escape(str(why)[:200])}): "
                                                "Temple shows volume only"
                                                + (f", since {_when(book_t)}." if book_t else "."))
+    for x in summary.get("odd") or []:  # what a venue answered that cannot be so (guards.py): it may need a fix here
+        if now_s - x["since"] > ODD_S:
+            out[f"odd:{x['venue']}:{x['kind']}"] = (x["since"], _odd_line(x))
     # a Temple market that trades while we read no book of it (BETH/USDCx, $30M over 11 days from 19 Oct
     # 2026, seen by hand): it is in Temple's volume only, in no price, depth, comparison or exit
     unread = sorted((summary.get("temple_unread") or {}).items())
@@ -207,6 +228,10 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
         much = "in 24h, how much in dollars we cannot tell" if v is None else f"${v:,.0f} in 24h"
         out[f"unread:{sym}"] = (now_s, f"Temple's {html.escape(sym)} traded {much}, a market "
                                        "we do not read: in no price, depth or exit.")
+    for venue, markets in sorted((summary.get("unread_markets") or {}).items()):  # the same on Kora or Edel
+        for sym, v in sorted(markets.items(), key=lambda kv: -kv[1])[:UNREAD_NAMED]:
+            out[f"unread:{venue}:{sym}"] = (now_s, f"{_name(venue)}'s {html.escape(sym)} traded ${v:,.0f} in 24h, a market "
+                                                   "we do not read: in no price, depth or exit.")
     for src, limit in SOURCE_MAX_AGE_S.items():
         if sources.get(src) is not None and now_s - sources[src] > limit:
             out[f"source:{src}"] = (sources[src], f"{SOURCE_NAME[src]} last read {_when(sources[src])}, "
@@ -236,7 +261,7 @@ def check(summary: dict | None, state: dict, now: datetime,
     down = troubles(summary or {}, now_s, bool(state.get("error_seen"))) if fresh else {}
     # a trouble the site runs without waits a day before it is told (a new Temple market: told at once)
     down = {k: v for k, v in down.items()
-            if not k.startswith(MINOR) or k.startswith("unread:") or now_s - v[0] > MINOR_S}
+            if not k.startswith(MINOR) or k.startswith(("unread:", "odd:")) or now_s - v[0] > MINOR_S}
     seen = {"error_seen": now_s} if erring else {}
     if fresh and not down:
         if not state.get("alerted"):
@@ -274,7 +299,7 @@ def check(summary: dict | None, state: dict, now: datetime,
         head = ("is {still}missing a venue" if venue else "is {still}failing a tick" if "error" in down
                 else "is {still}short of data").format(still=still)
         lines = [f"<b>cantonvenues.com {head}</b>"] + [line for _, line in down.values()]
-        return "\n".join(lines) + (NO_ACT if minor else ACT), {"alerted": now_s, "kind": "venues", "venues": list(down),
+        return "\n".join(lines) + (NO_ACT if minor and not any(k.startswith("odd:") for k in down) else ACT), {"alerted": now_s, "kind": "venues", "venues": list(down),
                                   "since": min(since for since, _ in down.values()), **seen}
     last = t if t is not None else state.get("last_t")
     lines = [f"<b>cantonvenues.com {'still not' if still else 'is not'} refreshing</b>"]

@@ -69,16 +69,69 @@ def _entry(venue, name, missing, affects, since, short, text, markets=()) -> dic
             **({"markets": sorted(markets)} if markets else {})}
 
 
+def _many(times: float) -> str:
+    """"1,000 times up", "100 times down"."""
+    return f"{times:,.0f} times up" if times >= 1 else f"{1 / times:,.0f} times down" if times > 0 else "to nothing"
+
+
+SAID = {"volume": "volume_odd", "fee": "fees", "pool": "pools_odd", "list": "list", "levels": "levels", "funding": "funding"}  # guards.py's kind -> ``missing``
+
+
+def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
+    """What a venue that was read answered that cannot be so, or stopped listing, in words."""
+    v, name, perps = r["id"], r["name"], r["kind"] == "Perpetuals"
+    out = []
+    for x in found:
+        kind, at, names = x["kind"], when(x["since"], now), [_market(s) for s in x.get("names") or ()]
+        if kind == "volume":
+            out.append(_entry(v, name, "volume_odd", PERPS if perps else ["volume"], x["since"],
+                              f"{name}'s 24h volume, which jumped from {_usd(x['was'])} to {_usd(x['now'])} in one reading at {at}",
+                              f"{name}: the 24-hour volume it reports went from {_usd(x['was'])} to {_usd(x['now'])} between two "
+                              f"readings five minutes apart, at {at}. A day's volume does not move like that by trading. It is "
+                              "shown and counted as the venue reports it, and we have not confirmed it.") | {"doubt": True})
+        elif kind == "fee":
+            n, lost = len(names), x.get("out") or []
+            short = (f"{name}'s {listed([_market(s) for s in lost], 2)}" if lost else
+                     f"{name}'s fees on {n} market{'' if n == 1 else 's'}, taken from an earlier reading")
+            out.append(_entry(v, name, "fees", ["prices"], x["since"], short,
+                              f"{name}: since {at} the fee it states for {listed(names)} cannot be right"
+                              + (", so its last good fee is used here" if len(lost) < n else "")
+                              + (f"{', and' if len(lost) < n else ', so'} {listed([_market(s) for s in lost])} "
+                                 f"{'is' if len(lost) == 1 else 'are'} left out, with no good fee read before" if lost else "") + ".",
+                              x.get("names") or ()) | ({} if lost else {"doubt": True}))
+        elif kind == "funding":
+            out.append(_entry(v, name, "funding", PERPS, x["since"], f"{name}'s funding rate on {listed(names, 2)}",
+                              f"{name}: since {at} the funding rate it states for {listed(names)} is over 4% an hour, which cannot "
+                              "be right, so it is shown as unknown.", x.get("names") or ()))
+        elif kind == "pool":
+            n = len(names)
+            out.append(_entry(v, name, "pools_odd", ["prices"], x["since"], f"{name}'s {listed(names, 2)}",
+                              f"{name}: the price of {listed(names)} moved over three times between two readings and no other "
+                              f"market of the token agrees, so {'it is' if n == 1 else 'they are'} in no price, depth or comparison here.",
+                              x.get("names") or ()))
+        elif kind == "list":
+            what = "markets" if r["kind"] != "Spot AMM" else "pools"
+            out.append(_entry(v, name, "list", PERPS if perps else ["prices"], x["since"],
+                              f"{x['gone']} {what} {name} no longer lists",
+                              f"{name}: {x['gone']} of the {x['of']} {what} it listed until {at} are no longer on its list "
+                              f"({listed(names)}), so they are in no figure here.", x.get("names") or ()))
+        elif kind == "levels":
+            out.append(_entry(v, name, "levels", ["prices"], x["since"], f"most of the depth on {name}'s books",
+                              f"{name}: since {at} its order books come with about {x['now']} price level{'' if x['now'] == 1 else 's'} "
+                              f"instead of about {x['was']}, so its depth and its larger trades read low here."))
+    return out
+
+
 def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str, int],
           temple_books: bool = True, books: dict[str, list[str]] | None = None,
           unread: dict[str, dict[str, float]] | None = None, pairs: list[str] | None = None,
-          halted: dict[str, int] | None = None) -> list[dict]:
+          halted: dict[str, int] | None = None, odd: list[dict] | None = None) -> list[dict]:
     """The tick's gaps, the widest first. ``rows`` are venues.json's; ``since`` a venue's last good read, or
     since when it is out; ``stale`` summary.json's ``stale_feeds``; ``temple_books`` whether Temple's books
     were read (its row stays up on its volume alone); ``books`` the books that gave no usable prices, by
     venue; ``unread`` the markets that trade by the venue's own report and whose book is in none of our figures,
     with their 24h volume in dollars; ``pairs`` the comparisons that failed; ``halted`` the venues whose every
-    market is halted by the venue itself, and since when."""
+    market is halted by the venue itself, and since when; ``odd`` what a venue answered that cannot be so (guards.py)."""
     out, books, unread = [], books or {}, unread or {}
     down = {r["id"] for r in rows if r["status"] == "down"}
     for r in rows:
@@ -86,6 +139,9 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
         if r["status"] == "down":
             why = (f"its public feed has not changed since {when(stale[v], now)}" if v in stale
                    else f"not read since {when(since[v], now)}" if since.get(v) else "not read right now")
+            if x := next((x for x in odd or () if x["venue"] == v and x["kind"] == "reserves"), None):
+                why = (f"at {when(x['since'], now)} the reserves it states for {x['n']} of its {x['of']} pools all moved about "
+                       f"{_many(x['times'])} at once, which trading cannot do")
             ending = v in stale and RETIRING.get(v)
             if ending:
                 why = f"{ending}; its public feed has not changed since {when(stale[v], now)}"
@@ -135,6 +191,7 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
                 them += most
             out.append(_entry(v, name, "markets", ["prices"], None, f"{name}'s {listed(them, 2)}",
                               f"{name}: {' '.join(said)}", [*failed, *never]))
+        out += _odd(r, [x for x in odd or () if x["venue"] == v], now)
         if v in NO_VOLUME or perps and r.get("volume_24h_usd") is None:
             continue
         if r.get("volume_24h_usd") is None:
@@ -162,7 +219,8 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
         spot = next(x for x in out if x["venue"] == "rocky")
         spot["affects"] = SPOT + PERPS
         out = [x for x in out if x["venue"] != "rocky_perp"]
-    rank = {"all": 0, "books": 1, "volume": 2, "volume_part": 3, "markets": 4, "pairs": 5}
+    rank = {"all": 0, "books": 1, "volume": 2, "volume_odd": 3, "volume_part": 3, "levels": 3, "list": 4, "markets": 4,
+            "pools_odd": 4, "fees": 5, "funding": 5, "pairs": 6}
     return sorted(out, key=lambda x: (rank[x["missing"]], x["name"] or ""))
 
 
@@ -171,12 +229,23 @@ def of(entries: list[dict] | None, *what: str) -> list[dict]:
     return [x for x in entries or [] if set(what) & set(x.get("affects") or ())]
 
 
+BY_MARKET = ("markets", "pools_odd", "list", "fees", "funding")  # entries about the markets they name, not the whole venue
+
+
+def _tokens(symbol: str) -> set[str]:
+    """What a gap in this market bears on: a book's base, and either token of a pool but CC (which every
+    other market of the token has too)."""
+    if "/" in symbol and symbol.upper().startswith("CC/"):
+        return {symbol[3:].partition(" ")[0].upper()}
+    return {base(symbol)}
+
+
 def touching(entries: list[dict] | None, *keys: str) -> list[dict]:
     """The entries that bear on a trade or a price of these tokens (keys, "CBTC"): every venue out, and a
     single book only when it trades one of them or CC, which a two-swap route goes through."""
     want = {k.upper() for k in keys} | {"CC"}
-    return [x for x in entries or [] if x["missing"] not in ("markets", "pairs")
-            or x["missing"] == "markets" and any(base(s) in want for s in x.get("markets") or ())]
+    return [x for x in entries or [] if x["missing"] not in (*BY_MARKET, "pairs")
+            or x["missing"] in BY_MARKET and any(want & _tokens(s) for s in x.get("markets") or ())]
 
 
 def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: float | None = None) -> list[dict]:
@@ -186,7 +255,10 @@ def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: fl
     ``value``: the venue's own figure; a rival whose last 24h volume was under half of it hides nothing."""
     out = []
     for x in of(entries, what):
-        if x["venue"] in (None, venue) or x["missing"] in ("markets", "pairs"):
+        if x["missing"] == "volume_odd" and x["venue"] == venue:  # nor is one made on a figure that jumped
+            out.append(x)
+            continue
+        if x["venue"] in (None, venue) or x["missing"] in ("markets", "pairs", "fees", "pools_odd", "funding"):
             continue
         if x.get("since") and now - x["since"] > 7 * DAY:
             continue
@@ -197,14 +269,21 @@ def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: fl
     return out
 
 
+DOUBT = "Shown but not confirmed:"
+
+
 def line(entries: list[dict], lead: str) -> str:
-    """"``lead`` Kora (not read since 15:24 UTC) and part of Edel's volume.", or "" with nothing left out."""
-    return f"{lead} {listed([x['short'] for x in entries], 12)}." if entries else ""  # every venue by name
+    """"``lead`` Kora (not read since 15:24 UTC) and part of Edel's volume.", or "" with nothing left out. What is in
+    the figures and not confirmed (``doubt``) is said apart: it is not left out."""
+    out, doubt = [x["short"] for x in entries if not x.get("doubt")], [x["short"] for x in entries if x.get("doubt")]
+    return " ".join([*([f"{lead} {listed(out, 12)}."] if out else []),  # every venue by name
+                     *([f"{DOUBT} {listed(doubt, 12)}."] if doubt else [])])
 
 
 def outside_total(entries: list[dict] | None) -> list[dict]:
     """What a 24h spot volume total leaves out, those that publish none included: the note beside the total."""
-    return [{k: x[k] for k in ("venue", "name", "missing", "since", "short", "text")} for x in of(entries, "volume")] + [
+    return [{k: x[k] for k in ("venue", "name", "missing", "since", "short", "text")} for x in of(entries, "volume")
+            if not x.get("doubt")] + [
         {"venue": v, "name": n, "missing": "volume", "since": None, "short": f"{n} (publishes no volume)",
          "text": f"{n}: publishes no volume, so it is not in the volume total."} for v, n in NO_VOLUME.items()
         if v not in {x["venue"] for x in entries or []}]

@@ -2113,6 +2113,10 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
                 want[(v, "markets")] = f"some of {name}'s order books were not read"
             elif v != "temple" and _unread_usd(x, kept):
                 want[(v, "markets")] = f"some of {name}'s order books that trade are not read"
+    down = {x.get("id") for x in rows if x.get("status") == "down"}
+    for x in sm.get("odd") or []:  # what a venue answered that cannot be so (guards.py)
+        if x.get("kind") in gaps.SAID and x.get("venue") not in down:
+            want[(x["venue"], gaps.SAID[x["kind"]])] = f"{x['venue']}: its {x['kind']} was held or doubted"
     if _t(s.get("venues")) == _t(sm):
         for key, what in want.items():
             if key not in have:

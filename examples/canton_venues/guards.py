@@ -16,6 +16,7 @@ the owner. The figures the venue states are never made up for:
   left out until its price is back, or the token's other markets agree with it, or for an hour if it has none.
 - ``listed``: over a fifth of the pools or markets a venue listed in the last 24 hours, two at least, gone from
   its list: said for the day.
+- ``funding``: over 4% an hour: shown as unknown.
 - ``levels``: a venue's books at under a third of their usual number of levels: its prices stand, its depth is
   said to read low.
 
@@ -45,6 +46,7 @@ MIN_POOL_USD = 500       # a pool of a few dollars moves its own price three tim
 AGREE = 0.10
 ALONE_S = 3600
 GONE_SHARE = 0.2
+FUNDING_MAX_1H = 0.04    # 4% an hour, past any exchange's cap
 
 
 def _times(a: float, b: float) -> float:
@@ -121,6 +123,10 @@ class Guards:
         if last is None:
             x["out"] = sorted({*x.get("out", ()), name})
         return last
+
+    def funding(self, venue: str, market: str, rate_1h: float) -> None:
+        """A perps funding rate over ``FUNDING_MAX_1H``: shown as unknown (the collector leaves it out)."""
+        self._say(venue, "funding", names=[market], stated=rate_1h)
 
     # --- pools' reserves ---
 

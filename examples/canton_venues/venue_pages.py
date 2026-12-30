@@ -799,7 +799,7 @@ def _lead_hidden(lead: dict, not_read: list[dict], ids: list[str], now: float, b
     what = LEADS_ON.get(rule, "prices")
     value = lead.get("value") if rule in ("spot_volume", "kind_volume") else None
     if any(x for x in gaps.hides(not_read, ids[0] if what != "perps" else ids[-1], what, now, value)
-           if x["venue"] not in ids and not (rule in POOL_LEADS and x["venue"] in book_venues)):
+           if (x["venue"] not in ids or x["missing"] == "volume_odd") and not (rule in POOL_LEADS and x["venue"] in book_venues)):
         return True
     if rule not in ("token_depth", "unique_token", "best_quote"):
         return False
