@@ -44,6 +44,24 @@ def test_the_window_is_the_last_24_hours_to_the_minute():
     assert set(got) == {("kora", "spot_volume"), ("edel", "spot_volume")}  # only venues whose volume we show
 
 
+def test_one_venue_or_one_market_is_asked_alone():
+    """What the collector asks at the reading that raises a doubt (31 Dec 2026): the same routes, by market."""
+    asked = []
+
+    def get(url, params=None):
+        asked.append(url)
+        return _get(url, params)
+    by, source = cc.second_volume("kora", get, NOW)
+    assert by == {"CC-USDCx": pytest.approx(2450)} and source == "Kora's own hourly candles"
+    assert asked == [f"{cc.KORA}/markets", f"{cc.KORA}/exchange/candlesticks/CC-USDCx"]
+    asked.clear()
+    assert cc.second_volume("kora", get, NOW, only={"trUSD-USDCx"})[0] == {} and asked == [f"{cc.KORA}/markets"]
+    tick = [{"base_currency": "CBTC", "target_currency": "CC", "base_volume": "1", "target_volume": "1000"},
+            {"base_currency": "CC", "target_currency": "USDCx", "base_volume": "500", "target_volume": "50"}]
+    by, _ = cc.second_volume("cantex", lambda url, params=None: tick, NOW, cc_usd=0.1)
+    assert by == {"CBTC/CC": pytest.approx(100), "CC/USDCx": pytest.approx(50)}
+
+
 def test_a_volume_that_disagrees_is_told_and_holds_the_weekly_post(tmp_path):
     state: dict = {}
     text, rows = cc.run(_pub(kora=245_000), get=_get, now=NOW, state=state)

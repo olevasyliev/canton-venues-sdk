@@ -96,7 +96,8 @@ Get = Callable[[str, dict | None], object]
 RETRY_WAIT_S = (2, 5)  # after a failed try: two more tries, this long apart
 
 
-def http_get(url: str, params: dict | None = None, sleep: Callable[[float], None] = time.sleep) -> object:
+def http_get(url: str, params: dict | None = None, sleep: Callable[[float], None] = time.sleep,
+             timeout: float = 30, waits: tuple = RETRY_WAIT_S) -> object:
     """GET JSON, trying again after a server error or a dropped connection.
 
     Temple answers 502 to the first ask for a window it has not served lately and 200 a second later
@@ -105,9 +106,9 @@ def http_get(url: str, params: dict | None = None, sleep: Callable[[float], None
     if params:
         url = f"{url}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"User-Agent": "canton-venues-crosscheck/1"})
-    for wait in (*RETRY_WAIT_S, None):
+    for wait in (*waits, None):
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as exc:
             # a server error or a rate limit (CoinGecko's 429 cost three checks and a message) is asked
@@ -330,6 +331,64 @@ def _day(candles: list[tuple], now: float) -> float:
     return sum(v * c * min(1.0, max(0.0, (t + 3600 - since) / 3600)) for t, v, c in candles)
 
 
+# Each reads one venue's second route: (24h volume in dollars by market, where it is from). ``only``: these markets alone,
+# which costs a request a market instead of one for each the venue lists. Cantex's is by pool too, but it is where the
+# site has its pools' volumes from: it is a second route for the venue's total and no other.
+
+def _kora_second(get: Get, now: datetime, cc: Callable[[], float], only) -> tuple[dict[str, float], str]:
+    out = {}
+    for mk in get(f"{KORA}/markets", None)["markets"]:
+        if str(mk["quote"]).upper() not in KORA_DOLLARS or only and mk["symbol"] not in only:
+            continue
+        got = get(f"{KORA}/exchange/candlesticks/{mk['symbol']}", {
+            "interval": "1h", "startTime": (now - timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%SZ")})["candles"]
+        out[mk["symbol"]] = _day([(datetime.fromisoformat(c["openTime"]).timestamp(), float(c["v"]), float(c["c"]))
+                                  for c in got], now.timestamp())
+    return out, "Kora's own hourly candles"
+
+
+def _edel_second(get: Get, now: datetime, cc: Callable[[], float], only) -> tuple[dict[str, float], str]:
+    return {mk["symbol"]: _day([(int(c[0]) / 1000, float(c[5]), float(c[4])) for c in get(
+        f"{EDEL}/markets/{urllib.parse.quote(mk['symbol'], safe='')}/candles", {"timeframe": "1h"})], now.timestamp())
+        for mk in get(f"{EDEL}/markets", None) if not only or mk["symbol"] in only}, "Edel's own hourly candles"
+
+
+def _cantex_second(get: Get, now: datetime, cc: Callable[[], float], only) -> tuple[dict[str, float], str]:
+    out: dict[str, float] = {}
+    for x in get(CANTEX_TICKERS, None):
+        if "CC" in (x["target_currency"], x["base_currency"]):
+            k = f"{x['base_currency']}/{x['target_currency']}"
+            out[k] = out.get(k, 0.0) + float(x["target_volume"] if x["target_currency"] == "CC" else x["base_volume"])
+    usd = cc()
+    return {k: v * usd for k, v in out.items()}, "Cantex's tickers"
+
+
+def _tradecraft_second(get: Get, now: datetime, cc: Callable[[], float], only) -> tuple[dict[str, float], str]:
+    q = lambda s: urllib.parse.quote(s, safe="")  # noqa: E731
+    out = {p["lp_token_name"]: sum(float(x["volume_usd"] or 0) for x in get(
+        f"{TRADECRAFT}/volume_history/{q(p['token1'])}/{q(p['token2'])}", {"window": "day"})["history"])
+        for p in get(f"{TRADECRAFT}/pools", None)["pools"] if not only or p["lp_token_name"] in only}
+    out |= {x["ammId"]: float((x.get("volumeUsd") or {}).get("1d") or 0) for x in get(f"{TRADECRAFT}/v7/volume", None)}
+    return out, "Tradecraft's own five-minute history"
+
+
+def _temple_second(get: Get, now: datetime, cc: Callable[[], float], only) -> tuple[dict[str, float], str]:
+    listed = temple_listed(get)
+    return {s: (v or 0) * (1.0 if (q := s.partition("/")[2]).upper() in TEMPLE_DOLLARS else
+                           (listed.get(f"{q}/USDC") or listed.get(f"{q}/USDCx") or (0, 0.0))[1] or 0)
+            for s, (v, _) in listed.items()}, "Temple's public tickers"
+
+
+SECOND_ROUTES = {"kora": _kora_second, "edel": _edel_second, "cantex": _cantex_second, "tradecraft": _tradecraft_second,
+                 "temple": _temple_second}
+
+
+def second_volume(slug: str, get: Get, now: datetime, cc_usd: float | None = None, only=()) -> tuple[dict[str, float], str]:
+    """One venue's 24h volume by market from its second route, and where it is from: what the collector asks at the
+    reading that raises a doubt (guards.py), and ``second_figures`` once a day. ``cc_usd``: Canton Coin's price, else CoinGecko's."""
+    return SECOND_ROUTES[slug](get, now, (lambda: cc_usd) if cc_usd else (lambda: _cc_usd(get)), set(only))
+
+
 def second_figures(get: Get, now: datetime, published: dict) -> dict:
     """Each venue's 24h volume by another route of its own than the one the site reads (30 Dec 2026). The same route
     asked twice agrees with itself whatever it says: a counter that changes units, or leaves out markets, is only seen
@@ -338,50 +397,15 @@ def second_figures(get: Get, now: datetime, published: dict) -> dict:
     on 30 Dec they were within 0.2% of each other. OneSwap, Supanova, Cardiv, Ekiden and Canborsa have no such
     route that we found."""
     out: dict = {}
-    t, shown = now.timestamp(), {s for s, v in (published.get("venues") or {}).items()
-                                 if ((v or {}).get("figures") or {}).get("spot_volume") is not None}
-
-    def kora() -> tuple:
-        usd = 0.0
-        for mk in get(f"{KORA}/markets", None)["markets"]:
-            if str(mk["quote"]).upper() not in KORA_DOLLARS:
-                continue
-            got = get(f"{KORA}/exchange/candlesticks/{mk['symbol']}", {
-                "interval": "1h", "startTime": (now - timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%SZ")})["candles"]
-            usd += _day([(datetime.fromisoformat(c["openTime"]).timestamp(), float(c["v"]), float(c["c"])) for c in got], t)
-        return usd, "Kora's own hourly candles"
-
-    def edel() -> tuple:
-        usd = sum(_day([(int(c[0]) / 1000, float(c[5]), float(c[4])) for c in get(
-            f"{EDEL}/markets/{urllib.parse.quote(mk['symbol'], safe='')}/candles", {"timeframe": "1h"})], t)
-            for mk in get(f"{EDEL}/markets", None))
-        return usd, "Edel's own hourly candles"
-
-    def cantex() -> tuple:
-        cc = sum(float(x["target_volume"] if x["target_currency"] == "CC" else x["base_volume"]) for x in get(CANTEX_TICKERS, None)
-                 if "CC" in (x["target_currency"], x["base_currency"]))
-        return cc * _cc_usd(get), "Cantex's tickers at CoinGecko CC"
-
-    def tradecraft() -> tuple:
-        q = lambda s: urllib.parse.quote(s, safe="")  # noqa: E731
-        usd = sum(float(x["volume_usd"] or 0) for p in get(f"{TRADECRAFT}/pools", None)["pools"] for x in get(
-            f"{TRADECRAFT}/volume_history/{q(p['token1'])}/{q(p['token2'])}", {"window": "day"})["history"])
-        usd += sum(float((x.get("volumeUsd") or {}).get("1d") or 0) for x in get(f"{TRADECRAFT}/v7/volume", None))
-        return usd, "Tradecraft's own five-minute history, its V7 pools by their daily figure"
-
-    def temple() -> tuple:
-        listed, usd = temple_listed(get), 0.0
-        for s, (v, _) in listed.items():
-            q = s.partition("/")[2]
-            usd += (v or 0) * (1.0 if q.upper() in TEMPLE_DOLLARS else
-                               (listed.get(f"{q}/USDC") or listed.get(f"{q}/USDCx") or (0, 0.0))[1] or 0)
-        return usd, "Temple's public tickers"
-
-    for slug, read in (("kora", kora), ("edel", edel), ("cantex", cantex), ("tradecraft", tradecraft), ("temple", temple)):
+    shown = {s for s, v in (published.get("venues") or {}).items()
+             if ((v or {}).get("figures") or {}).get("spot_volume") is not None}
+    more = {"cantex": " at CoinGecko CC", "tradecraft": ", its V7 pools by their daily figure"}
+    for slug in SECOND_ROUTES:
         if slug not in shown:
             continue
         try:
-            out[(slug, "spot_volume")] = read()
+            by, source = second_volume(slug, get, now)
+            out[(slug, "spot_volume")] = (sum(by.values()), source + more.get(slug, ""))
         except Exception as exc:  # noqa: BLE001 - one venue failing must not stop the rest
             log.warning("%s, second route: %s", slug, type(exc).__name__)
             out[("_failed", f"{slug} second")] = (None, f"{slug} (its second volume route)")
