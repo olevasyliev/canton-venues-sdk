@@ -535,6 +535,10 @@ def facts(data: dict) -> dict[str, dict]:
         if p["turnover_24h_usd"] is not None:
             perp_vol[p["venue"]] = perp_vol.get(p["venue"], 0) + p["turnover_24h_usd"]
         perp_mkts.setdefault(p["venue"], []).append(p)
+    for i, r in rows.items():  # a perps volume in doubt: what is counted for the venue, as in the total
+        if i in perp_vol and r.get("volume_doubt"):
+            perp_vol[i] = r["volume_24h_usd"]
+    perp_vol = {i: x for i, x in perp_vol.items() if x is not None}
     tvl: dict[str, float] = {}
     pool_rows: dict[str, list] = {}
     for p in [*pools, *unpriced, *others]:

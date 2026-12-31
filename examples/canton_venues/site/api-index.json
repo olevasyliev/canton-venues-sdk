@@ -42,7 +42,7 @@
     {
       "name": "venues",
       "url": "https://cantonvenues.com/api/v1/venues.json",
-      "about": "every Canton venue: type, 24h volume (volume_scope says what the venue's own figure leaves out, only while it does: Tradecraft's V7 pools while their volume is unread), what is read"
+      "about": "every Canton venue: type, 24h volume (volume_scope says what the venue's own figure leaves out, only while it does: Tradecraft's V7 pools while their volume is unread; volume_doubt what a venue reports while we cannot confirm it, and volume_24h_usd is then what is counted instead), what is read"
     },
     {
       "name": "venue_history",

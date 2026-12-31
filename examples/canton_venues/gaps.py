@@ -49,7 +49,7 @@ def _market(symbol: str) -> str:
 
 
 def _usd(x: float) -> str:
-    return f"${x / 1e6:.1f}M" if x >= 999_500 else f"${x / 1e3:.0f}K" if x >= 1000 else "under $1K"
+    return f"${x / 1e9:.1f}B" if x >= 999_500_000 else f"${x / 1e6:.1f}M" if x >= 999_500 else f"${x / 1e3:.0f}K" if x >= 1000 else "under $1K"
 
 
 def base(symbol: str) -> str:
@@ -77,6 +77,56 @@ def _many(times: float) -> str:
 SAID = {"volume": "volume_odd", "fee": "fees", "pool": "pools_odd", "list": "list", "levels": "levels", "funding": "funding"}  # guards.py's kind -> ``missing``
 
 
+def volume_words(name: str, x: dict, when_, perps: bool = False) -> tuple[str, str]:
+    """A 24h volume in doubt (guards.py ``Guards.volume_said``) in two sentences: what the venue reports and why it is
+    not taken, and what is counted instead. For a reader, and for the owner (watchdog.py), who sees dates (``when_``)."""
+    usd = lambda v: _usd(v) if v else "$0"  # noqa: E731
+    ms = [_market(s) for s in x.get("names") or ()]
+    them, both = "it" if len(ms) < 2 else "them", " together" if len(ms) > 1 else ""
+    if x.get("gone"):
+        why = f"{name}: it no longer gives a 24-hour volume for {listed(ms)}."
+    else:
+        why = f"{name}: it reports a 24-hour volume of {usd(x['now'])}{f' for {listed(ms)}{both}' if ms else ''}."
+    if (edge := x.get("edge")) is not None:
+        why += f" The {'highest' if x['now'] > edge else 'lowest'} we have on record from the last seven days is {usd(edge)}."
+    elif x.get("was_t") and not x["was"]:
+        why += f" At {when_(x['was_t'])} it gave none."
+    elif x.get("was_t"):
+        why += f" The last we could confirm was {usd(x['was'])}{both}, at {when_(x['was_t'])}."
+    else:
+        why += " That is far more than on any of the last seven days we have on record."
+    if h := x.get("heard"):
+        why += f" By {h['source']} it is {usd(h['usd'])}."
+    elif x.get("asks"):
+        why += " We asked a second source of its own and had no answer."
+    elif x.get("sum") is not None:
+        why += f" Its pools then add up to {usd(x['sum'])}, against the {usd(x['total'])} it states for all of them."
+    else:
+        why += " We have no second source to check it with."
+    if x.get("mixed"):
+        use = "Until it is confirmed, the last confirmed figure of each is counted while under an hour old, and then none."
+    elif x.get("counted") is not None:
+        use = f"Until it is confirmed, {usd(x['counted'])}{both}, read at {when_(x['counted_t'])}, is counted{f' for {them}' if ms else ''} instead."
+    else:
+        where = ("in no perps total" if perps else "in no token's volume" if x.get("sum") is not None
+                 else "in no volume total and no token's volume")
+        use = f"Until it is confirmed, it is {where} here."
+    return why, use
+
+
+def _volume_odd(v: str, name: str, x: dict, perps: bool, now: int) -> dict:
+    usd = lambda n: _usd(n) if n else "$0"  # noqa: E731
+    whose = f"{name}'s {listed([_market(s) for s in x['names']], 2)} volume" if x.get("names") else f"{name}'s 24h volume"
+    says = "no figure given any more" if x.get("gone") else f"{usd(x['now'])} reported"
+    stands = x.get("counted") is not None or x.get("mixed")
+    if x.get("counted") is not None:
+        says += f"; {usd(x['counted'])} from {when(x['counted_t'], now)} is counted instead"
+    elif not x.get("gone"):
+        says += ", which we could not confirm"
+    return _entry(v, name, "volume_odd", PERPS if perps else ["volume"], x["since"], f"{whose} ({says})",
+                  " ".join(volume_words(name, x, lambda t: when(t, now), perps)), x.get("names") or ()) | ({"doubt": True} if stands else {})
+
+
 def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
     """What a venue that was read answered that cannot be so, or stopped listing, in words."""
     v, name, perps = r["id"], r["name"], r["kind"] == "Perpetuals"
@@ -84,11 +134,7 @@ def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
     for x in found:
         kind, at, names = x["kind"], when(x["since"], now), [_market(s) for s in x.get("names") or ()]
         if kind == "volume":
-            out.append(_entry(v, name, "volume_odd", PERPS if perps else ["volume"], x["since"],
-                              f"{name}'s 24h volume, which jumped from {_usd(x['was'])} to {_usd(x['now'])} in one reading at {at}",
-                              f"{name}: the 24-hour volume it reports went from {_usd(x['was'])} to {_usd(x['now'])} between two "
-                              f"readings five minutes apart, at {at}. A day's volume does not move like that by trading. It is "
-                              "shown and counted as the venue reports it, and we have not confirmed it.") | {"doubt": True})
+            out.append(_volume_odd(v, name, x, perps, now))
         elif kind == "fee":
             n, lost = len(names), x.get("out") or []
             short = (f"{name}'s {listed([_market(s) for s in lost], 2)}" if lost else
@@ -192,6 +238,9 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
             out.append(_entry(v, name, "markets", ["prices"], None, f"{name}'s {listed(them, 2)}",
                               f"{name}: {' '.join(said)}", [*failed, *never]))
         out += _odd(r, [x for x in odd or () if x["venue"] == v], now)
+        doubt = next((x for x in odd or () if x["venue"] == v and x["kind"] == "volume"), None)
+        if doubt and r.get("volume_24h_usd") is None:
+            continue  # said above, with what it reports
         if v in NO_VOLUME or perps and r.get("volume_24h_usd") is None:
             continue
         if r.get("volume_24h_usd") is None:
@@ -199,16 +248,19 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
                               f"{name}: no 24-hour volume figure we can use right now, so it is not in the volume "
                               "total. Its prices are read."))
         elif r.get("volume_partial"):
-            ms = [_market(s) for s in r.get("volume_missing_markets") or []]
+            unheard = [s for s in r.get("volume_missing_markets") or [] if s not in ((doubt or {}).get("names") or ())]
+            if doubt and not unheard:
+                continue  # all it lacks is what is in doubt, said above
+            ms = [_market(s) for s in unheard]
             n = len(ms)
             some = f"{n} market{'' if n == 1 else 's'} with no figure ({listed(ms)})" if n else "some of its markets"
             out.append(_entry(v, name, "volume_part", ["volume"], None, f"part of {name}'s volume",
-                              f"{name}: its 24-hour volume leaves out {some}, so it and the volume total read low.",
-                              r.get("volume_missing_markets") or ()))
+                              f"{name}: its 24-hour volume leaves out {some}"
+                              f"{'' if doubt else ', so it and the volume total read low'}.", unheard))
         elif r.get("volume_scope"):
             out.append(_entry(v, name, "volume_part", PERPS if perps else ["volume"], None, f"part of {name}'s volume",
-                              f"{name}: its 24-hour volume covers its {r['volume_scope']} right now, so it and the "
-                              f"{'perps' if perps else 'volume'} total read low."))
+                              f"{name}: its 24-hour volume covers its {r['volume_scope']} right now"
+                              + ("." if doubt else f", so it and the {'perps' if perps else 'volume'} total read low.")))
     if pairs:
         named = listed(sorted(p.replace(":", "/") for p in pairs))
         out.append(_entry(None, None, "pairs", ["prices"], None, f"{len(pairs)} comparison{'' if len(pairs) == 1 else 's'}",
@@ -244,8 +296,9 @@ def touching(entries: list[dict] | None, *keys: str) -> list[dict]:
     """The entries that bear on a trade or a price of these tokens (keys, "CBTC"): every venue out, and a
     single book only when it trades one of them or CC, which a two-swap route goes through."""
     want = {k.upper() for k in keys} | {"CC"}
-    return [x for x in entries or [] if x["missing"] not in (*BY_MARKET, "pairs")
-            or x["missing"] in BY_MARKET and any(want & _tokens(s) for s in x.get("markets") or ())]
+    by_market = lambda x: x["missing"] in BY_MARKET or x["missing"] == "volume_odd" and x.get("markets")  # noqa: E731
+    return [x for x in entries or [] if x["missing"] != "pairs"
+            and (not by_market(x) or any(want & _tokens(s) for s in x.get("markets") or ()))]
 
 
 def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: float | None = None) -> list[dict]:
@@ -269,21 +322,22 @@ def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: fl
     return out
 
 
-DOUBT = "Shown but not confirmed:"
+DOUBT = "Not confirmed:"
 
 
 def line(entries: list[dict], lead: str) -> str:
-    """"``lead`` Kora (not read since 15:24 UTC) and part of Edel's volume.", or "" with nothing left out. What is in
-    the figures and not confirmed (``doubt``) is said apart: it is not left out."""
+    """"``lead`` Kora (not read since 15:24 UTC) and part of Edel's volume.", or "" with nothing left out. What the
+    figures hold an earlier reading of (``doubt``) is said apart: it is not left out."""
     out, doubt = [x["short"] for x in entries if not x.get("doubt")], [x["short"] for x in entries if x.get("doubt")]
     return " ".join([*([f"{lead} {listed(out, 12)}."] if out else []),  # every venue by name
                      *([f"{DOUBT} {listed(doubt, 12)}."] if doubt else [])])
 
 
 def outside_total(entries: list[dict] | None) -> list[dict]:
-    """What a 24h spot volume total leaves out, those that publish none included: the note beside the total."""
-    return [{k: x[k] for k in ("venue", "name", "missing", "since", "short", "text")} for x in of(entries, "volume")
-            if not x.get("doubt")] + [
+    """What a 24h spot volume total leaves out, those that publish none included: the note beside the total. A
+    volume in doubt is there too, with ``doubt`` while an earlier figure is counted in its place."""
+    return [{k: x[k] for k in ("venue", "name", "missing", "since", "short", "text", "doubt") if k in x} for x in of(entries, "volume")
+            if not x.get("doubt") or x["missing"] == "volume_odd"] + [
         {"venue": v, "name": n, "missing": "volume", "since": None, "short": f"{n} (publishes no volume)",
          "text": f"{n}: publishes no volume, so it is not in the volume total."} for v, n in NO_VOLUME.items()
         if v not in {x["venue"] for x in entries or []}]

@@ -75,11 +75,12 @@ class _Venue:
         return call
 
 
-def _tick(tmp_path, monkeypatch, optional=None, states=(), cantex=None, gecko=None):
+def _tick(tmp_path, monkeypatch, optional=None, states=(), cantex=None, gecko=None, second=None):
     """One collector tick: a thin Cantex CC/USDCx pool at 0.118 and Temple's deep CC/USDCx book at
     0.1172; Temple's settled volume; a dead TRKXRWA candle series; USDM1 untraded; Ekiden's XAG index.
     ``optional`` replaces optional venues (Rocky, Pool Party, ...), ``states`` adds Cantex pools,
-    ``cantex`` replaces Cantex reads and ``gecko`` CoinGecko rows."""
+    ``cantex`` replaces Cantex reads and ``gecko`` CoinGecko rows; ``second(url, params, timeout)`` answers for the
+    second route of a venue whose volume is in doubt (none does unless a test says so)."""
     now = int(time.time())
     monkeypatch.setattr(m, "metals_open", lambda t: True, raising=False)  # the spot market trades
     for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
@@ -126,7 +127,12 @@ def _tick(tmp_path, monkeypatch, optional=None, states=(), cantex=None, gecko=No
         if url == collect.GECKO:
             return gecko
         raise ConnectionError(url)  # DefiLlama and logos: not part of this test
+
+    def fake_second(url, *_):
+        raise ConnectionError(url)
     c._json = fake_json
+    # a volume in doubt is asked of the venue's second route: no test asks a real one
+    monkeypatch.setattr(collect, "_second_get", second or fake_second, raising=False)
     asyncio.run(c.tick())
     api = tmp_path / "www" / "api" / "v1"
     return {p.stem: json.loads(p.read_text()) for p in api.glob("*.json")}

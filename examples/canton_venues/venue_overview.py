@@ -37,6 +37,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import gaps
 import model as m
 import volume_ledger
 
@@ -520,8 +521,14 @@ def context(data: dict, all_facts: dict, t: int) -> dict:
             and depth.get(i)]
     perps = (data.get("perps") or {}).get("markets") or []
     perp_rows = [i for i, r in rows.items() if r.get("kind") == "Perpetuals" and r.get("status") in LIVE]
-    perp_vol = {i: sum(p["turnover_24h_usd"] for p in perps if p.get("venue") == i) for i in perp_rows
-                if any(p.get("venue") == i and p.get("turnover_24h_usd") is not None for p in perps)}
+    turnover = {i: [p["turnover_24h_usd"] for p in perps if p.get("venue") == i and p.get("turnover_24h_usd") is not None]
+                for i in perp_rows}  # a market with no figure (in doubt, or not given) adds nothing
+    perp_vol = {i: sum(xs) for i, xs in turnover.items() if xs}
+    for i in perp_rows:  # a volume in doubt: what is counted for the venue, as in the total
+        if rows[i].get("volume_doubt"):
+            perp_vol.pop(i, None)
+            if rows[i].get("volume_24h_usd") is not None:
+                perp_vol[i] = rows[i]["volume_24h_usd"]
     days = data.get("days") or {}
     ledger = ledger_of(data.get("ledger"))
     return {"t": t, "cc_usd": cc_usd, "sym": sym, "img": img, "price": price, "rows": rows, "books": books,
@@ -977,7 +984,7 @@ def perp_card(x: dict, ctx: dict, tok: dict) -> str:
              else none("top of book only"))
     oi = f"<dd>{e(money(x['open_interest_usd']))}</dd>" if x.get("open_interest_usd") is not None else none("not published")
     vol = (f"<dd>{e(money(x['turnover_24h_usd']))}</dd>" if x.get("turnover_24h_usd") is not None
-           else none("not published"))
+           else none("not published" if x.get("turnover_reported_usd") is None else NOT_CONFIRMED))
     quote = x.get("quote") or ""
     bidask = (f'Bid {px(x["bid"])}, ask {px(x["ask"])}' if x.get("bid") and x.get("ask") else "no bid and ask read")
     return f"""<article class="mcard">
@@ -1098,11 +1105,25 @@ def chart_panel(cid: str, title: str, rows: list[dict], sub: str, ser_cls: dict,
 
 # === one venue ===============================================================
 
-def _volume_note(f: dict, row: dict) -> str:
+UNCONFIRMED = "it reports a figure we could not confirm"  # the note under the lead says which and why (gaps.py)
+NOT_CONFIRMED = "not confirmed"  # the same on one market's line
+
+
+def _no_volume(row: dict, pair: str, why: str) -> str:
+    """What a market with no 24h volume to show says: ``why``, or that the one the venue reports is in doubt."""
+    if not (doubt := row.get("volume_doubt")):
+        return why
+    names = doubt.get("markets")  # none named: the whole venue's
+    return NOT_CONFIRMED if not names or split_market(pair) in [split_market(k) for k in names] else why
+
+
+def _volume_note(f: dict, row: dict, now: float) -> str:
     basis = _vp().VOLUME_BASIS.get(f["id"])
     name = f["name"]
     note = {"usd": f"as {name} reports it", "cc": f"{name}'s CC volume at our CC price",
             "cc_leg": "the CC side of its CC pools", "quote": "its books' quote-token turnover"}.get(basis, "converted by us")
+    if (row.get("volume_doubt") or {}).get("counted_t"):  # not what it reports now (gaps.py says why, above)
+        note += f", {'some of it ' if row['volume_doubt'].get('markets') else ''}as of {gaps.when(row['volume_doubt']['counted_t'], now)}"
     if row.get("volume_scope"):
         note += f", {row['volume_scope']}"
     if row.get("volume_partial"):
@@ -1185,10 +1206,10 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             kinds.append(f"{len(pools)} pool{'' if len(pools) == 1 else 's'}")
         tiles = []
         if vol is not None:
-            tiles.append(_tile("Spot volume, 24h", e(money(vol)), e(_volume_note(f, row))))
+            tiles.append(_tile("Spot volume, 24h", e(money(vol)), e(_volume_note(f, row, ctx["t"]))))
         else:
             why = (f"{name} publishes no volume" if rid not in vp.VOLUME_BASIS
-                   else "not read in the last hour")
+                   else UNCONFIRMED if row.get("volume_doubt") else "not read in the last hour")
             tiles.append(_tile("Spot volume, 24h", NOT_KNOWN.get(rid, "unknown"), e(why), True))
         d1, d7 = day_short(s7["days"][0]), day_short(s7["days"][-1])
         led_note = (f"daily totals published {ledger_stamp(s7['ledger_t'])}" if s7["ledger_t"]
@@ -1357,9 +1378,9 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             # with no 24h figure from the venue at all, a market missing from it is unknown, not "none"
             vol_none = f"none in {name}'s 24h report" if vol is not None else "unknown"
             for b in books[:CARDS]:
-                cards.append(book_card(b, ctx, tok, name, _f(mk24.get(b["symbol"])), vol_none))
+                cards.append(book_card(b, ctx, tok, name, _f(mk24.get(b["symbol"])), _no_volume(row, b["symbol"], vol_none)))
             for b in books[CARDS:]:
-                rest_rows.append(_book_row(b, ctx, tok, _f(mk24.get(b["symbol"])), vol_none))
+                rest_rows.append(_book_row(b, ctx, tok, _f(mk24.get(b["symbol"])), _no_volume(row, b["symbol"], vol_none)))
             others = [k for k in mk24 if k not in read and (_f(mk24[k]) or 0) > 0]
             cross = [k for k in others if not m.moved_to(k, read)]
             for k in sorted(others, key=lambda k: -float(mk24[k])):
@@ -1379,10 +1400,10 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             vol_none = ("not read right now" if rid in ("oneswap", "supanova") else "read, not published per pool"
                         if rid == "tradecraft" else f"none in {name}'s 24h report" if vol is not None else "unknown")
             for p in big[:CARDS]:
-                cards.append(pool_card(p, ctx, tok, vol_none if p["kind"] == "cc" or rid in ("oneswap", "supanova")
-                                       else "read, not published per pool"))
+                cards.append(pool_card(p, ctx, tok, _no_volume(row, p["pair"], vol_none if p["kind"] == "cc" or rid in
+                                                               ("oneswap", "supanova") else "read, not published per pool")))
             for p in big[CARDS:]:
-                rest_rows.append(_pool_row(p, ctx, tok))
+                rest_rows.append(_pool_row(p, ctx, tok, _no_volume(row, p["pair"], "unknown")))
             nt_last = ", those not trading last" if any(p["since"] for p in big) else ""
             heading = (f'<h3 class="mh">Pools <span>{len(big)} holding $1K or more, largest first{nt_last}'
                        "</span></h3>")
@@ -1446,7 +1467,8 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                                else "turnover in each market's quote token"))
         else:
             v30 = f.get("perp_volume_30d") or prow.get("volume_30d_usd")
-            tiles.append(_tile("Perps volume, 24h", "not published",
+            tiles.append(_tile("Perps volume, 24h", "unknown", e(UNCONFIRMED), True) if prow.get("volume_doubt") else
+                         _tile("Perps volume, 24h", "not published",
                                e(f"{money(v30)} over 30 days, its own figure" if v30 else f"{name} publishes none"), True))
         if oi is not None:
             tiles.append(_tile("Open interest", e(money(oi)), e(f"{len(perps)} markets, at mark price")))
@@ -1470,7 +1492,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             # a venue that publishes only a 30-day figure is not in the share: said, with its daily average
             # (Canborsa's ~$875K a day was more than Rocky's and Ekiden's together on 1 Dec 2026)
             only30 = [r for i, r in ctx["rows"].items() if r.get("kind") == "Perpetuals" and r.get("status") in LIVE
-                      and i not in ctx["perp_vol"] and r.get("volume_30d_usd")]
+                      and i not in ctx["perp_vol"] and r.get("volume_30d_usd") and not r.get("volume_doubt")]
             # named by count, not by name: an Overview names no other venue
             out30 = (f"; {len(only30)} venue{'' if len(only30) == 1 else 's'} publishing 30 days only "
                      f"(about {money(sum(r['volume_30d_usd'] for r in only30) / 30)} a day) not in it" if only30 else "")
@@ -1513,7 +1535,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             out.append(panel)
             charts["vp"] = {"keys": [], "cls": {}, "ranges": cdata}
         else:
-            why = (f"{e(name)} publishes no 24-hour volume, so there is no daily record to draw." if pv is None
+            why = (f"{e(name)} publishes no 24-hour volume, so there is no daily record to draw." if pv is None and not prow.get("volume_doubt")
                    else f"Our daily reading of {e(name)}&#x27;s perps volume has under {MIN_CHART_DAYS} days so far.")
             out.append(f'<div class="panel pempty"><div class="phead"><h3>Daily perps volume</h3></div><p class="sub">{why}</p></div>')
         by = ("the most open interest first" if any(x.get("open_interest_usd") for x in perps) else
@@ -1521,6 +1543,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         out.append(f'<h3 class="mh">Perp markets <span>{len(perps)} markets, {by}</span></h3>')
         pcards = [perp_card(x, ctx, ptok) for x in perps[:CARDS]]
         prest = perps[CARDS:]
+        perp_none = lambda x: "not published" if x.get("turnover_reported_usd") is None else NOT_CONFIRMED  # noqa: E731
         perp_notes = _perp_notes(f, perps)
         if prest:
             rows_html = "".join(
@@ -1530,7 +1553,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
                 f'<td class="hide-sm">{_funding_text(x)}</td>'
                 f'<td class="hide-sm">{"one-sided" if x.get("spread_bps") is None else e(bp(x["spread_bps"], 2))}</td>'
                 f'<td class="hide-sm">{"not published" if x.get("open_interest_usd") is None else e(money(x["open_interest_usd"]))}</td>'
-                f'<td>{"not published" if x.get("turnover_24h_usd") is None else e(money(x["turnover_24h_usd"]))}</td></tr>'
+                f'<td>{perp_none(x) if x.get("turnover_24h_usd") is None else e(money(x["turnover_24h_usd"]))}</td></tr>'
                 for x in prest)
             out.append(f'<div class="mgrid">{"".join(pcards)}</div>'
                        f'<div class="panel mrest"><h3>{len(prest)} more perp markets</h3><div class="tablewrap"><table class="mini">'
@@ -1585,7 +1608,7 @@ def _unread_row(k: str, ctx: dict, tok: dict, vol: float, why: str = "book not r
             f'<td class="hide-sm">{na}</td><td>{na}</td><td class="hide-sm">{na}</td><td class="hide-sm">{e(money(vol))}</td></tr>')
 
 
-def _pool_row(p: dict, ctx: dict, tok: dict) -> str:
+def _pool_row(p: dict, ctx: dict, tok: dict, vol_none: str = "unknown") -> str:
     none = '<span class="none">not published</span>'
     keys = [k for k in colour_tokens(p["pair"]) if k != "CC"] or ["CC"]
     if p["res"]:
@@ -1595,7 +1618,7 @@ def _pool_row(p: dict, ctx: dict, tok: dict) -> str:
         res = none
     c = p["cost_sell_bps"] if p["cost_sell_bps"] is not None else p["cost_buy_bps"]
     cost = f'<span class="{cost_class(c)}">{c:.0f} bp</span>' if c is not None else none
-    vol = e(money(p["vol24"])) if p["vol24"] is not None else '<span class="none">unknown</span>'
+    vol = e(money(p["vol24"])) if p["vol24"] is not None else f'<span class="none">{e(vol_none)}</span>'
     nt = bool(p["since"])
     status = ('<td class="l flag hide-sm">not trading</td>' if nt else '<td class="l hide-sm"><span class="muted">trading</span></td>')
     ntm = '<span class="ntm">not trading</span>' if nt else ""

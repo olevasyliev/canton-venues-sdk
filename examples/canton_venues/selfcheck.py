@@ -528,6 +528,8 @@ def _history_hour(s: dict, v: dict | None, r: Result) -> None:
             continue
         r.count("compared")
         got, want = col[-1], row.get("volume_24h_usd")
+        if got is None and row.get("volume_doubt"):
+            continue  # a volume in doubt, with no confirmed one for all of it, is no reading of ours (31 Dec 2026)
         if (got is None) != (want is None) or (got is not None and not _close(got, want, 1e-9, 0.011)):
             a, b = money_pair(got, want)
             r.add(f"totals:venue_history:{venue['slug']}", f"{venue['name']}'s hourly reading on its page's chart",
@@ -1153,6 +1155,8 @@ def check_overview(s: dict) -> Result:
             pid = next((i for i in venue["rows"] if (rows.get(i) or {}).get("kind") == "Perpetuals"), None)
             ms = [x for x in perps.get("markets") or [] if x.get("venue") == pid]
             vols = [x["turnover_24h_usd"] for x in ms if x.get("turnover_24h_usd") is not None]
+            if (rows.get(pid) or {}).get("volume_doubt"):  # what is counted for the venue, its markets listed now or not
+                vols = [x for x in [rows[pid].get("volume_24h_usd")] if x is not None]
             ois = [x["open_interest_usd"] for x in ms if x.get("open_interest_usd") is not None]
             r.count("compared", 2)
             if not _same(pp.get("volume_24h"), sum(vols) if vols else None):
@@ -2080,7 +2084,7 @@ def check_collector(s: dict) -> Result:
     v = s.get("venues")
     if isinstance(v, dict):
         for x in v.get("venues") or []:
-            if x.get("volume_partial"):
+            if x.get("volume_partial") and _unheard(x):  # what is in doubt is the watchdog's to tell
                 miss = ", ".join(x.get("volume_missing_markets") or []) or "some markets"
                 r.add(f"collector:volume_partial:{x.get('id')}", f"{x.get('name')}'s 24h volume",
                       f"{money(x.get('volume_24h_usd'))}, without {miss}", "every market it lists",
@@ -2092,6 +2096,12 @@ def check_collector(s: dict) -> Result:
 
 # the files whose figures compare or add up venues: each says what it leaves out (gaps.py)
 GAP_FILES = ("venues", "tokens", "execution", "premium", "pools", "exit", "lp")
+
+
+def _unheard(row: dict) -> bool:
+    """Whether a partial row lacks more than the markets whose volume is in doubt."""
+    lacks = row.get("volume_missing_markets") or []
+    return not lacks or bool(set(lacks) - set((row.get("volume_doubt") or {}).get("markets") or ()))
 
 
 def _gaps_said(s: dict, sm: dict, r: Result) -> None:
@@ -2115,8 +2125,9 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
                 want[(v, "all")] = f"{name} was not read"
         elif x.get("status") in ("priced", "volume") and x.get("kind") != "Perpetuals":
             if x.get("volume_24h_usd") is None and v not in gaps.NO_VOLUME:
-                want[(v, "volume")] = f"{name}'s 24h volume was not read"
-            elif x.get("volume_partial") or x.get("volume_scope"):
+                if not x.get("volume_doubt"):  # else it is read, in doubt, and said as that (``odd`` below)
+                    want[(v, "volume")] = f"{name}'s 24h volume was not read"
+            elif x.get("volume_partial") and _unheard(x) or x.get("volume_scope"):
                 want[(v, "volume_part")] = f"{name}'s 24h volume is without some markets"
             if v == "temple" and sm.get("temple_priced") is False and not sm.get("temple_cc_book"):
                 want[(v, "books")] = f"{name}'s order books were not read"

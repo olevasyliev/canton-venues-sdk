@@ -38,32 +38,6 @@ def _said(found: list[dict], row: dict = ROW, now: int = T0 + 600) -> list[dict]
     return [x for x in gaps.build([row], now, since={}, stale={}, odd=found)]
 
 
-# --- volume ---
-
-def test_a_volume_in_other_units_is_doubted_and_said_beside_the_figure():
-    a, b, c = _run([lambda x: x.volume("kora", 9e6), lambda x: x.volume("kora", 9e8), lambda x: x.volume("kora", 9.01e8)])
-    assert not a and [(x["kind"], x["was"], x["now"]) for x in b] == [("volume", 9e6, 9e8)]
-    assert c[0]["since"] == b[0]["since"] == T0 + 300  # it stays doubted
-    e, = _said(c)
-    assert e["missing"] == "volume_odd" and e["doubt"] and e["affects"] == ["volume"]
-    assert gaps.line([e], "Not in the figures:") == ("Shown but not confirmed: Kora's 24h volume, which jumped from $9.0M to "
-                                                     "$901.0M in one reading at 12:05 UTC.")
-    assert gaps.outside_total([e]) == []  # it is counted: the total leaves nothing out
-    assert gaps.hides([e], "kora", "volume", T0 + 600)  # and no "largest venue" is claimed on it
-
-
-def test_a_volume_that_moves_by_trading_is_not_doubted():
-    """Temple's day fell from $14M to $4M over 7 Dec 2026: over hours, as a rolling 24 hours does."""
-    steps = [lambda x, v=14e6 * 0.9 ** i: x.volume("temple", v) for i in range(14)]
-    assert not any(_run(steps, every=3600))
-    assert not any(_run([lambda x: x.volume("ekiden", 9_000), lambda x: x.volume("ekiden", 40_000)]))  # one trade
-    back = _run([lambda x: x.volume("kora", 9e6), lambda x: x.volume("kora", 9e8), lambda x: x.volume("kora", 9.1e6)])
-    assert back[1] and not back[2]
-    day = _run([lambda x: x.volume("kora", 9e6), *[lambda x: x.volume("kora", 9e8)] * 25], every=3600)
-    assert day[24] and not day[25]  # after a day the rolling figure is all new
-    assert not any(_run([lambda x: x.volume("kora", 9e6), lambda x: x.volume("kora", 1e6)], every=4 * 3600))  # it was out
-
-
 # --- fees ---
 
 @pytest.mark.parametrize("first, then", [("0.0005", "0.05"), ("0.00025", "0.025"), ("0.003", "0.00003")])
@@ -166,11 +140,11 @@ def test_how_long_one_book_has_stood():
 # --- who hears it ---
 
 def test_the_owner_hears_it_after_three_readings_with_something_to_do():
-    found = _run([lambda x: x.volume("kora", 9e6), lambda x: x.volume("kora", 9e8)])[1]
+    found = _run([lambda x: x.funding("ekiden", "BTC-USD", 0.3), lambda x: x.funding("ekiden", "BTC-USD", 0.3)])[1]
     summary = {"t": T0 + 600, "status": "ok", "odd": found}
     assert not watchdog._troubles(summary, T0 + 600, False)
-    line = watchdog._troubles(summary, T0 + 300 + 601, False)["odd:kora:volume"][1]
-    assert "jumped from $9,000,000 to $900,000,000 in one reading" in line
+    line = watchdog._troubles(summary, T0 + 601, False)["odd:ekiden:funding"][1]
+    assert "it states a funding rate of 30.0% an hour on BTC-USD" in line
     text, _ = watchdog.check({**summary, "t": T0 + 901}, {}, datetime.fromtimestamp(T0 + 902, UTC))
     assert text and text.endswith(watchdog.ACT)
 
@@ -181,14 +155,15 @@ def test_a_market_that_trades_unread_on_any_book_venue_is_told():
 
 
 def test_every_kind_has_words_for_the_site_and_for_the_owner():
-    facts = {"volume": {"was": 1e6, "now": 9e6}, "fee": {"names": ["A/B"], "stated": 0.3, "held": 0.003},
+    facts = {"volume": {"was": 1e6, "was_t": T0 - 300, "now": 9e6, "counted": 1e6, "counted_t": T0 - 300}, "fee": {"names": ["A/B"], "stated": 0.3, "held": 0.003},
              "pool": {"names": ["CC/A"]}, "list": {"names": ["CC/A", "CC/B"], "gone": 2, "of": 5},
              "levels": {"now": 5, "was": 50}, "funding": {"names": ["BTC-USD"], "stated": 0.3}}
     assert set(facts) == set(gaps.SAID)
     for kind, x in facts.items():
         e = next(e for e in _said([{"venue": "kora", "kind": kind, "since": T0, **x}]) if e["missing"] == gaps.SAID[kind])
         assert e["text"].startswith("Kora: ") and e["short"] and "—" not in e["text"]
-        assert "cannot be so" not in watchdog._odd_line({"venue": "kora", "kind": kind, "since": T0, **x})
+        if kind != "volume":  # a message of its own (watchdog.doubts)
+            assert "cannot be so" not in watchdog._odd_line({"venue": "kora", "kind": kind, "since": T0, **x})
         xfigures._left({"not_read": [e]}, "A")
 
 
@@ -228,12 +203,6 @@ def test_the_collector_leaves_out_a_venue_whose_reserves_changed_units(tmp_path,
     with pytest.raises(RuntimeError, match="no CC/USDCx pool on any venue"):  # Cantex has this world's only pools
         _two(tmp_path, monkeypatch, {"pool_states": lambda ps: [
             dataclasses.replace(p, reserve_a=p.reserve_a * 1000, reserve_b=p.reserve_b * 1000) for p in ps]})
-
-
-def test_the_collector_shows_a_volume_that_jumped_and_keeps_it_out_of_the_record(tmp_path, monkeypatch):
-    out = _two(tmp_path, monkeypatch, {"volume": {"fees_cc": "10", "lp_fees_cc": "9", "volume_cc": "100000000", "swap_count": "100"}})
-    row = next(v for v in out["venues"]["venues"] if v["id"] == "cantex")
-    assert row["volume_24h_usd"] > 1e7 and _entry(out, "volume_odd")["doubt"]
 
 
 def test_a_book_with_one_side_empty_is_not_told_to_the_owner_as_a_market_we_do_not_read(tmp_path, monkeypatch):

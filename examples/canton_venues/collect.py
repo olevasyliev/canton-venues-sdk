@@ -42,6 +42,7 @@ from pathlib import Path
 
 import alerts as al
 import channel
+import crosscheck
 import xauto
 import xpost
 import exec_history
@@ -58,6 +59,7 @@ import selfcheck
 import supply
 import venue_history
 import venue_pages
+import volume_ledger
 from model import CC, VenuePool
 from publish_guard import PublishGuard
 
@@ -244,6 +246,9 @@ UNNAMED = "token not named by any venue we price"
 SECOND_POOL = "a second pool for the same token"
 # Temple's quote tokens that are dollars: USDCx until 29 Dec 2026, USDC (issued on Canton by Circle) since
 TEMPLE_DOLLARS = (USDCX, "USDC")
+# a venue's second route, asked when its volume is in doubt: one request at most this long, all of them this long
+SECOND_GET_S = 10
+SECOND_ROUTE_S = 40
 TEMPLE_REPORT_ONLY = "settled-volume report alone"  # its row's ``volume_scope`` while its full market list is unread
 TEMPLE_CLOSED = "Symbol not supported"  # what Temple answers for the book of a market it lists and has closed
 # Rocky quote asset (upper-cased; the venue mixes cases) -> our token key
@@ -517,6 +522,31 @@ def _tc_pool_name(st) -> str:
     return f"{a}/{b}"
 
 
+def _second_get(url: str, params: dict | None, timeout: float) -> object:
+    """One GET of a venue's second route, asked once: the next tick asks again."""
+    return crosscheck.http_get(url, params, timeout=timeout, waits=())
+
+
+def _cx_market(t: dict) -> tuple[str, str | None]:
+    """A Cantex ticker's pool, "CC/CBTC", and its field with the volume in Canton Coin (None: a pool without CC)."""
+    base, target = m.key(t["base_currency"]), m.key(t["target_currency"])
+    if target == CC:
+        return f"CC/{t['base_currency']}", "target_volume"
+    return (f"CC/{t['target_currency']}", "base_volume") if base == CC else (f"{t['base_currency']}/{t['target_currency']}", None)
+
+
+def _perp_market(p: dict) -> str:
+    """A perps row's market by its venue's name for it, with the exchange's version where it runs two (Ekiden)."""
+    return " ".join(filter(None, (p.get("version"), p["symbol"])))
+
+
+def _volume_column(venue: str) -> tuple[str | None, str]:
+    """Where our hourly record (venue_history.json) keeps this venue's volume: (its page's slug, the column)."""
+    page = next((v for v in venue_pages.VENUES if venue in v["rows"]), None)
+    kind = next((v["kind"] for v in VENUES if v["id"] == venue), None)
+    return page and page["slug"], "perp_volume" if kind == "Perpetuals" else "spot_volume"
+
+
 def _v7_pool_name(amm_id: str) -> str:
     """A V7 pool's name as lp.json writes it, from the venue's id: "TC A/B #<id> CL7" -> "A/B V7"."""
     return f"{amm_id.removeprefix('TC ').partition(' #')[0]}{venue_history.V7_TAG}"
@@ -600,6 +630,8 @@ class Collector:
         # the names of the pools it gives none for, and the ids of its CC pools
         self.rp_volume: dict[str, dict[str, float]] = {v: {} for v in POOL_VOLUME}
         self.rp_missing: dict[str, list[str]] = {v: [] for v in POOL_VOLUME}
+        self.counted: dict[str, dict] = {}  # what is counted for a venue whose volume is in doubt (``_judge_volumes``)
+        self.rp_names: dict[str, dict[str, str]] = {v: {} for v in POOL_VOLUME}  # their pool ids by name
         self.rp_cc: dict[str, set[str]] = {v: set() for v in POOL_VOLUME}
         self.ekiden_unread: list[str] = []  # Ekiden's versions not read this tick while the other was
         self.canborsa_30d: float | None = None  # Canborsa's own 30-day perp volume, every market, this tick
@@ -1044,7 +1076,10 @@ class Collector:
 
     def _tc_volumes(self, now: int) -> dict[str, float]:
         """Tradecraft's 24h volume by its own pool id, V4's and V7's, each only while read in the last hour. The
-        two kinds are never the same id, and the venue counts neither in the other."""
+        two kinds are never the same id, and the venue counts neither in the other. What is counted, while a
+        figure of its is in doubt (``_judge_volumes``)."""
+        if (c := self.counted.get("tradecraft")) is not None:
+            return dict(c["markets"])
         return {k: v for s in ("tc_volume", "tc_v7_volume") if self._fresh(s, now)
                 for k, v in (self.slow.get(s) or {}).items()}
 
@@ -1058,6 +1093,165 @@ class Collector:
         vols = {k: v for k, (v, t) in seen.items() if now - t <= VOLUME_MAX_AGE_S}
         self.vol_seen[venue] = {k: x for k, x in seen.items() if now - x[1] <= 86400}
         return vols, [k for k in pools if k not in vols]
+
+    # --- a volume in doubt is in no figure (31 Dec 2026) ---
+
+    def _volume_reads(self, cc_usd, cx_volume, tickers, rocky_vol, perps, now: int) -> dict[str, dict]:
+        """Every venue's 24h volume as read, in dollars, whole and by market, in the shape ``Guards.volume`` takes."""
+        out: dict[str, dict] = {}
+
+        def part(markets=(), scope: str | None = None) -> dict | None:
+            return {**({"markets": sorted(markets)} if markets else {}), **({"scope": scope} if scope else {})} or None
+        if (vol := _num(cx_volume.get("volume_cc"))) is not None:
+            by: dict[str, float] = {}
+            for t in tickers:
+                k, cc_side = _cx_market(t)
+                if cc_side:
+                    by[k] = by.get(k, 0.0) + float(_num(t.get(cc_side)) or 0) * float(cc_usd)
+            out["cantex"] = {"usd": float(vol * cc_usd), "markets": by, "at": self.cx_stats.get("t"), "apart": True}
+        if self.slow.get("tc_volume") and self._fresh("tc_volume", now):
+            v7 = self.slow.get("tc_v7_volume") or {}
+            by = self._tc_volumes(now)
+            out["tradecraft"] = {
+                "usd": sum(by.values()), "markets": by, "at": self.sources["tc_volume"], "alone": v7,
+                "part": part(self.slow.get("tc_missing") or (), None if self._fresh("tc_v7_volume", now) else "V4 pools only"),
+                "names": {k: _v7_pool_name(k) if k in v7 else k.removeprefix("TC ").removesuffix(" LP") for k in by}}
+        if self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S) and self.slow.get("temple_total") is not None:
+            by, beyond, unvalued = self._temple_usd(now)
+            tickers_read = self._fresh("temple_tickers", now, TEMPLE_MAX_AGE_S)
+            # the markets its report leaves out are read from its public tickers: its second route is where they are from
+            out["temple"] = {"usd": self.slow["temple_total"] + sum(by.get(s, 0.0) for s in beyond), "markets": by,
+                             "at": self.sources["temple_volume"], "alone": beyond,
+                             "part": part(unvalued, None if tickers_read else TEMPLE_REPORT_ONLY)}
+        for c in CLOB:
+            if _volume_published(c) and self.clob_volume[c] and c in self.live:
+                out[c] = {"usd": sum(self.clob_volume[c].values()), "markets": self.clob_volume[c], "at": self.fresh.get(c),
+                          "part": part(self.clob_missing[c])}
+        if "poolparty" in self.live and (total := self._pp_volume_usd(cc_usd)[1]) is not None:
+            out["poolparty"] = {"usd": total, "markets": None}
+        for v, vols in self.rp_volume.items():
+            if v in self.live and vols:
+                out[v] = {"usd": sum(vols.values()), "markets": vols, "at": self.sources.get(POOL_VOLUME[v]),
+                          "part": part(self.rp_missing[v]), "names": self.rp_names[v]}
+        if "cardiv" in self.live and self.cardiv_volume:
+            out["cardiv"] = {"usd": sum(self.cardiv_volume.values()), "markets": self.cardiv_volume, "part": part(self.cardiv_missing)}
+        if rocky_vol is not None:
+            out["rocky"] = {"usd": rocky_vol, "markets": self.rocky_books, "part": part(self.rocky_unknown)}
+        for p in perps:
+            if p["turnover_24h_usd"] is not None:
+                x = out.setdefault(p["venue"], {"usd": 0.0, "markets": {}})
+                x["usd"] += p["turnover_24h_usd"]
+                k = _perp_market(p)
+                x["markets"][k] = x["markets"].get(k, 0.0) + p["turnover_24h_usd"]
+        if "ekiden" in out and self.ekiden_unread:
+            read = [x for x in ("V1", "V2") if x not in self.ekiden_unread]
+            out["ekiden"]["part"] = part((), f"{gaps.listed(read)} alone")
+        return out
+
+    async def _second_volume(self, venue: str, markets: set[str], cc_usd) -> tuple[dict[str, float], str]:
+        """``crosscheck.second_volume`` beside the tick: each request once, and all of them within ``SECOND_ROUTE_S``."""
+        stop = time.monotonic() + SECOND_ROUTE_S
+
+        def get(url: str, params: dict | None = None):
+            if (left := stop - time.monotonic()) <= 0:
+                raise TimeoutError(f"no answer within {SECOND_ROUTE_S} s")
+            return _second_get(url, params, min(SECOND_GET_S, left))
+        return await asyncio.wait_for(asyncio.to_thread(
+            crosscheck.second_volume, venue, get, datetime.now(UTC), float(cc_usd), markets), SECOND_ROUTE_S + SECOND_GET_S)
+
+    async def _judge_volumes(self, cc_usd, cx_volume, tickers, rocky_vol, perps, ob, clob_books, now: int) -> tuple:
+        """Every venue's 24h volume held against what it was (``Guards.volume``) before any figure is made of it. One in
+        doubt is asked of the venue's second route at once, and again each tick while it is in doubt; while it is, every
+        figure made of it is made of the last confirmed one for an hour, and then of none (``self.counted``). Until
+        31 Dec 2026 a doubted figure stood in the totals with a note beside it: Temple's volume 1,000 times over put
+        "$17.55B" on the home page. Returns Cantex's volume and tickers and Rocky's spot volume as they are to be used."""
+        accepted = load_json(self.state / guards.ACCEPT_FILE, {})
+        ask: dict[str, set[str]] = {}
+        try:
+            reads = self._volume_reads(cc_usd, cx_volume, tickers, rocky_vol, perps, now)
+        except Exception:  # noqa: BLE001
+            self._section_failed("volume_check")
+            reads = {}
+        for v, x in reads.items():
+            try:
+                slug, column = _volume_column(v)
+                days = volume_ledger.readings(self.vhist, slug, column) if slug else {}
+                today = now - now % 86400
+                by_day = ((self.vhist.get("market_days") or {}).get(slug) or {}).get("days") or {}
+                market_daily: dict[str, list[float]] = {}
+                for t, row in by_day.items() if v in MARKET_ROWS else ():  # named there as the venue names them
+                    if int(t) >= today - guards.RECORD_DAYS * 86400:
+                        for k, usd in row.items():
+                            market_daily.setdefault(k, []).append(usd)
+                want = self.guards.volume(v, x.pop("usd"), x.pop("markets"), second=v in crosscheck.SECOND_ROUTES, market_daily=market_daily,
+                                          daily=[days[t] for t in sorted(days) if t >= today - guards.RECORD_DAYS * 86400], **x)
+                if v in accepted:
+                    done = self.guards.accept(v, float(accepted[v]))
+                    log.warning("%s volume: %s", v, "accepted by hand" if done else "the figure accepted by hand is not what it reports now")
+                    want = None if done else want
+                if want is not None:
+                    ask[v] = want
+            except Exception:  # noqa: BLE001 - one venue's check must not take the others' with it
+                self._section_failed(f"volume_check:{v}")
+        if accepted:
+            (self.state / guards.ACCEPT_FILE).unlink(missing_ok=True)
+        heard = await asyncio.gather(*(self._second_volume(v, keys, cc_usd) for v, keys in ask.items()), return_exceptions=True)
+        for v, got in zip(ask, heard, strict=True):
+            try:
+                if isinstance(got, BaseException):
+                    log.warning("%s volume in doubt, its second route did not answer: %r", v, got)
+                    self.guards.hear(v, None)
+                else:  # Cantex's pools are read from its second route: it confirms the total alone
+                    self.guards.hear(v, sum(got[0].values()), None if v == "cantex" else got[0], got[1])
+            except Exception:  # noqa: BLE001
+                self._section_failed(f"volume_check:{v}")
+        for v in reads:
+            self.guards.volume_said(v)
+            if (c := self.guards.counted(v)) is not None:
+                said = self.guards.odd(v, "volume")
+                if _volume_column(v)[1] == "perp_volume":
+                    said["perps"] = True  # which total it touches, for the owner's message (watchdog.py)
+                log.warning("%s volume in doubt: %s", v, said)
+                names = reads[v].get("names") or {}
+                self.counted[v] = {**c, "reported": self.guards.reported(v), "since": said["since"], "names": said.get("names"),
+                                   "missing_names": [names.get(k, k) for k in c["missing"]]}
+        return self._use_counted(cc_usd, cx_volume, tickers, rocky_vol, perps, ob, clob_books)
+
+    def _use_counted(self, cc_usd, cx_volume, tickers, rocky_vol, perps, ob, clob_books) -> tuple:
+        """Put what is counted in place of what was read, for the venues in doubt, wherever this tick reads it from.
+        Tradecraft's, Temple's and Pool Party's stand from tick to tick, so those three look here themselves."""
+        for v, c in self.counted.items():
+            by = c["markets"]
+            of = lambda syms: r(sum(vals), 2) if (vals := [by[s] for s in syms if s in by]) else None  # noqa: B023, E731
+            if v == "cantex":
+                cx_volume = {**cx_volume, "volume_cc": c["usd"] / float(cc_usd) if c["usd"] is not None else None}
+                kept, seen = [], set()
+                for t in tickers:
+                    k, cc_side = _cx_market(t)
+                    if cc_side and k in by and k not in seen:
+                        seen.add(k)
+                        kept.append({**t, cc_side: by[k] / float(cc_usd)})
+                tickers = kept
+            elif v in CLOB:
+                self.clob_volume[v] = by
+                for k, books in clob_books[v].items():
+                    if v in ob.get(k, {}):
+                        ob[k][v]["volume_24h_usd"] = of(books)
+            elif v in self.rp_volume:
+                self.rp_volume[v] = by
+            elif v == "cardiv":
+                self.cardiv_volume = by
+            elif v == "rocky":
+                self.rocky_books, rocky_vol = by, c["usd"]
+                for k, vs in ob.items():
+                    if "rocky" in vs:
+                        vs["rocky"]["volume_24h_usd"] = of([s for s in by if m.key(s.partition("-")[0]) == k])
+            for p in perps:
+                if p["venue"] == v and (was := p["turnover_24h_usd"]) != (use := r(by.get(_perp_market(p)), 2)) and was is not None:
+                    p["turnover_24h_usd"], p["turnover_reported_usd"] = use, was
+        if any(p.get("turnover_reported_usd") is not None for p in perps):
+            perps.sort(key=lambda x: -(x["turnover_24h_usd"] or 0))
+        return cx_volume, tickers, rocky_vol
 
     def _drop(self, name: str, exc: Exception) -> None:
         log.warning("%s: %s", name, exc)
@@ -2058,6 +2252,10 @@ class Collector:
                 own[v] = sum(vols.values())
         if "cardiv" in self.live and self.cardiv_volume:
             own["cardiv"] = sum(self.cardiv_volume.values())
+        for v, c in self.counted.items():  # a figure in doubt is no figure: what is counted instead (``_judge_volumes``)
+            own[v] = c["usd"]
+            if v in perp_vol:
+                perp_vol[v] = c["usd"] or 0
         # A venue total that leaves out markets with no figure says so (30 Nov 2026): Kora's sum skipped a
         # market Kora marks stale, Tradecraft's a pool with no 24h figure in the last hour (its total still
         # ages out after an hour), Rocky's a market with no fresh candle and no ticker figure; each was a
@@ -2068,6 +2266,8 @@ class Collector:
                    "temple": temple_unvalued if own.get("temple") is not None else [],
                    "cardiv": self.cardiv_missing if own.get("cardiv") is not None else [],
                    **{v: x if own.get(v) is not None else [] for v, x in self.rp_missing.items()}}
+        for v, c in self.counted.items():
+            partial[v] = [*((c["part"] or {}).get("markets") or ()), *c["missing_names"]] if c["usd"] is not None and v != "cantex" else []
         rows = []
         for v in VENUES:
             vol = own.get(v["id"])
@@ -2115,12 +2315,17 @@ class Collector:
                 rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.clob_volume[v["id"]].items())}
             if v["id"] == "cardiv" and own.get("cardiv") is not None:
                 rows[-1]["markets_24h_usd"] = {k: r(x, 2) for k, x in sorted(self.cardiv_volume.items())}
+            if c := self.counted.get(v["id"]):
+                # what the venue reports and we have not confirmed: ``volume_24h_usd`` is what we count instead, from
+                # ``counted_t`` (null: none), and ``markets`` the ones in doubt when it is not all of them
+                rows[-1].pop("volume_scope", None)
+                if (c["part"] or {}).get("scope") and c["usd"] is not None:
+                    rows[-1]["volume_scope"] = c["part"]["scope"]
+                rows[-1]["volume_doubt"] = {"reported_usd": r(c["reported"], 2), "since": c["since"], "counted_t": c["t"],
+                                            **({"markets": c["names"]} if c["names"] else {})}
             if partial.get(v["id"]):  # last in the row: the total is the sum of the markets with a figure
                 rows[-1]["volume_partial"] = True
                 rows[-1]["volume_missing_markets"] = list(partial[v["id"]])
-        for x in rows:  # a figure over part of a venue is compared with nothing (its row says it is a part)
-            if x["status"] != "down" and not x.get("volume_scope") and not x.get("volume_partial"):
-                self.guards.volume(x["id"], x["volume_24h_usd"])
         spot = [x for x in rows if x["kind"] != "Perpetuals" and x["volume_24h_usd"]]
         total = sum(x["volume_24h_usd"] for x in spot)
         priced = sum(x["volume_24h_usd"] for x in spot if x["status"] == "priced")
@@ -2129,6 +2334,10 @@ class Collector:
                 "spot_volume_change_24h": r(venue_history.total_change(self.vhist, now)),
                 "spot_priced_share": r(priced / total, 4) if total else None,
                 "perp_volume_24h_usd": r(sum(perp_vol.values()), 2)}
+
+    def _has_volume(self, venue: str) -> bool:
+        """False while the venue's volume is in doubt and no confirmed one stands in for it."""
+        return (self.counted.get(venue) or {"usd": 0}).get("usd") is not None
 
     def _cc_volume(self, books, tickers, tc_states, cc_usd, now) -> dict:
         """CC's own 24h volume on each DEX where it has a market we read: every pool and book with CC on
@@ -2143,7 +2352,7 @@ class Collector:
             out["cantex"] = cc * sum(float(_num(t.get("target_volume") if m.key(t["target_currency"]) == CC
                                                 else t.get("base_volume")) or 0) for t in cx)
         tc_cc = [st.amm_id for st in tc_states if CC in (st.token_a, st.token_b)]
-        if tc_cc and self._fresh("tc_volume", now):
+        if tc_cc and self._fresh("tc_volume", now) and self._has_volume("tradecraft"):
             tc_vol = self._tc_volumes(now)
             tc_cc += [o["pool_id"] for o in self.other_pools if o["cl"] and CC in (m.key(o["a"]), m.key(o["b"]))]
             out["tradecraft"] = sum(tc_vol.get(a, 0.0) for a in tc_cc)
@@ -2376,10 +2585,11 @@ class Collector:
             log.warning("%s volume: %r", venue, exc)
             got = {}
         vols, missing = self._volume_seen(venue, {k: float(v) for k, v in got.items()}, [p.pool_id for p in pools])
-        names = {p.pool_id: f"{p.symbol_a}/{p.symbol_b}" for p in pools}
+        names = {p.pool_id: n if not (n := f"{p.symbol_a}/{p.symbol_b}").startswith("Amulet/") else "CC/" + n.removeprefix("Amulet/")
+                 for p in pools}
+        self.rp_names[venue] |= names  # a pool taken off its list keeps its name for the words about it
         self.rp_volume[venue] = {k: v for k, v in vols.items() if k in names}  # not a pool taken off its list
-        self.rp_missing[venue] = sorted("CC/" + n.removeprefix("Amulet/") if n.startswith("Amulet/") else n
-                                        for n in (names[k] for k in missing)) if self.rp_volume[venue] else []
+        self.rp_missing[venue] = sorted(names[k] for k in missing) if self.rp_volume[venue] else []
 
     async def _cardiv(self, prices) -> None:
         """Cardiv's own 24h volume per market, in dollars at our price of the token each is quoted in (CC, cETH and
@@ -2441,6 +2651,8 @@ class Collector:
             vol = per_pool.get(pool_id) or {}
             if venue == "poolparty" and "Amulet" in vol:
                 by_key[key] = float(vol["Amulet"]) * float(cc_usd)
+        if (c := self.counted.get("poolparty")) is not None:  # as in ``_temple_usd``
+            return {}, c["usd"]
         return by_key, total
 
     def _other(self, venue: str, a: str, b: str, ra, rb, swap, named: bool = True, formula: str = "",
@@ -2606,6 +2818,7 @@ class Collector:
         self.stale_feeds, self.pairs_failed, self.sections_failed, self.connect_failed = {}, [], [], set()
         self.books_unread, self.one_sided = {}, set()
         self.guards.begin(now)
+        self.counted = {}
         # A core venue that does not answer is left out of this tick: none of its prices are shown (an
         # older read is never passed off as current), its row says down, and the rest is published.
         cx_states, cx_volume, tickers = [], {}, []
@@ -2728,6 +2941,9 @@ class Collector:
         self._still_others(candidates, base, now)
         prices = self._with_other_pools(base, books, cc_usd, ob)
         await self._cardiv(prices)
+        # from here on every figure is made of the volumes that hold (31 Dec 2026)
+        cx_volume, tickers, rocky_spot_vol = await self._judge_volumes(
+            cc_usd, cx_volume, tickers, rocky_spot_vol, perps or [], ob, {"kora": k_books, "edel": e_books}, now)
         hops = self._hops(books, cc_markets, ob_books, prices)
 
         try:  # without it each token's history falls back to our own samples
@@ -2791,6 +3007,8 @@ class Collector:
         self.odd = self.guards.end()
         if self.odd:
             summary["odd"] = self.odd  # what a venue answered that cannot be so (guards.py; the watchdog tells the owner)
+        if self.guards.state["ended"]:  # volumes that were in doubt in the last two days, and how it ended
+            summary["volume_doubts_ended"] = self.guards.state["ended"]
         self.seen_at = {t["key"]: {v: (float(x["price_usd"]), float(x.get("depth_1pct_usd") or 0)) for v, x in t["venues"].items()
                                    if x.get("price_usd") and not x.get("not_trading_since")} for t in tokens}
         self.guards.state |= {"seen": self.seen_at, "cc_usd": float(cc_usd)}
@@ -2925,10 +3143,13 @@ class Collector:
         if venues is not None:  # without this tick's venue rows the pages and their history wait a tick
             try:  # one hourly reading of every venue's figures, for its page's charts
                 live = {s: f for s, f in venue_pages.facts(pages).items() if f["status"] in venue_pages.LIVE}
-                # a volume that jumped in one reading is shown as reported, with that said, and is no record of ours
-                odd = {x["venue"] for x in self.odd if x["kind"] == "volume"}
-                odd_pages = {v["slug"]: odd & set(v["rows"]) for v in venue_pages.VENUES if odd & set(v["rows"])}
-                live = {s: f if s not in odd_pages else {**f, "spot_volume": None, "perp_volume": None} for s, f in live.items()}
+                # a volume in doubt is no record of ours: the confirmed one is while it stands in for all of it, else none
+                out = {v for v, c in self.counted.items() if c["usd"] is None or c["missing"]}
+                odd_pages = {}
+                for v in venue_pages.VENUES:
+                    for row in out & set(v["rows"]):
+                        odd_pages.setdefault(v["slug"], {})[_volume_column(row)[1]] = None
+                live = {s: {**f, **odd_pages.get(s, {})} for s, f in live.items()}
                 # written on every slow refresh too, so the weekly card (weekly.py, its own timer) reads the
                 # daily record within minutes of a UTC day closing, not up to an hour later
                 took = venue_history.record_hourly(self.vhist, now, live)
@@ -2937,9 +3158,10 @@ class Collector:
                     try:
                         venue_history.record_market_readings(self.vhist, now, {
                             s: x for s, x in _market_readings(venues, lp_doc).items() if s not in odd_pages})
-                        if self._fresh("tc_v7_volume", now):
+                        if self._fresh("tc_v7_volume", now) and "tradecraft" not in odd_pages:
+                            use = self._tc_volumes(now)
                             venue_history.record_v7_day(self.vhist, now, {
-                                _v7_pool_name(i): v for i, v in (self.slow.get("tc_v7_volume") or {}).items()})
+                                _v7_pool_name(i): use[i] for i in self.slow.get("tc_v7_volume") or {} if i in use})
                     except Exception:  # noqa: BLE001
                         self._section_failed("market_days")
                 if took or slow:
@@ -3228,8 +3450,8 @@ class Collector:
         # a volume past its age limit is unknown here too, as in venues.json (it stood in for as long as
         # the read failed): a token on that venue then shows no "not traded"
         now = now_ms // 1000
-        tc_live = self._fresh("tc_volume", now)
-        temple_live = self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S)
+        tc_live = self._fresh("tc_volume", now) and self._has_volume("tradecraft")
+        temple_live = self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S) and self._has_volume("temple")
         tc_vol = self._tc_volumes(now)
         pp_vol, _ = self._pp_volume_usd(cc_usd)
         # Temple's markets in dollars, in USDCx to 29 Dec 2026 and in USDC since (a token's day can hold both),
@@ -3303,6 +3525,7 @@ class Collector:
                    or ("temple" in venues and not temple_live)
                    or any(c in venues and not _volume_published(c) for c in CLOB)
                    or ("poolparty" in venues and sym not in pp_vol)
+                   or any(c["usd"] is None or c["missing"] for v, c in self.counted.items() if v in venues)
                    or any(x["volume_24h_usd"] is None for x in live_others))
         traded = None if vol == 0 and unknown else vol > 0
         # under $1K traded in 24h its price is CC's times a frozen pool ratio: a 24h "move" would be
@@ -3635,7 +3858,8 @@ class Collector:
                 v = float(_num(t.get("target_volume") if m.key(t["target_currency"]) == CC
                                else t.get("base_volume")) or 0)
                 cx_vol[other] = cx_vol.get(other, 0) + v * float(cc_usd)
-        tc_vol = self.slow.get("tc_volume", {}) if self._fresh("tc_volume", int(time.time())) else {}
+        now = int(time.time())
+        tc_vol = self._tc_volumes(now) if self._fresh("tc_volume", now) else {}
         pp_vol, _ = self._pp_volume_usd(cc_usd)
         tc_by_sym = {}
         for st in tc_states:
@@ -3736,7 +3960,10 @@ class Collector:
                     else last.get((q, "USDC")) or last.get((q, USDCX)))
         beyond = {s: v for s, (v, _) in listed.items() if v and v > 0 and s not in report}
         usd = {s: v * x for s, v in {**report, **beyond}.items() if (x := rate(m.key(s.partition("/")[2]))) is not None}
-        return usd, sorted(beyond), sorted(s for s, v in {**report, **beyond}.items() if v > 0 and s not in usd)
+        unvalued = {s for s, v in {**report, **beyond}.items() if v > 0 and s not in usd}
+        if (c := self.counted.get("temple")) is not None:  # a figure of its in doubt: what is counted (``_judge_volumes``)
+            return dict(c["markets"]), sorted(s for s in beyond if s in c["markets"]), sorted({*unvalued, *c["missing"]})
+        return usd, sorted(beyond), sorted(unvalued)
 
     def _temple_unread(self) -> dict[str, float | None]:
         """Temple's markets that traded in 24h by its own lists (``_temple_usd``) and had no book read this

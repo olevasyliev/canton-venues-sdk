@@ -6,9 +6,11 @@ to the API on the next tick with nothing said. Each check here looks at one kind
 venue answered before, and gives a fact for ``gaps.build`` to put into words beside the figures; the watchdog tells
 the owner. The figures the venue states are never made up for:
 
-- ``volume``: a 24h volume that moved over ``STEP`` times within one reading. A rolling 24 hours moves by what trades
-  in five minutes, so a step is a fault or a change of units, while the same move over hours is trade. Shown as
-  the venue reports it, with that said, and kept out of our own records, for a day or until it is back.
+- ``volume``: a 24h volume, a venue's or one market's, that moved further within one reading than five minutes of
+  trade move a rolling day, or that stands far off the venue's own last seven days in our record. From 31 Dec 2026
+  such a figure is in no total, no token's volume and no record of ours: the last confirmed one stands for an hour,
+  then the venue (or the market) is out. It ends on a condition and never on a date: a second route of the venue's
+  own gives the same figure, the figure comes back, or the owner accepts it (``accept``). See ``Guards.volume``.
 - ``fee``: outside 0 to 1%, or ``FEE_STEP`` times the last one. The last good fee stands, and that is said; a pool
   never seen with a good one is left out.
 - ``reserves``: over half of a venue's pools with both sides over ``STEP`` times larger (or smaller) than at the last
@@ -21,7 +23,9 @@ the owner. The figures the venue states are never made up for:
   said to read low.
 
 ``python guards.py <state>/market`` replays the last days of our own archive through the same rules and prints what
-they would have said (how the limits were chosen; run it before changing one).
+they would have said (how the limits were chosen; run it before changing one). ``python guards.py volumes
+<venue_history.json> [days]`` does it for the volumes, from our hourly record of each venue's, and ``python guards.py
+accept <state> <venue>`` takes a volume in doubt as real: for a venue with no second route, once somebody has looked.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ from __future__ import annotations
 import dataclasses
 import gzip
 import json
+import logging
+import os
 import statistics
 import sys
 import time
@@ -36,10 +42,25 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
+import volume_ledger
+
+log = logging.getLogger("cantonvenues.guards")
+
 DAY = 86400
 STEP = 3.0
-MIN_VOLUME_USD = 50_000  # under it a single trade is a step
-MAX_GAP_S = 3 * 3600     # a venue back after longer than this is compared with nothing
+# A 24h volume is doubted past this many times the last confirmed one, or its own last week's highest day. Where the
+# venue has a second route (crosscheck.SECOND_ROUTES) a trigger costs one question, so it is asked early: 30 questions
+# over the 30 days to 31 Dec 2026 on those five venues together, by our hourly record (``replay_volumes``). Where there
+# is none a trigger takes the figure out of the total until it is back or accepted, so the old 3 times stands there.
+ASK_STEP = 1.5
+BACK = 2.0               # a venue without a second route is back in line within this many times: no flicker at the limit
+MIN_USD = 50_000         # a venue of less, or a market that moved by less, is no step but a trade or two;
+ALONE_USD = 250_000      # with no second route, of less than this (Ekiden, six times in December, at $60K to $170K a day)
+MAX_GAP_S = 3 * 3600     # a last reading older than this is no step's start: the reading is held to our daily record alone
+STANDS_S = 3600          # how long the last confirmed volume stands in for one in doubt (as for one not read)
+RECORD_DAYS = 7          # the venue's own days a reading is held against
+ENDED_S = 2 * DAY        # how long an ended doubt is kept for the watchdog to tell
+ACCEPT_FILE = "volume_accept.json"  # in the state directory: what the owner accepted by hand, until the next tick
 FEE_MAX = Decimal("0.01")
 FEE_STEP = 20
 MIN_POOL_USD = 500       # a pool of a few dollars moves its own price three times with one swap
@@ -63,11 +84,15 @@ class Guards:
         self.state = state if isinstance(state, dict) else {}
         for k in ("volume", "fee", "reserves", "lists", "levels", "since"):
             self.state.setdefault(k, {})
+        self.state.setdefault("ended", [])
         self.found: list[dict] = []
+        self._read: dict[str, dict] = {}  # each venue's volume as read this tick
         self.now = 0
 
     def begin(self, now: int) -> None:
         self.now, self.found, self._before = int(now), [], dict(self.state["since"])
+        self._read = {}
+        self.state["ended"] = [x for x in self.state["ended"] if self.now - x["t"] < ENDED_S]
 
     def end(self) -> list[dict]:
         """This tick's findings; what was not found again starts anew the next time."""
@@ -92,21 +117,237 @@ class Guards:
 
     # --- a venue's 24h volume ---
 
-    def volume(self, venue: str, value: float | None) -> None:
-        if value is None:
+    def volume(self, venue: str, usd: float | None, markets: dict[str, float] | None = None, *, at: int | None = None,
+               part: dict | None = None, second: bool = False, alone=(), apart: bool = False, daily=(),
+               market_daily: dict[str, list[float]] | None = None, names: dict[str, str] | None = None) -> set[str] | None:
+        """Hold one reading of a venue's 24h volume against the last confirmed one and against our own record.
+
+        ``markets``: the same by market; ``at``: when it was read; ``part``: what the reading leaves out (``{"markets":
+        [...], "scope": "V4 pools only"}``), then only the markets that answered are compared; ``second``: the venue has
+        a second route to ask, and ``alone`` the markets it says nothing of; ``apart``: the venue states its total on a
+        route of its own, not as the sum of ``markets`` (Cantex); ``daily``: the venue's last days in our record, and
+        ``market_daily`` its markets'; ``names``: a market's name where its key is an id.
+
+        Returns None when nothing is in doubt (or nothing can be asked), else what the second route is to be asked
+        for: the markets, or an empty set for the whole venue. Then ``hear`` its answer, and ``counted`` is the figure to use."""
+        if usd is None:
+            return None  # not read: what was in doubt stays so, and the venue is out anyway
+        held = self._volume_held(venue)
+        now = {"usd": float(usd), "m": {k: float(v) for k, v in (markets or {}).items()}, "t": int(at or self.now),
+               "part": part or None, "second": second, "alone": set(alone), "apart": apart, "names": names or {}}
+        self._read[venue] = now
+        odd = held.get("odd")
+        found = self._volume_judge(held, now, [float(x) for x in daily if x and x > 0], market_daily or {})
+        if found is None:
+            if odd:
+                self._volume_ended(venue, "back")
+            self._volume_kept(venue)
+            return None
+        whole, keys, by, edge = found
+        if odd is None:
+            odd = held["odd"] = {"since": self.now, "new": True}
+        was_t = odd.get("was_t") or {}
+        odd.update(whole=whole, by=by, edge=edge, keys=sorted(keys),
+                   was_t={k: was_t.get(k, held.get("t")) for k in keys})
+        self._volume_kept(venue)
+        if not second or not whole and keys <= now["alone"]:
+            return None
+        return set() if whole else set(keys) - now["alone"]
+
+    def _volume_held(self, venue: str) -> dict:
+        held = self.state["volume"].setdefault(venue, {})
+        odd = held.get("odd")
+        if odd and "was" in odd:  # as kept to 31 Dec 2026: the last reading, and beside it the one before the jump
+            self.state["volume"][venue] = held = {"v": odd["was"], "t": odd["since"], "odd": {
+                "since": odd["since"], "whole": True, "by": "step", "edge": None, "keys": [], "was_t": {}}}
+        return held
+
+    def _volume_judge(self, held: dict, now: dict, daily: list[float], market_daily: dict) -> tuple | None:
+        """(the whole venue?, the markets, "step" or "record", the day it is held to) when the reading cannot be taken as it is."""
+        odd, second = held.get("odd") or {}, now["second"]
+        first, least = (ASK_STEP, MIN_USD) if second else (STEP, ALONE_USD)
+        # what is in doubt already ends at a closer return than what raised it
+        near = lambda by: min(first, BACK) if odd.get("whole") and odd["by"] == by else first  # noqa: E731
+        was, wm, m = held.get("v"), held.get("m"), now["m"]
+        fresh = was is not None and (bool(odd.get("whole")) or self.now - held["t"] <= MAX_GAP_S)
+        doubted = set() if odd.get("whole") else set(odd.get("keys") or ())
+        unheard = lambda k, part: bool(part) and ("scope" in part or not {k, now["names"].get(k)}.isdisjoint(part["markets"]))  # noqa: E731
+        keys, gone = set(), {}
+        for k in {*m, *(wm or {})} if wm is not None else m:
+            v, (step, floor) = m.get(k, 0.0), (STEP, ALONE_USD) if k in now["alone"] else (first, least)
+            if k in doubted or odd.get("whole") and odd["by"] == "step":
+                step = min(step, BACK)
+            if wm is not None and (fresh or k in doubted):
+                if k not in m and unheard(k, now["part"]) or k not in wm and unheard(k, held.get("part")):
+                    continue  # one side did not hear this market
+                w = wm.get(k, 0.0)
+                if k not in m and w > 0:
+                    gone[k] = w  # off the venue's list: looked at together below
+                elif abs(v - w) >= floor and _times(v, w) > step:
+                    keys.add(k)
+            elif days := market_daily.get(k):
+                if v - max(days) >= floor and v > step * max(days):
+                    keys.add(k)
+        silent = sum(w for k, w in (wm or {}).items() if k not in m and k not in gone)
+        if gone and not now["apart"] and now["usd"] + silent > was - sum(gone.values()) / 2:
+            # the total holds them still: they go by another name or quote token (Temple's from USDCx to USDC, 29 Dec 2026)
+            new = {k for k in keys if k not in wm}
+            keys -= new if sum(m[k] for k in new) <= first * sum(gone.values()) else set()
+        elif sum(gone.values()) >= least or set(gone) & doubted:
+            keys |= set(gone)
+        if keys and now["apart"] and abs(sum(m.values()) - now["usd"]) <= AGREE * now["usd"]:
+            keys = set()  # its markets add up to the total it states on another route: they are real if that is
+        before, after = sum((wm or {}).get(k, 0.0) for k in keys), sum(m.get(k, 0.0) for k in keys)
+        if keys and not now["apart"] and wm is not None and before > (was or 0) / 2:
+            return True, set(), "step", None
+        rest = now["usd"] - (0.0 if now["apart"] else after)
+        if fresh and (wm is not None or not now["part"] and not held.get("part")):
+            a, b = rest, was - (0.0 if now["apart"] else before)
+            if now["part"] and wm is not None:
+                b -= sum(w for k, w in wm.items() if k not in m and k not in keys and unheard(k, now["part"]))
+            if held.get("part"):
+                a -= sum(v for k, v in m.items() if k not in wm and k not in keys and unheard(k, held["part"]))
+            if max(a, b) >= least and _times(a, b) > near("step"):
+                return True, set(), "step", None
+        # what traded on each of the last days, and what was confirmed or accepted since
+        if record := [*daily[-RECORD_DAYS:], *(v for v, t in held.get("ok") or () if self.now - t < RECORD_DAYS * DAY)]:
+            total, top, low = rest + (0.0 if now["apart"] else before), max(record), min(record)
+            if total >= least and total > near("record") * top:
+                return True, set(), "record", top
+            # a venue that grew quiet over days is no fault: asked where asking is free, let be where it is not
+            if second and not now["part"] and low >= least and total * near("record") < low:
+                return True, set(), "record", low
+        return (False, keys, "step", None) if keys else None
+
+    def hear(self, venue: str, usd: float | None, markets: dict[str, float] | None = None, source: str = "") -> None:
+        """What the venue's second route gives (``usd`` None: no answer), for the reading in doubt: within ``AGREE`` of
+        it the reading is real. ``markets`` holds it by market, or None where it gives the total alone."""
+        held, now = self.state["volume"][venue], self._read[venue]
+        odd = held.get("odd")
+        if not odd or usd is None:
+            if odd:
+                odd.pop("heard", None)
             return
-        held = self.state["volume"].get(venue)
-        new = {"v": value, "t": self.now}
-        if held:
-            if o := held.get("odd"):
-                if _times(value, o["was"]) > STEP and self.now - o["since"] < DAY:
-                    new["odd"] = o
-            elif (self.now - held["t"] <= MAX_GAP_S and max(value, held["v"]) >= MIN_VOLUME_USD
-                    and _times(value, held["v"]) > STEP):
-                new["odd"] = {"was": held["v"], "since": self.now}
-        self.state["volume"][venue] = new
-        if o := new.get("odd"):
-            self._say(venue, "volume", o["since"], was=o["was"], now=value)
+        odd["heard"] = {"usd": usd, "source": source}
+        near = lambda a, b: abs(a - b) <= AGREE * b  # noqa: E731
+        if not odd["whole"]:
+            left = [k for k in odd["keys"] if k in now["alone"]
+                    or not near(now["m"].get(k, 0.0), (markets or {}).get(k, 0.0))]
+            odd["heard"]["usd"] = sum((markets or {}).get(k, 0.0) for k in odd["keys"] if k not in now["alone"])
+        elif markets is None:
+            left = [] if near(now["usd"], usd) else None
+        else:
+            deaf = {k for k in now["m"] if k in now["alone"] or k not in markets}  # it says nothing of these
+            rest = sum(now["m"][k] for k in deaf)
+            theirs = sum(v for k, v in markets.items() if k not in now["alone"] and (k in now["m"] or not now["part"]))
+            left = None
+            if near(now["usd"] - rest, theirs):
+                # the rest is held to what it was, or to the size of what was just confirmed
+                was = sum((held.get("m") or {}).get(k, 0.0) for k in deaf)
+                left = sorted(k for k in deaf if now["m"][k] >= ALONE_USD) if rest >= ALONE_USD and (
+                    _times(rest, was) > STEP if held.get("m") else rest > STEP * theirs) else []
+        if left is None:
+            return
+        if left:
+            odd.update(whole=False, by="step", edge=None, keys=left,
+                       was_t={k: (odd.get("was_t") or {}).get(k, held.get("t")) for k in left})
+        else:
+            self._volume_ended(venue, "second")
+            held["ok"] = [*(held.get("ok") or ()), [now["usd"], self.now]]
+        self._volume_kept(venue)
+
+    def _volume_ended(self, venue: str, how: str) -> None:
+        """``how``: "second" (a second route gives the same figure), "back" (it is in line again), "hand" (accepted)."""
+        held, now = self.state["volume"][venue], self._read[venue]
+        odd = held.pop("odd")
+        if not odd.get("new"):  # raised and settled within one tick: nobody saw it, nobody is told
+            self.state["ended"].append({"venue": venue, "since": odd["since"], "t": self.now, "how": how, "now": now["usd"],
+                                        **({"source": odd["heard"]["source"]} if how == "second" and odd.get("heard") else {}),
+                                        **({} if odd["whole"] else {"names": self._volume_names(now, odd["keys"])})})
+
+    @staticmethod
+    def _volume_names(now: dict, keys) -> list[str]:
+        return [now["names"].get(k, k) for k in keys]
+
+    def _volume_kept(self, venue: str) -> None:
+        """What the next reading is held against: this one, but for the part of it in doubt."""
+        held, now = self.state["volume"][venue], self._read[venue]
+        odd = held.get("odd") or {}
+        if odd.get("whole"):
+            return
+        m, usd = dict(now["m"]), now["usd"]
+        for k in odd.get("keys") or ():
+            was = (held.get("m") or {}).get(k, 0.0)
+            usd += 0.0 if now["apart"] else was - m.get(k, 0.0)
+            m[k] = was
+        held.update(v=usd, t=now["t"], m=m)
+        held.pop("part", None)
+        if now["part"]:
+            held["part"] = now["part"]
+        if ok := [x for x in held.get("ok") or () if self.now - x[1] < RECORD_DAYS * DAY]:
+            held["ok"] = ok
+        else:
+            held.pop("ok", None)
+
+    def counted(self, venue: str) -> dict | None:
+        """The volume to use for a venue in doubt: ``usd`` (None: none) and ``markets``, from ``t``; ``missing`` the markets
+        with none; ``part`` what the figure leaves out besides. None when nothing is in doubt."""
+        held, now = self.state["volume"].get(venue) or {}, self._read.get(venue)
+        odd = held.get("odd")
+        if not odd or now is None:
+            return None
+        if odd["whole"]:
+            stands = held.get("m") is not None and self.now - held["t"] <= STANDS_S
+            return {"usd": held["v"] if stands else None, "markets": dict(held["m"]) if stands else {}, "missing": [],
+                    "t": held["t"] if stands else None, "part": held.get("part") if stands else None}
+        # a market with none before has nothing to stand in for it: it is not counted from the first reading on
+        stands = {k: v for k in odd["keys"] if odd["was_t"].get(k) and self.now - odd["was_t"][k] <= STANDS_S
+                  and (v := (held.get("m") or {}).get(k, 0.0)) > 0}
+        m = {k: v for k, v in now["m"].items() if k not in odd["keys"]} | stands
+        usd = now["usd"] if now["apart"] else now["usd"] - sum(now["m"].get(k, 0.0) for k in odd["keys"]) + sum(stands.values())
+        return {"usd": usd, "markets": m, "missing": [k for k in odd["keys"] if k not in stands], "part": now["part"],
+                "t": min((odd["was_t"][k] for k in stands), default=None)}
+
+    def reported(self, venue: str) -> float:
+        """The venue's own figure this tick, in doubt or not."""
+        return self._read[venue]["usd"]
+
+    def volume_said(self, venue: str) -> None:
+        """Put a doubt into this tick's findings, once the second route was heard (gaps.py and watchdog.py word it)."""
+        held, now = self.state["volume"].get(venue) or {}, self._read.get(venue)
+        odd, got = held.get("odd"), self.counted(venue)
+        if not odd or got is None:
+            return
+        keys = odd["keys"]
+        x = {"now": now["usd"], "was": held.get("v"), "was_t": held.get("t"), "counted": got["usd"], "counted_t": got["t"]}
+        if not odd["whole"]:
+            x.update(now=sum(now["m"].get(k, 0.0) for k in keys), was=sum((held.get("m") or {}).get(k, 0.0) for k in keys),
+                     was_t=min((t for t in odd["was_t"].values() if t), default=None), names=self._volume_names(now, keys),
+                     counted=None if got["missing"] else sum(got["markets"].get(k, 0.0) for k in keys),
+                     total=now["usd"], gone=not any(k in now["m"] for k in keys))
+            if 0 < len(got["missing"]) < len(keys):
+                x["mixed"] = True
+            if now["apart"]:  # Cantex: what its markets add up to, beside the total it states (``total``)
+                x["sum"] = sum(now["m"].values())
+            if x["was_t"] is None:
+                x["was"] = None
+        elif odd["by"] == "record":
+            x["edge"] = odd["edge"]
+        asks = now["second"] and (odd["whole"] or not set(keys) <= now["alone"])
+        self._say(venue, "volume", odd["since"], **x, asks=asks, **({"heard": odd["heard"]} if asks and odd.get("heard") else {}))
+        odd.pop("new", None)
+        odd["now"] = now["usd"]  # what ``accept_volume`` takes
+
+    def accept(self, venue: str, usd: float) -> bool:
+        """The owner looked and says the volume in doubt is real: ``usd`` is what he looked at. Nothing is accepted when
+        the venue reports something else by now."""
+        held, now = self.state["volume"].get(venue) or {}, self._read.get(venue)
+        if not held.get("odd") or now is None or _times(now["usd"], usd) > ASK_STEP:
+            return False
+        self._volume_ended(venue, "hand")
+        held["ok"] = [*(held.get("ok") or ()), [now["usd"], self.now]]
+        self._volume_kept(venue)
+        return True
 
     # --- fees ---
 
@@ -272,5 +513,78 @@ def replay(directory: Path, last: int = 4) -> None:
         print("  ", *k, len(xs), "ticks, e.g.", xs[:2], xs[-1:])
 
 
+def replay_volumes(hist: dict, days: int = 30, second=("temple", "kora", "edel", "cantex", "tradecraft")) -> dict[str, dict]:
+    """How often each venue's volume would have been doubted over the last ``days`` of our hourly record
+    (venue_history.json): ``old``, by the rule to 31 Dec 2026 (over 3 times between two readings), and ``new``, by
+    ``Guards.volume``, with how many of them have a second route to ask. The five-minute archive keeps no volume by
+    venue, so these are the steps from hour to hour: a slow climb counts here though five minutes of it would not, and a
+    spike between two readings does not. A doubt is taken as settled at once, as when the second route agrees, so each
+    jump counts once."""
+    h = hist.get("hourly") or {}
+    ts, out = h.get("t") or [], {}
+    for slug, cols in (h.get("venues") or {}).items():
+        for column in ("spot_volume", "perp_volume"):
+            rows = [(t, v) for t, v in zip(ts, cols.get(column) or []) if v is not None and t >= ts[-1] - days * DAY]
+            if not rows:
+                continue
+            asks, daily, x, last = slug in second, volume_ledger.readings(hist, slug, column), Guards({}), None
+            n = out[f"{slug} {column.partition('_')[0]}"] = {"readings": len(rows), "old": 0, "new": 0, "asks": asks, "at": []}
+            for t, v in rows:
+                if last and t - last[0] <= MAX_GAP_S and max(v, last[1]) >= MIN_USD and _times(v, last[1]) > STEP:
+                    n["old"] += 1
+                last = (t, v)
+                x.begin(t)
+                today = t - t % DAY
+                x.volume(slug, v, second=asks, daily=[daily[d] for d in sorted(daily) if today - RECORD_DAYS * DAY <= d < today])
+                x.volume_said(slug)
+                if found := x.end():
+                    n["new"] += 1
+                    n["at"].append((t, found[0].get("edge") or found[0]["was"], v))
+                    x.accept(slug, v)
+    return out
+
+
+def accept_volume(state: Path, venue: str) -> str:
+    """Ask the collector to take the volume ``venue`` reports, now in doubt, as real: it does at its next reading, if the
+    venue then reports about the same. Raises ValueError when nothing of the venue's is in doubt."""
+    held = json.loads((state / "guards.json").read_text()).get("volume") or {}
+    doubted = {v: x["odd"]["now"] for v, x in held.items() if "now" in (x.get("odd") or {})}
+    if venue not in doubted:
+        raise ValueError(f"No volume of {venue}'s is in doubt." + (f" In doubt: {', '.join(sorted(doubted))}." if doubted else ""))
+    path = state / ACCEPT_FILE
+    have = json.loads(path.read_text()) if path.exists() else {}
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(have | {venue: doubted[venue]}))
+    os.replace(tmp, path)
+    return (f"{venue}: ${doubted[venue]:,.0f} in 24 hours will be counted from the collector's next reading, within five minutes, "
+            "if the venue still reports about as much then.")
+
+
+def in_doubt(state: Path) -> set[str]:
+    """The venues whose whole 24h volume is in doubt now, by the collector's own state: weekly.py takes no day of theirs
+    from the route that gives it. Empty when nothing is, or the state is not there."""
+    try:
+        held = json.loads((state / "guards.json").read_text()).get("volume") or {}
+        return {v for v, x in held.items() if (x.get("odd") or {}).get("whole")}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def main(args: list[str]) -> None:
+    if args[:1] == ["accept"] and len(args) == 3:
+        try:
+            print(accept_volume(Path(args[1]), args[2]))
+        except (OSError, ValueError) as exc:
+            sys.exit(str(exc))
+    elif args[:1] == ["volumes"] and len(args) in (2, 3):
+        for name, n in replay_volumes(json.loads(Path(args[1]).read_text()), int(args[2]) if len(args) > 2 else 30).items():
+            print(f"{name}: {n['readings']} readings, doubted {n['old']} times by the old rule, {n['new']} by this one"
+                  f"{' (each asked of its second route)' if n['asks'] else ''}")
+            for t, was, now in n["at"]:
+                print("   ", time.strftime("%d %b %H:%M", time.gmtime(t)), f"{was:,.0f} -> {now:,.0f}")
+    else:
+        replay(Path(args[0]), int(args[1]) if len(args) > 1 else 4)
+
+
 if __name__ == "__main__":
-    replay(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 4)
+    main(sys.argv[1:])
