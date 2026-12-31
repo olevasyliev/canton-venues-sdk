@@ -415,6 +415,83 @@ def test_the_owner_hears_that_the_comparison_itself_fails():
     assert said.startswith("<b>cantonvenues.com cannot compare its two routes to order books</b>") and "Nothing for you to do" in said
 
 
+NONE = lambda b, n: VenueRequestError("HTTP 503: nothing here")  # noqa: E731
+T0 = 1798700000
+
+
+async def _ticks(*public, state=None, keyed=None):
+    """A tick every five minutes with ``public`` as each one's public route (None: Temple was not read at all). For each: what
+    the owner was sent, and the findings. The collector's own file and the watchdog's are carried from one to the next."""
+    state, g, told, out = {} if state is None else state, guards.Guards({}), {}, []
+    for k, answer in enumerate(public):
+        now = T0 + 300 * k
+        g.begin(now)
+        if answer is not None:
+            two = tr.Routes(Two(keyed, answer), json.loads(json.dumps(state)), 600)
+            two.now = now
+            try:
+                await two.again(CC, await two.book(CC))
+            except VenueRequestError:
+                pass
+            two.end(g, collect.log, state.update)
+            state = two.state
+        found = g.end()
+        summary = {"t": now, "status": "ok", "odd": found, "sources": {"temple_book": now}, "temple_priced": answer is not None and bool(two.published)}
+        text, told = wd.check(summary, told, datetime.fromtimestamp(now + 5, UTC))
+        out.append((text, found))
+    return out, state
+
+
+async def test_an_hour_without_the_public_route_is_told_once_and_so_is_its_end():
+    good = lambda b, n: b  # noqa: E731
+    out, state = await _ticks(good, *[NONE] * 40, *[good] * 4)
+    sent = [(k, text) for k, (text, _) in enumerate(out) if text]
+    assert [k for k, _ in sent] == [13, 42]  # an hour after the first tick without it; the second tick with it again
+    gone, back = (text for _, text in sent)
+    since = wd._when(T0 + 300)
+    assert gone.startswith("<b>cantonvenues.com cannot compare its two routes to order books</b>\n")
+    assert (f"Temple, since {since}: its public route has given no order book we can use (HTTP 503). The site shows the books as our account key "
+            "gives them, so nothing is missing, and they are not being held against anything.") in gone and gone.endswith(wd.NO_ACT)
+    assert back.startswith("<b>cantonvenues.com is whole again</b>\n") and f"since {since} is fine again" in back and back.count("\n") == 1
+    assert "unchecked" not in state
+    (x,) = out[20][1]  # the site says nothing of it: its figures are our key's, as before
+    assert x["kind"] == "unchecked" and "unchecked" not in gaps.SAID and "unchecked" not in guards.OUT
+    row = {"id": "temple", "name": "Temple", "kind": "Spot order book", "status": "priced", "volume_24h_usd": 9e6}
+    assert not gaps.build([row], T0 + 6000, since={}, stale={}, odd=[x])
+
+
+async def test_one_public_book_within_the_hour_starts_it_anew():
+    good = lambda b, n: b  # noqa: E731
+    out, _ = await _ticks(*[NONE] * 12, good, *[NONE] * 12)
+    assert not any(text or found for text, found in out)
+    late = lambda b, n: replace(b, timestamp=b.timestamp - timedelta(hours=1))  # noqa: E731  - it answers, with books an hour old
+    out, _ = await _ticks(*[late] * 14)
+    assert [k for k, (text, _) in enumerate(out) if text] == [12] and "no order book we can use. The site" in out[12][0]
+
+
+async def test_an_hour_the_collector_stood_still_for_is_not_an_hour_without_the_route():
+    out, state = await _ticks(NONE, state={"unchecked": [T0 - 7200, 1]})
+    assert not out[0][1] and state["unchecked"] == [T0 - 7200, 2]
+    for odd in (5, [1], ["a", 2], {"since": 1}):
+        out, state = await _ticks(NONE, state={"unchecked": odd})
+        assert state["unchecked"] == [T0, 1] and not out[0][1]
+
+
+async def test_the_route_is_not_called_back_while_temple_is_not_read_at_all():
+    """Told that the public route is gone, then our key's fails too: ten minutes later the owner would have read "is fine again"."""
+    out, _ = await _ticks(*[NONE] * 14, *[None] * 5, *[NONE] * 3)
+    assert [k for k, (text, _) in enumerate(out) if text] == [12]
+    # nothing published by either route: Temple is not read, which is told as that, and not that its books are shown
+    out, _ = await _ticks(*[NONE] * 14, keyed=NONE)
+    assert not any(found for _, found in out)
+
+
+async def test_a_failure_of_our_own_is_not_the_routes(monkeypatch):
+    monkeypatch.setattr(tr.Routes, "_usable", lambda *_: 1 / 0)
+    out, state = await _ticks(*[lambda b, n: b] * 14)
+    assert "unchecked" not in state and all([x["kind"] for x in found] == ["compare"] for _, found in out)
+
+
 def test_the_owner_hears_once_that_nothing_is_missing_and_there_is_nothing_to_do():
     now = 1798700000
     s = {"t": now, "odd": [_finding(now - 300)], "sources": {}}

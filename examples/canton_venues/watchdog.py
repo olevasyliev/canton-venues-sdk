@@ -216,12 +216,15 @@ def _odd_line(x: dict) -> str:
 
 def _route_line(x: dict) -> str:
     """Books read by the venue's other route in place of the usual one (temple_routes.py), or, ``compare``, books our own
-    comparison of the two routes failed on."""
+    comparison of the two routes failed on, or, ``unchecked``, an hour without one book by that other route."""
     name, error = _name(x["venue"]), f" ({x['error']})" if x.get("error") else ""
     if x["kind"] == "compare":
         return html.escape(f"{name}, since {_when(x['since'])}: we hold the order books read with our account key against its public "
                            f"ones, and the comparison itself fails ({gaps.listed(x['names'], 4)}: {x['error']}). The site shows these books "
                            "as our account key gives them, so nothing is missing. The fault is in our own code.", quote=False)
+    if x["kind"] == "unchecked":
+        return html.escape(f"{name}, since {_when(x['since'])}: its public route has given no order book we can use{error}. The site shows the "
+                           "books as our account key gives them, so nothing is missing, and they are not being held against anything.", quote=False)
     return html.escape(f"{name}, since {_when(x['since'])}: {gaps.route_words(x)}{error}. The site reads the same books from {name}'s "
                        "public route instead, so no price or depth is missing, and a note beside them says so.", quote=False)
 
@@ -252,9 +255,9 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
                                                "Temple shows volume only"
                                                + (f", since {_when(book_t)}." if book_t else "."))
     for x in summary.get("odd") or []:  # what a venue answered that cannot be so (guards.py): it may need a fix here
-        if x["kind"] in ("route", "compare"):  # nothing is missing on the site: a trouble of its own, with nothing to do about it
+        if x["kind"] in ("route", "compare", "unchecked"):  # nothing is missing on the site: a trouble of its own, with nothing to do about it
             if now_s - x["since"] > ODD_S:
-                out[f"route:{x['venue']}{':compare' if x['kind'] == 'compare' else ''}"] = (x["since"], _route_line(x))
+                out[f"route:{x['venue']}{'' if x['kind'] == 'route' else ':' + x['kind']}"] = (x["since"], _route_line(x))
             continue
         if x["kind"] != "volume" and now_s - x["since"] > ODD_S:  # a volume in doubt: ``doubts``
             out[f"odd:{x.get('token') or x['venue']}:{x['kind']}"] = (x["since"], _odd_line(x))
@@ -407,6 +410,10 @@ def _check_site(summary: dict | None, state: dict, now: datetime,
     if fresh and not down:
         if not state.get("alerted"):
             return None, seen
+        # what was told of Temple's two routes is not over while none of its books is read: that is told by itself, after
+        # half an hour, and "fine again" ten minutes into it would be the opposite of what happens
+        if summary.get("temple_priced") is False and any(k.startswith("route:temple") for k in state.get("venues", [])):
+            return None, {k: v for k, v in state.items() if k != "clear_seen"} | seen
         if state.get("kind") == "venues" and not state.get("clear_seen"):
             # clear once is not back: one more clear run first (a venue read once between two
             # 30-minute gaps paged "missing", "whole again", "missing" within 20 min)
@@ -438,7 +445,7 @@ def _check_site(summary: dict | None, state: dict, now: datetime,
     if fresh:
         venue = any(":" not in k and k not in NOT_VENUE or k.startswith("venue:") for k in down)
         head = ("is {still}missing a venue" if venue else "is {still}failing a tick" if "error" in down
-                else "{still}cannot compare its two routes to order books" if all(k.endswith(":compare") for k in down)
+                else "{still}cannot compare its two routes to order books" if all(k.endswith((":compare", ":unchecked")) for k in down)
                 else "{still}reads order books by another route" if all(k.startswith("route:") for k in down)
                 else "is {still}short of data").format(still=still)
         lines = [f"<b>cantonvenues.com {head}</b>"] + [line for _, line in down.values()]

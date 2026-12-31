@@ -14,7 +14,8 @@ was measured of that route), and what goes wrong on one route alone shows agains
   route, and that second reading is the one published. Low both times is real. In our archive of 17 to 30 Dec 2026 a
   book was that thin at under 2% of its five-minute readings, CHYPE's at 6 to 10%, and in one tick of eleven at least one was;
 - the public route failing costs nothing but the comparison: the keyed book is published as before, and Temple's row and
-  page say of that reading what was held against the public route, all of it, some or nothing (``how``, ``checked``);
+  page say of that reading what was held against the public route, all of it, some or nothing (``how``, ``checked``). An
+  hour in which that route gives no book at all is told to the owner, once, and so is its end (``unchecked``);
 - so does a failure of our own here, an exception while a book is read, judged or read again: that book is published as
   the keyed route gave it, the log says which one and why, and after ten minutes the owner (``end``; not the site, whose
   figures are what they were before there were two routes).
@@ -110,7 +111,8 @@ def _reason(exc: Exception) -> str:
 
 class Routes:
     """One tick's reading of Temple. ``state`` is kept on disk by the collector (temple_routes.json): each market's last
-    hour of published depth, its last price, and since when each route has given the same book."""
+    hour of published depth, its last price, and since when each route has given the same book; and since when, and for
+    how many ticks, the public route has given no book at all (``unchecked``)."""
 
     def __init__(self, temple, state: dict, max_age_s: float) -> None:
         self.temple, self.state, self.max_age_s = temple, state if isinstance(state, dict) else {}, max_age_s
@@ -123,6 +125,8 @@ class Routes:
         self.fails: dict[str, Exception] = {}  # market -> what went wrong in here, not on either route
         self.published = 0
         self.compared = 0  # of those, the keyed books that a usable public one was held against
+        self.asked = self.given = 0  # how often the public route was asked for a book, and gave a usable one
+        self.public_error = None  # its last refusal
         self.keyed_error = None if temple.has_key else "no account key"
         self.keyed_said = self.keyed_error  # the last refusal in Temple's own words, for the owner when no route is left
         self._refused = self._failed = 0
@@ -175,15 +179,17 @@ class Routes:
         wait, self._next_public = self._next_public - time.monotonic(), max(self._next_public, time.monotonic()) + PACE_S
         if wait > 0:
             await asyncio.sleep(wait)
+        self.asked += 1
         try:
             book = await asyncio.wait_for(self.temple.public_order_book(symbol), PUBLIC_GET_S)
             self._failed = 0
-            return book
         except Exception as exc:  # noqa: BLE001
-            why = _reason(exc)
+            why = self.public_error = _reason(exc)
             self._failed += GIVE_UP if "429" in why else 1  # refused for asking too often: at once no more
             self.notes.append(f"public book {symbol}: {why}")
             return None
+        self.given += self._usable(book)
+        return book
 
     # --- one market ---
 
@@ -352,11 +358,29 @@ class Routes:
             facts = {k: round(statistics.median(x[k] for x in mine)) for k in ("now", "was")}
         guards._say("temple", "route", names=sorted(self.off), why=why, whole=len(self.off) == self.published, **facts)
 
+    def unchecked(self, guards) -> None:
+        """The public route gave no usable book for an hour, at every tick of it: our key's books are then held against
+        nothing, as before 31 Dec 2026, and a wrong one would show. A finding for the owner (watchdog.py). A failure of our
+        own is none of the route's (``compare``), and neither starts this count nor ends it."""
+        was = self.state.pop("unchecked", None)
+        since, n = was if isinstance(was, list) and [type(x) for x in was] == [int, int] else (self.now, 0)
+        if self.given:
+            n = 0
+        elif self.asked and not self.fails:
+            n += 1
+        if n:
+            self.state["unchecked"] = [since, n]
+        # an hour, and not one that the collector itself stood still for; with no book of ours published there is nothing to hold
+        if self.published and self.now - since >= HOUR_S and n > MIN_READINGS:
+            guards._say("temple", "unchecked", since=since, **({"error": self.public_error} if self.public_error else {}))
+
     def end(self, guards, log, write) -> None:
         """The tick's last words: its findings (guards.py), the log's lines, and ``write(state)``. What failed in here is a
-        finding of its own, ``compare``, which the owner is told of and the site is not (gaps.SAID does not hold it)."""
+        finding of its own, ``compare``. The owner is told of that one and of ``unchecked``, and the site says nothing of
+        either (gaps.SAID does not hold them): its figures are what our key gives, as before there were two routes."""
         try:
             self.said(guards)
+            self.unchecked(guards)
             for note in self.notes:
                 log.info("temple by two routes: %s", note)
             write(self.state)
