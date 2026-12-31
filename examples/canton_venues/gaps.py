@@ -54,6 +54,11 @@ def _usd(x: float) -> str:
     return f"${x / 1e9:.1f}B" if x >= 999_500_000 else f"${x / 1e6:.1f}M" if x >= 999_500 else f"${x / 1e3:.0f}K" if x >= 1000 else "under $1K"
 
 
+def rate_words(x: float) -> str:
+    """A rate or a fee as a percent, in four figures and without the zeros at its end: "0.125%", "0.00125%", "0%"."""
+    return f"{float(f'{x * 100:.4g}'):.6f}".rstrip("0").rstrip(".") + "%" if x else "0%"
+
+
 def base(symbol: str) -> str:
     """"CBTC-USDCX", "CBTC/USDC", "CBTC:USD" -> "CBTC"."""
     return re.split(r"[-/:]", symbol)[0].upper()
@@ -211,9 +216,16 @@ def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
                                  f"{'is' if len(lost) == 1 else 'are'} left out, with no good fee read before" if lost else "") + ".",
                               x.get("names") or ()) | ({} if lost else {"doubt": True}))
         elif kind == "funding":
+            over = [_market(s) for s in x["over"]] if "over" in x else names
+            said = [f"since {at} the funding rate it states for {listed(over)} is over 4% an hour, which cannot be right"] if over else []
+            if step := x.get("step"):
+                rest = len(names) - len(over) - 1
+                said.append(f"since {at} the funding rate it states for {_market(step['name'])}{f' and {rest} more' if rest else ''} is far "
+                            f"from the last one before it ({rate_words(step['now'])} an hour, {rate_words(step['was'])} before), which we "
+                            "could not confirm")
             out.append(_entry(v, name, "funding", PERPS, x["since"], f"{name}'s funding rate on {listed(names, 2)}",
-                              f"{name}: since {at} the funding rate it states for {listed(names)} is over 4% an hour, which cannot "
-                              "be right, so it is shown as unknown.", x.get("names") or ()))
+                              f"{name}: {'; '.join(said)}, so {'they are' if len(names) > 1 else 'it is'} shown as unknown.",
+                              [s.split(" ")[-1] for s in x.get("names") or ()]))  # "V2 BTC-USDCx" bears on BTC
         elif kind == "pool":
             n = len(names)
             out.append(_entry(v, name, "pools_odd", ["prices"], x["since"], f"{name}'s {listed(names, 2)}",

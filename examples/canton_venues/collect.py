@@ -1833,7 +1833,7 @@ class Collector:
             if self._off_market(name, mk.symbol, k, book.mid_price * worth[q]):
                 errors.append(f"{mk.symbol}: unchanged for over {feed_watch.QUIET_S // 60} min and off the other venues' price")
                 continue
-            fee = self.guards.fee(name, mk.symbol, mk.symbol, fees.get(mk.symbol, m.BOOK_TAKER_FEE[name]))
+            fee = self.guards.fee(name, mk.symbol, mk.symbol, fees.get(mk.symbol, m.BOOK_TAKER_FEE[name]), mk.symbol in fees)
             if fee is None:
                 fee = m.BOOK_TAKER_FEE[name]
             depth = self._depth_backed(name, mk.symbol, book, k, q, book.mid_price, worth[q])
@@ -2018,10 +2018,12 @@ class Collector:
                 if version is not None:
                     rows[-1]["version"] = version
         rows += await self._canborsa_perps(spot)
-        for x in rows:  # a rate no exchange charges is a change of units, not a rate
-            if x["funding_rate_1h"] is not None and abs(x["funding_rate_1h"]) > guards.FUNDING_MAX_1H:
-                self.guards.funding(x["venue"], x["symbol"], x["funding_rate_1h"])
-                x["funding_rate"] = x["funding_rate_1h"] = None
+        # a rate no exchange charges, or far from the market's own last one, is a change of units, not a rate
+        for venue, part in sorted({(x["venue"], x.get("version") or "") for x in rows}):
+            mine = {_perp_market(x): x for x in rows if (x["venue"], x.get("version") or "") == (venue, part) and x["funding_rate_1h"] is not None}
+            for k in self.guards.funding(venue, {k: x["funding_rate_1h"] for k, x in mine.items()}, part):
+                mine[k]["funding_reported_1h"] = mine[k]["funding_rate_1h"]  # as turnover_reported_usd: only while it is held
+                mine[k]["funding_rate"] = mine[k]["funding_rate_1h"] = None
         return sorted(rows, key=lambda x: -(x["turnover_24h_usd"] or 0))
 
     async def _canborsa_perps(self, spot) -> list[dict]:
@@ -3087,6 +3089,8 @@ class Collector:
         self.odd = self.guards.end()
         if self.odd:
             summary["odd"] = self.odd  # what a venue answered that cannot be so (guards.py; the watchdog tells the owner)
+        if changed := self.guards.fee_changes():  # taken at once, and told to the owner (watchdog.py)
+            summary["fee_changes"] = changed
         if self.guards.state["ended"]:  # volumes that were in doubt in the last two days, and how it ended
             summary["volume_doubts_ended"] = self.guards.state["ended"]
         self.seen_at = {t["key"]: {v: (float(x["price_usd"]), float(x.get("depth_1pct_usd") or 0)) for v, x in t["venues"].items()

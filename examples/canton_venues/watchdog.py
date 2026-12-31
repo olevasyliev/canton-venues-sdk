@@ -46,6 +46,9 @@ reminders. Each is switched off by its env var set to 0 (``BOX``):
 Since 2026-12-31 a venue's 24h volume in doubt (guards.py) is an incident of its own (``doubts``): one message when it
 has stood for ``ODD_S``, one a day while it lasts, one when it ends and how. Told once it used to end by itself.
 
+A trading fee that a venue changed inside what a fee can be is taken by the site at once and told here once a change
+(``fees``, from 2026-12-31): the site cannot tell a new price list from a slip, and either is in every price after fees.
+
 Since 2026-12-02 every run ends by stamping its time in ``api/v1/alive.json`` (``ALIVE``). The outside check
 (outside_check.py, on GitHub's machines every 30 min) reads it: while it is fresh the box speaks for itself;
 when it goes old the box, or this watchdog, can no longer tell anyone, and the outside check tells the owner.
@@ -175,13 +178,22 @@ def troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[f
         return {"unreadable": (now_s, f"The snapshot could not be read: {html.escape(type(exc).__name__)}.")}
 
 
+def _funding_said(x: dict, names: str) -> str:
+    if not (step := x.get("step")):
+        return f"it states a funding rate of {x['stated']:.1%} an hour on {names}. Shown as unknown"
+    also = f", and one of over 4% on {html.escape(', '.join(x['over'][:4]))}" if x.get("over") else ""
+    return (f"its funding rate went from {gaps.rate_words(step['was'])} to {gaps.rate_words(step['now'])} an hour on "
+            f"{html.escape(step['name'])} between two readings{also} (in all: {names}). That reads as a change of units. Shown as unknown "
+            "until it is back near the last rate we took, or within a day of falling under 0.05% an hour")
+
+
 def _odd_line(x: dict) -> str:
     name, names = _name(x["venue"]), html.escape(", ".join((x.get("names") or [])[:4]))
     what = {
         "fee": lambda: f"it states a fee of {x['stated']:.4%} on {names}, which cannot be right. The last good fee is used",
         "reserves": lambda: f"the reserves of {x['n']} of its {x['of']} pools all moved at once by {x['times']:,.3g} times. "
                             "The site leaves the venue out",
-        "funding": lambda: f"it states a funding rate of {x['stated']:.1%} an hour on {names}. Shown as unknown",
+        "funding": lambda: _funding_said(x, names),
         "pool": lambda: f"the price of {names} jumped over three times and no other market agrees. Left out",
         "list": lambda: f"{x['gone']} of its {x['of']} markets are gone from its list ({names}). It may have moved them "
                         "to a route we do not read",
@@ -319,11 +331,34 @@ def doubts(summary: dict, state: dict, now_s: float) -> tuple[list[str], dict]:
     return out, held
 
 
+def fees(summary: dict, state: dict, now_s: float) -> tuple[list[str], dict]:
+    """One message a venue about the fees it changed (summary.json ``fee_changes``), each change once, and what was told."""
+    told = {k: t for k, t in state.items() if now_s - t < DOUBT_KEEP_S}
+    new: dict[str, list[dict]] = {}
+    for x in summary.get("fee_changes") or []:
+        key = f"{x['venue']}:{x['name']}:{x['now']}:{x['t']}"
+        if key not in told:
+            new.setdefault(x["venue"], []).append(x)
+            told[key] = now_s
+    out = []
+    for v, xs in sorted(new.items()):
+        steps: dict[tuple, list[str]] = {}
+        for x in xs:
+            steps.setdefault((x["was"], x["now"]), []).append(gaps._market(x["name"]))
+        lines = [f"{gaps.rate_words(was)} is now {gaps.rate_words(fee)} on {len(ms)} market{'' if len(ms) == 1 else 's'}: {gaps.listed(sorted(ms), 6)}."
+                 for (was, fee), ms in sorted(steps.items(), key=lambda s: -len(s[1]))]
+        out.append("\n".join([
+            f"<b>{_name(v)} changed its trading fee</b>, {_when(min(x['t'] for x in xs))}", *(html.escape(x, quote=False) for x in lines),
+            "The site took it at once: every price after fees there has the new fee in it.",
+            f"What to do: check the fee on {_name(v)}'s own site. If it says the same, nothing. If it does not, open a Canton session."]))
+    return out, told
+
+
 def check(summary: dict | None, state: dict, now: datetime,
           fetch_error: str | None = None) -> tuple[str | None, dict]:
     """The message to send (None for none) and the state to keep."""
-    told = state.get("doubts") or {}
-    text, new = _check_site(summary, {k: v for k, v in state.items() if k != "doubts"}, now, fetch_error)
+    told, fees_told = state.get("doubts") or {}, state.get("fees") or {}
+    text, new = _check_site(summary, {k: v for k, v in state.items() if k not in ("doubts", "fees")}, now, fetch_error)
     t = (summary or {}).get("t")
     if t is not None and now.timestamp() - t <= STALE_S:
         try:
@@ -331,7 +366,12 @@ def check(summary: dict | None, state: dict, now: datetime,
             text = "\n\n".join([*([text] if text else []), *more]) or None
         except Exception as exc:  # noqa: BLE001 - as ``troubles``: a summary of the wrong shape is no crash
             log.warning("volumes in doubt could not be read: %s", type(exc).__name__)
-    return text, new | ({"doubts": told} if told else {})
+        try:
+            more, fees_told = fees(summary, fees_told, now.timestamp())
+            text = "\n\n".join([*([text] if text else []), *more]) or None
+        except Exception as exc:  # noqa: BLE001
+            log.warning("changed fees could not be read: %s", type(exc).__name__)
+    return text, new | ({"doubts": told} if told else {}) | ({"fees": fees_told} if fees_told else {})
 
 
 def _check_site(summary: dict | None, state: dict, now: datetime,

@@ -140,7 +140,7 @@ def test_how_long_one_book_has_stood():
 # --- who hears it ---
 
 def test_the_owner_hears_it_after_three_readings_with_something_to_do():
-    found = _run([lambda x: x.funding("ekiden", "BTC-USD", 0.3), lambda x: x.funding("ekiden", "BTC-USD", 0.3)])[1]
+    found = _run([lambda x: x.funding("ekiden", {"BTC-USD": 0.3}), lambda x: x.funding("ekiden", {"BTC-USD": 0.3})])[1]
     summary = {"t": T0 + 600, "status": "ok", "odd": found}
     assert not watchdog._troubles(summary, T0 + 600, False)
     line = watchdog._troubles(summary, T0 + 601, False)["odd:ekiden:funding"][1]

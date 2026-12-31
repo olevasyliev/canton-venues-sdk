@@ -12,13 +12,15 @@ the owner. The figures the venue states are never made up for:
   then the venue (or the market) is out. It ends on a condition and never on a date: a second route of the venue's
   own gives the same figure, the figure comes back, or the owner accepts it (``accept``). See ``Guards.volume``.
 - ``fee``: outside 0 to 1%, or ``FEE_STEP`` times the last one. The last good fee stands, and that is said; a pool
-  never seen with a good one is left out.
+  never seen with a good one is left out. Any other change is taken at once, and the owner is told of it
+  (``fee_changes``): Kora's 2.5 bp to 25 bp, or a pool's 0.3% to nothing, went into every price in silence (31 Dec 2026).
 - ``reserves``: over half of a venue's pools with both sides over ``STEP`` times larger (or smaller) than at the last
   good read: other units, so the venue is left out. One CC pool whose own price moved over ``STEP`` times: that pool is
   left out until its price is back, or the token's other markets agree with it, or for an hour if it has none.
 - ``listed``: over a fifth of the pools or markets a venue listed in the last 24 hours, two at least, gone from
   its list: said for the day.
-- ``funding``: over 4% an hour: shown as unknown.
+- ``funding``: a perps market's rate over 4% an hour; ``FUNDING_STEP`` times its last one and past any rate we have seen
+  there; or over half of a venue's rates moved that far at one reading, which is a change of units: shown as unknown.
 - ``levels``: a venue's books at under a third of their usual number of levels: its prices stand, its depth is
   said to read low.
 
@@ -67,7 +69,15 @@ MIN_POOL_USD = 500       # a pool of a few dollars moves its own price three tim
 AGREE = 0.10
 ALONE_S = 3600
 GONE_SHARE = 0.2
+FEE_SETTLES_S = 600      # a fee that changed and is back within this was never a change to tell of
 FUNDING_MAX_1H = 0.04    # 4% an hour, past any exchange's cap
+# A rate written as a percent is 100 times over and still under 4% an hour (0.00125% to 0.125%, review case b3b). Under
+# FUNDING_USUAL_1H a single rate is taken whatever it was before: rates cross zero and leave it by any number of times
+# (Ekiden's HYPE went from -0.0013% to -0.027% an hour in ten minutes on 31 Dec 2026, and that is real: its own
+# history, read 31 Dec 2026, has no more than that for HYPE and CC over ten days, nor has Canborsa's list that day).
+FUNDING_STEP = 10
+FUNDING_USUAL_1H = 0.0005  # 0.05% an hour
+FUNDING_NONE_1H = 1e-6     # under this a rate is near zero, and "times" says nothing
 
 
 def _times(a: float, b: float) -> float:
@@ -82,8 +92,9 @@ class Guards:
 
     def __init__(self, state: dict | None) -> None:
         self.state = state if isinstance(state, dict) else {}
-        for k in ("volume", "fee", "reserves", "lists", "levels", "since"):
+        for k in ("volume", "fee", "funding", "reserves", "lists", "levels", "since"):
             self.state.setdefault(k, {})
+        self.state.setdefault("fee_changes", [])
         self.state.setdefault("ended", [])
         self.found: list[dict] = []
         self._read: dict[str, dict] = {}  # each venue's volume as read this tick
@@ -92,7 +103,8 @@ class Guards:
     def begin(self, now: int) -> None:
         self.now, self.found, self._before = int(now), [], dict(self.state["since"])
         self._read = {}
-        self.state["ended"] = [x for x in self.state["ended"] if self.now - x["t"] < ENDED_S]
+        for k in ("ended", "fee_changes"):
+            self.state[k] = [x for x in self.state[k] if self.now - x["t"] < ENDED_S]
 
     def end(self) -> list[dict]:
         """This tick's findings; what was not found again starts anew the next time."""
@@ -351,23 +363,75 @@ class Guards:
 
     # --- fees ---
 
-    def fee(self, venue: str, market: str, name: str, fee: Decimal | None) -> Decimal | None:
-        """The fee to use: the one stated, or the last good one (None when there is none)."""
+    def fee(self, venue: str, market: str, name: str, fee: Decimal | None, stated: bool = True) -> Decimal | None:
+        """The fee to use: the one stated, or the last good one (None when there is none). ``stated``: False for our own
+        stand-in where the venue gives none, which is no change of the venue's."""
         if fee is None:
             return None
         key = f"{venue}:{market}"
         last = Decimal(self.state["fee"][key]) if key in self.state["fee"] else None
         if 0 <= fee <= FEE_MAX and not (last and fee and _times(float(fee), float(last)) >= FEE_STEP):
-            self.state["fee"][key] = str(fee)
+            if stated:
+                if last is not None and fee != last:
+                    self._fee_changed(venue, key, name, last, fee)
+                self.state["fee"][key] = str(fee)
             return fee
         x = self._say(venue, "fee", names=[name], stated=float(fee), held=float(last) if last is not None else None)
         if last is None:
             x["out"] = sorted({*x.get("out", ()), name})
         return last
 
-    def funding(self, venue: str, market: str, rate_1h: float) -> None:
-        """A perps funding rate over ``FUNDING_MAX_1H``: shown as unknown (the collector leaves it out)."""
-        self._say(venue, "funding", names=[market], stated=rate_1h)
+    def _fee_changed(self, venue: str, key: str, name: str, was: Decimal, fee: Decimal) -> None:
+        changes = self.state["fee_changes"]
+        last = next((x for x in reversed(changes) if x["key"] == key), None)
+        if last and self.now - last["t"] < FEE_SETTLES_S:  # one change still on its way, or a slip that is over
+            last["now"] = float(fee)
+            if last["now"] == last["was"]:
+                changes.remove(last)
+            return
+        changes.append({"venue": venue, "key": key, "name": name, "was": float(was), "now": float(fee), "t": self.now})
+
+    def fee_changes(self) -> list[dict]:
+        """The fees that changed in the last two days and stayed so, for the watchdog to tell once each."""
+        return [{k: v for k, v in x.items() if k != "key"} for x in self.state["fee_changes"] if self.now - x["t"] >= FEE_SETTLES_S]
+
+    # --- perps' funding ---
+
+    def funding(self, venue: str, rates: dict[str, float], part: str = "") -> set[str]:
+        """``rates``: market -> its funding rate an hour, one venue's (``part``: one of its exchanges, read apart). Returns
+        the markets whose rate is to be shown as unknown. Each is held against the last rate of its own that was taken, and
+        while one is held that stays the last one. It ends when the rate is back near it or, for a rate that alone moved,
+        under ``FUNDING_USUAL_1H``; a whole venue's move that leaves every rate under that ends after a day as well: such
+        rates can be real, and the last ones would never come back. A market's first reading has nothing to be held against."""
+        held = self.state["funding"].setdefault(f"{venue}:{part}" if part else venue, {})
+        for k in [k for k, (_, _, seen) in held.items() if self.now - seen >= DAY]:
+            del held[k]  # not read for a day: no start of a step
+        last = {k: held[k][0] for k in rates if k in held}
+        both = [k for k in last if rates[k] and abs(last[k]) >= FUNDING_NONE_1H]
+        up = sum(abs(rates[k]) >= FUNDING_STEP * abs(last[k]) for k in both)
+        down = sum(abs(last[k]) >= FUNDING_STEP * abs(rates[k]) for k in both)
+        units = len(both) >= 3 and max(up, down) * 2 > len(both)
+        if units and all(abs(x) <= FUNDING_USUAL_1H for x in rates.values()):
+            units = any(self.now - held[k][1] < DAY for k in both)
+        over, steps = [], []
+        for k, x in rates.items():
+            was = last.get(k)
+            if abs(x) > FUNDING_MAX_1H:
+                over.append(k)
+            elif was is not None and (units and x or abs(x) > FUNDING_USUAL_1H and abs(x) >= FUNDING_STEP * max(abs(was), FUNDING_NONE_1H)):
+                steps.append(k)
+            else:
+                held[k] = [x, self.now, self.now]  # the rate, when it was taken, when the market was last read
+                continue
+            if was is not None:
+                held[k][2] = self.now
+        if out := over + steps:
+            said = self._say(venue, "funding", names=sorted(out))
+            said["stated"] = max(abs(said.get("stated") or 0), *(abs(rates[k]) for k in out))
+            said["over"] = sorted({*said.get("over", ()), *over})
+            if steps and abs(rates[k := max(steps, key=lambda k: abs(rates[k]))]) > abs((said.get("step") or {}).get("now") or 0):
+                said["step"] = {"name": k, "was": last[k], "now": rates[k]}  # the largest, to say how far
+        return set(out)
 
     # --- pools' reserves ---
 

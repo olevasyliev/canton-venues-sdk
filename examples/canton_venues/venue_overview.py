@@ -966,8 +966,8 @@ def _funding_text(x: dict) -> str:
     """A perp's funding rate for its own period, with the same rate scaled to one hour where the period is
     not an hour ("+0.0002% per 10 min (+0.0013% an hour)")."""
     fr, every, fh = x.get("funding_rate"), x.get("funding_interval_s"), x.get("funding_rate_1h")
-    if fr is None:
-        return '<span class="none">not published</span>'
+    if fr is None:  # held by guards.py is not the same as never published
+        return f'<span class="none">{"not published" if x.get("funding_reported_1h") is None else NOT_CONFIRMED}</span>'
     per = ("an hour" if every == 3600 else f"per {every // 60} min" if every and every % 60 == 0 and every < 3600
            else f"per {every / 3600:g} h" if every else "per period")
     hour = f' <span class="muted">({e(signed(fh * 100, 4))}% an hour)</span>' if fh is not None and every != 3600 else ""
@@ -992,7 +992,7 @@ def perp_card(x: dict, ctx: dict, tok: dict) -> str:
     basis = x.get("basis")
     basis_dd = (f'<dd><span class="{"gq" if abs(basis) < 0.001 else "gup" if basis > 0 else "gdn"}">'
                 f'{e(signed(basis * 100, 2))}%</span></dd>' if basis is not None else none("no outside price"))
-    fund = none("not published") if x.get("funding_rate") is None else f"<dd>{_funding_text(x)}</dd>"
+    fund = f"<dd>{_funding_text(x)}</dd>"
     spread = (f"<dd>{e(bp(x['spread_bps'], 2))}</dd>" if x.get("spread_bps") is not None else none("one-sided"))
     depth = (f"<dd>{e(money(x['depth_1pct_usd']))}</dd>" if x.get("depth_1pct_usd") is not None
              else none("top of book only"))
