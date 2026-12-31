@@ -16,7 +16,8 @@ the owner. The figures the venue states are never made up for:
   (``fee_changes``): Kora's 2.5 bp to 25 bp, or a pool's 0.3% to nothing, went into every price in silence (31 Dec 2026).
 - ``reserves``: over half of a venue's pools with both sides over ``STEP`` times larger (or smaller) than at the last
   good read: other units, so the venue is left out. One CC pool whose own price moved over ``STEP`` times: that pool is
-  left out until its price is back, or the token's other markets agree with it, or for an hour if it has none.
+  left out until its price is back, or the token's other markets agree with it, or for an hour if it has none. One
+  pool whose size moved over ``SIZE_STEP`` times (31 Dec 2026): left out until it is back, or has stood for an hour.
 - ``listed``: over a fifth of the pools or markets a venue listed in the last 24 hours, two at least, gone from
   its list: said for the day.
 - ``funding``: a perps market's rate over 4% an hour; ``FUNDING_STEP`` times its last one and past any rate we have seen
@@ -78,6 +79,12 @@ FUNDING_MAX_1H = 0.04    # 4% an hour, past any exchange's cap
 FUNDING_STEP = 10
 FUNDING_USUAL_1H = 0.0005  # 0.05% an hour
 FUNDING_NONE_1H = 1e-6     # under this a rate is near zero, and "times" says nothing
+# The limits of 31 Dec 2026, each by ``replay`` over our five-minute archive of 27 Oct to 30 Dec 2026 (18,498 readings)
+# Trading never moves the root of a pool's two reserves multiplied; a deposit or a withdrawal does. At 3 times 28 real
+# ones would have been left out for an hour, Tradecraft's largest pool among them; between 5.3 and 10 times there is
+# none, and other units come in tens
+SIZE_STEP = 8.0
+SIZE_MIN_USD = 1000      # the site's own floor for a pool
 
 
 def _times(a: float, b: float) -> float:
@@ -92,7 +99,7 @@ class Guards:
 
     def __init__(self, state: dict | None) -> None:
         self.state = state if isinstance(state, dict) else {}
-        for k in ("volume", "fee", "funding", "reserves", "lists", "levels", "since"):
+        for k in ("volume", "fee", "funding", "reserves", "lists", "levels", "since", "size"):
             self.state.setdefault(k, {})
         self.state.setdefault("fee_changes", [])
         self.state.setdefault("ended", [])
@@ -119,6 +126,10 @@ class Guards:
             for k in ("of", "gone"):
                 if k in facts:
                     have[k] = have.get(k, 0) + facts[k]
+            for k, v in facts.items():
+                if isinstance(v, dict):  # what is said of each name
+                    have[k] = {**have.get(k, {}), **v}
+            have["since"] = min(have["since"], int(since or have["since"]))
             return have
         x = {"venue": venue, "kind": kind, "since": int(since or self._before.get(key) or self.now), **facts}
         self.found.append(x)
@@ -435,9 +446,11 @@ class Guards:
 
     # --- pools' reserves ---
 
-    def reserves(self, venue: str, pools: dict[str, tuple], cc_usd: float, elsewhere) -> tuple[bool, set[str]]:
+    def reserves(self, venue: str, pools: dict[str, tuple], cc_usd: float, elsewhere,
+                 worth: dict[str, float] | None = None) -> tuple[bool, set[str]]:
         """``pools``: id -> (name, one side, the other, the token against CC or None for a pool of two others),
         CC's side first where there is one. ``elsewhere(token)``: the token's price in dollars last tick, or None.
+        ``worth``: what a pool without CC holds in dollars, where we can price it.
         Returns (whether the venue's reserves can be used, the ids to leave out)."""
         held = self.state["reserves"].setdefault(venue, {})
         pools = {i: (n, float(a), float(b), token) for i, (n, a, b, token) in pools.items()}
@@ -451,9 +464,12 @@ class Guards:
         if common >= 3 and len(both) * 2 > common:
             self._say(venue, "reserves", times=statistics.median(both), n=len(both), of=common)
             return False, set()
-        out = set()
+        out = self._sizes(venue, {i: (n, a, b, 2 * a * cc_usd if token else (worth or {}).get(i)) for i, (n, a, b, token) in pools.items()
+                                  if not token or i not in held or _times(a * held[i][1], b * held[i][0]) <= STEP})
         for i, (name, a, b, token) in pools.items():
             was = held.get(i)
+            if i in out:
+                continue
             if token and was and min(a, b, *was[:2]) > 0 and max(a, was[0]) * cc_usd >= MIN_POOL_USD:
                 px, had = a / b, was[0] / was[1]
                 if _times(px, had) > STEP:
@@ -467,6 +483,38 @@ class Guards:
                         continue
             held[i] = [a, b]
         return True, out
+
+    def _sizes(self, venue: str, pools: dict[str, tuple], part: str = "") -> set[str]:
+        """``pools``: id -> (name, one side, the other, dollars or None): those whose size cannot be taken yet. Cases m1
+        to m3 of 30 Dec 2026: one pool of 37 with both reserves 1,000 times over made a venue of $2.5M one of $57.8M,
+        with nothing said. The pool's price is right in it, so nothing else here sees it."""
+        held = self.state["size"].setdefault(f"{venue}:{part}" if part else venue, {})
+        odd = {}
+        for i, (name, a, b, usd) in pools.items():
+            size, was = (a * b) ** 0.5, held.get(i)
+            if size <= 0 or usd is None:  # drained, or of two tokens we cannot price: in no dollar figure
+                continue
+            if was and self.now - was["t"] <= DAY:
+                times = size / was["size"]
+                if _times(size, was["size"]) >= SIZE_STEP and usd / times >= SIZE_MIN_USD:  # what it held before
+                    if "since" not in was or _times(size, was["odd"]) > STEP:  # moved on again: its hour starts anew
+                        was.update(since=self.now, odd=size)
+                    if self.now - was["since"] < ALONE_S:
+                        was["t"] = self.now
+                        odd[i] = (name, times, was["since"])
+                        continue
+            held[i] = {"size": size, "t": self.now}
+        for i in [i for i, x in held.items() if self.now - x["t"] > DAY]:
+            del held[i]
+        if odd:
+            self._say(venue, "size", min(x[2] for x in odd.values()), names=sorted({x[0] for x in odd.values()}),
+                      times={x[0]: x[1] for x in odd.values()})
+        return set(odd)
+
+    def sizes(self, venue: str, pools: dict[str, tuple], part: str) -> set[str]:
+        """The same for pools read apart from ``reserves`` (Tradecraft's V7, whose reserves are not two numbers):
+        id -> (name, dollars held or None)."""
+        return self._sizes(venue, {i: (n, usd or 0.0, usd or 0.0, usd) for i, (n, usd) in pools.items()}, part)
 
     # --- a venue's list of pools or markets ---
 

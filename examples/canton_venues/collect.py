@@ -770,6 +770,11 @@ class Collector:
         # this tick's order books that gave no usable prices (no answer, crossed, stamped long ago), by venue:
         # each was only logged, and its venue read as whole (gaps.py, 29 Dec 2026)
         self.books_unread: dict[str, list[str]] = {}
+        # this tick's order books by venue and token, one row each (``_judge_prices``); what each pool holds in
+        # dollars, by venue and the venue's own id of it (``_weigh_lists``)
+        self.infos: dict[str, dict[str, list[dict]]] = {}
+        self.cc_near: dict[str, dict[str, float]] = {}  # and CC's own books, venue -> {market: dollars within 1%}
+        self.pool_usd: dict[str, dict[str, tuple]] = {}
         self.not_read: list[dict] = []  # what this tick's figures leave out (gaps.build)
 
     async def start(self) -> None:
@@ -994,8 +999,11 @@ class Collector:
                     else (pid, f"{a}/{b}", p.reserve_a, p.reserve_b, m.key(b) if a == CC else None))
         seen = [(p, *view(p)) for p in pools]
         self.guards.listed(venue, {i: n for _, i, n, *_ in seen})
-        good, out = self.guards.reserves(venue, {i: (n, a, b, t) for _, i, n, a, b, t in seen}, float(self.guards.state.get("cc_usd") or 0),
-                                         lambda t: self._price_beside(t, venue))
+        cc = float(self.guards.state.get("cc_usd") or 0)
+        worth = {i: 2 * float(a) * cc if t else self._held_usd(*n.split("/", 1), a, b) for _, i, n, a, b, t in seen}
+        self.pool_usd[venue] = {i: (n, worth[i]) for _, i, n, *_ in seen}
+        good, out = self.guards.reserves(venue, {i: (n, a, b, t) for _, i, n, a, b, t in seen}, cc,
+                                         lambda t: self._price_beside(t, venue), worth)
         if not good:
             raise ValueError("its pools' reserves all changed at once by the same large step: other units, not trading")
         kept = []
@@ -1005,6 +1013,14 @@ class Collector:
                 continue
             kept.append(p if fee == stated else guards.with_fee(p, fee) if venue == "tradecraft" else dataclasses.replace(p, fee=fee))
         return kept
+
+    def _held_usd(self, a: str, b: str, ra, rb) -> float | None:
+        """What a pool of ``ra`` of token ``a`` and ``rb`` of ``b`` holds, at the prices of the last tick (as ``_other_tvl``):
+        both sides, or twice the one we can price; None when neither has a price."""
+        cc = self.guards.state.get("cc_usd")
+        px = [cc if m.key(k) == CC else 1.0 if m.key(k) == USDCX else self._price_beside(m.key(k), "") for k in (a, b)]
+        sides = [float(x) * p for x, p in zip((ra, rb), px, strict=True) if p]
+        return sum(sides) if len(sides) == 2 else 2 * sides[0] if sides else None
 
     def _price_beside(self, token: str, venue: str) -> float | None:
         """``token``'s price in dollars on every venue but ``venue``, by their depth, at the last tick; None with under
@@ -2536,10 +2552,13 @@ class Collector:
             if s := symbol_of.get((i.admin, i.id)) or names.get((i.admin, i.id)):
                 return s, True
             return i.id, m.key(i.id) not in taken
-        for p in self.tc_v7:
-            (a, known_a), (b, known_b) = name(p.a), name(p.b)
+        v7 = [(p, *name(p.a), *name(p.b)) for p in self.tc_v7]
+        self.pool_usd["tradecraft:v7"] = {p.pool_id: (f"{a}/{b}{venue_history.V7_TAG}", self._held_usd(a, b, *p.holdings))
+                                          for p, a, _, b, _ in v7}
+        out = self.guards.sizes("tradecraft", self.pool_usd["tradecraft:v7"], "v7")
+        for p, a, known_a, b, known_b in v7:
             ra, rb = m.cl_reserves(p)
-            if ra > 0 and rb > 0:
+            if ra > 0 and rb > 0 and p.pool_id not in out:
                 self._other("tradecraft", a, b, ra, rb, None, named=known_a and known_b, fee=p.fee, pool_id=p.pool_id, cl=p)
 
     async def _reserve_venues(self, books, cx_states) -> None:
@@ -2571,13 +2590,13 @@ class Collector:
                 pools, got = await _within(read(), READ_S, venue)
                 # a feed frozen at its source is a failed read: its pools leave every price and table
                 self._feed_fresh(venue, src)
-                pools = self._guarded(venue, pools)
+                every, pools = pools, self._guarded(venue, pools)
                 if venue == "poolparty":  # a pool whose volume will not parse keeps its last good one
                     vols, _ = self._volume_seen("pp", got, list(got))
                     self.slow["pp_volume"] = vols
                 self.fresh[venue] = int(time.time())
                 if venue in POOL_VOLUME:
-                    await self._pool_volumes(venue, src, pools)
+                    await self._pool_volumes(venue, src, every)  # one left out for its reserves traded what it says
             except Exception as exc:  # noqa: BLE001
                 self._drop(venue, exc)
                 continue
@@ -2898,6 +2917,7 @@ class Collector:
         self._pair_fees(now)
         self.stale_feeds, self.pairs_failed, self.sections_failed, self.connect_failed = {}, [], [], set()
         self.books_unread, self.book_states = {}, {}
+        self.infos, self.pool_usd, self.cc_near = {}, {}, {}
         self.guards.begin(now)
         self.counted = {}
         # A core venue that does not answer is left out of this tick: none of its prices are shown (an

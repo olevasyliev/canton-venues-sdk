@@ -78,7 +78,8 @@ def test_reserves_in_other_units_leave_the_venue_out():
 
 
 def test_one_provider_adding_a_lot_is_no_change_of_units():
-    got, found = _reserves(lambda i, p: (p[0], p[1] * 10, p[2] * 10, p[3]) if i == "p0" else p)
+    # five times over: past eight, one pool's size is held for an hour (test_prices_pools_lists_2026_12_31.py)
+    got, found = _reserves(lambda i, p: (p[0], p[1] * 5, p[2] * 5, p[3]) if i == "p0" else p)
     assert got[1] == (True, set()) and not found[1]
 
 
