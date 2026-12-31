@@ -1415,6 +1415,18 @@ def test_a_book_venues_overview(tmp_path):
     assert "anyone can check them" in ov and "cannot be checked" not in ov  # its public route gives the same books (30 Dec 2026)
 
 
+def test_temples_page_says_of_its_books_what_its_row_says_this_tick(tmp_path):
+    """The page is built from the files: what was held against the public route reaches it in the row's own note (31 Dec 2026)."""
+    pytest.importorskip("PIL")
+    for how, says in (("account key", "account key. Temple also gives its books"),
+                      ("account key, some held against its public route", "account key, and some of them were held at this reading"),
+                      ("account key, held against its public route", "account key and held at this reading against the same books")):
+        d = ov_data()
+        next(x for x in d["venues"]["venues"] if x["id"] == "temple")["note"] = f"Order books from Temple's API ({how}); settled volume per market."
+        page = _ov_build(tmp_path, d)["temple"]
+        assert f"Books are read with our Temple {says}" in _section(page) and f"Order books from Temple&#x27;s API ({how})." in page
+
+
 def test_a_cross_book_not_read_is_listed_as_not_read_and_its_depth_called_low(tmp_path):
     pytest.importorskip("PIL")
     ov = _section(_ov_build(tmp_path)["rocky"])

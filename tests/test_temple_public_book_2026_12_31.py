@@ -447,19 +447,51 @@ def test_a_route_finding_reaches_the_reader_through_the_guards():
 
 # --- what the page says -----------------------------------------------------------------------------------------
 
+KEY, HELD = "account key", "held against its public route"
+
+
+@pytest.mark.parametrize(("keyed", "public", "breaks", "row", "page"), [
+    (None, None, None, f"({KEY}, {HELD})", "account key and held at this reading against the same books Temple gives "),
+    (None, lambda b, n: VenueRequestError("HTTP 503"), None, f"({KEY})", "account key. Temple also gives its books "),
+    (None, lambda b, n: replace(b, timestamp=b.timestamp - timedelta(hours=1)), None, f"({KEY})", "account key. Temple also gives its books "),
+    (None, None, (CC, CBTC, SBC, "USDC/USDCx"), f"({KEY})", "account key. Temple also gives its books "),
+    (None, lambda b, n: VenueRequestError("HTTP 503") if b.symbol == CBTC else b, None, f"({KEY}, some {HELD})", "account key, and some of them were held at this "),
+    (None, None, (CC,), f"({KEY}, some {HELD})", "account key, and some of them were held at this "),
+    (lambda b, n: _cut(b, 5) if b.symbol == CBTC else b, None, None, f"({KEY}, {HELD})", "account key, but for CBTC/USDC, read right now "),
+    (lambda b, n: _cut(b, 5), None, None, "(its public route)", "Books are read right now from Temple&#x27;s ")])
+def test_the_row_and_the_page_say_held_against_only_of_what_was(tmp_path, monkeypatch, on, keyed, public, breaks, row, page):
+    judge = tr.Routes.judge
+    monkeypatch.setattr(tr.Routes, "judge", lambda self, symbol, *more: 1 / 0 if symbol in (breaks or ()) else judge(self, symbol, *more))
+    out = _tick(tmp_path, monkeypatch, optional={"temple": _temple(keyed, public)})
+    note = _row(out)["note"]
+    text = tr.checked("Temple", _said(out), note)
+    assert note.startswith(f"Order books from Temple's API {row}; settled volume") and page in text
+    assert out["summary"]["temple_priced"] is True and ("held" in text) == (HELD in note and "but for" not in text)
+    # the second reading of a thin book is the public route's: said only while that one answers for every book
+    assert ("the second reading is the one shown" in text) == (row in (f"({KEY}, {HELD})", "(its public route)"))
+
+
+def test_with_no_book_by_our_key_the_page_says_so_though_one_is_left_out_for_its_price(tmp_path, monkeypatch, on):
+    _tick(tmp_path, monkeypatch, optional={"temple": _temple()})
+    out = _tick(tmp_path, monkeypatch, optional={"temple": _temple(lambda b, n: VenueRequestError("HTTP 429"), lambda b, n: _by(b, price=10) if b.symbol == CBTC else b)})
+    assert {x["missing"]: x["markets"] for x in _said(out)} == {"books_odd": [CBTC], "route": [CC, SBC, "USDC/USDCx"]}
+    text = tr.checked("Temple", _said(out), _row(out)["note"])
+    assert "(its public route)" in _row(out)["note"] and text.startswith("Books are read right now from Temple") and "our" not in text
+
+
+async def test_a_thin_book_held_against_a_second_public_reading_alone_was_held():
+    low = lambda b, n: _by(b, size=D("0.3"))  # noqa: E731
+    two, _ = await _read(Two(low, lambda b, n: b if n else TimeoutError()), _hour(NEAR))
+    assert two.compared == 1 and tr.how(two) == f"{KEY}, {HELD}"
+
+
 def test_the_page_never_says_the_books_cannot_be_checked(monkeypatch):
-    monkeypatch.setattr(tr, "ON", False)
-    off = tr.checked("Temple", [])
-    assert off.startswith("Books are read with our Temple account key. Temple also gives its books ") and "anyone can check them" in off
-    monkeypatch.setattr(tr, "ON", True)
-    normal = tr.checked("Temple", [])
-    whole = tr.checked("Temple", [{"missing": "route"}])
-    some = tr.checked("Temple", [{"missing": "route", "markets": [CBTC]}])
-    assert "Books are read with our Temple account key and held at every reading against" in normal
-    assert "read right now from Temple&#x27;s" in whole and "with our" not in whole
-    assert "but for CBTC/USDC, read right now from Temple" in some
-    for text in (off, normal, whole, some):
-        assert "cannot" not in text and tr.PUBLIC_URL in text
+    off = tr.checked("Temple", [], "Order books from Temple's API (account key); settled volume per market.")
+    assert off == tr.checked("Temple", None, "") and off.startswith("Books are read with our Temple account key. Temple also gives its books ")
+    texts = [off, *(tr.checked("Temple", said, f"({KEY}, {some}{HELD})") for some in ("", "some ")
+                    for said in ([], [{"missing": "route"}], [{"missing": "route", "markets": [CBTC]}]))]
+    for text in texts:
+        assert "cannot" not in text and tr.PUBLIC_URL in text and "anyone can check them" in text
 
 
 # --- the check of the two routes, run by hand on the server ----------------------------------------------------

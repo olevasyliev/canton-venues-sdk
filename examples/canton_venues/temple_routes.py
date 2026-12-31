@@ -13,7 +13,8 @@ was measured of that route), and what goes wrong on one route alone shows agains
 - a book that holds under half of its last hour's usual depth is read once more two seconds later through the public
   route, and that second reading is the one published. Low both times is real. In our archive of 17 to 30 Dec 2026 a
   book was that thin at under 2% of its five-minute readings, CHYPE's at 6 to 10%, and in one tick of eleven at least one was;
-- the public route failing costs nothing but the comparison: the keyed book is published as before;
+- the public route failing costs nothing but the comparison: the keyed book is published as before, and Temple's row and
+  page say of that reading what was held against the public route, all of it, some or nothing (``how``, ``checked``);
 - so does a failure of our own here, an exception while a book is read, judged or read again: that book is published as
   the keyed route gave it, the log says which one and why, and after ten minutes the owner (``end``; not the site, whose
   figures are what they were before there were two routes).
@@ -121,6 +122,7 @@ class Routes:
         self.notes: list[str] = []       # what the log should say: the public route's own faults, second readings
         self.fails: dict[str, Exception] = {}  # market -> what went wrong in here, not on either route
         self.published = 0
+        self.compared = 0  # of those, the keyed books that a usable public one was held against
         self.keyed_error = None if temple.has_key else "no account key"
         self.keyed_said = self.keyed_error  # the last refusal in Temple's own words, for the owner when no route is left
         self._refused = self._failed = 0
@@ -296,6 +298,7 @@ class Routes:
 
     async def _look_again(self, symbol: str, book):
         at, keyed, public, off = self._first[symbol]
+        against = self._usable(public)
         usual = self._usual(symbol)
         thin = usual is not None and _near(book) < THIN * usual
         doubt = off is not None and off[1] != "refused"
@@ -307,6 +310,7 @@ class Routes:
             else:
                 keyed2, public2 = None, await self._public(symbol, needed=keyed is None)
             self._again_s += time.monotonic() - began
+            against = against or self._usable(public2)
             if doubt:
                 keyed, public = keyed2 or keyed, public2 or public
                 if keyed2 is not None and public2 is not None:
@@ -326,6 +330,7 @@ class Routes:
         elif off is not None:
             self.notes.append(f"{symbol}: the public route is off ({off[1]}), the keyed book stands")
         self._keep(symbol, book, keyed, public)
+        self.compared += against and symbol not in self.off
         return book
 
     def _keep(self, symbol: str, book, keyed, public) -> None:
@@ -365,32 +370,42 @@ class Routes:
 
 # === what Temple's page says of it ============================================
 
+PUBLIC = "its public route"
+HELD = f"held against {PUBLIC}"
+
+
 def how(two: Routes | None) -> str:
-    """How its books were read this tick, for its row's note."""
-    if two is None:
+    """How its books were read this tick, for its row's note. "Held against" only of what was: with the public route down, or
+    the comparison failing on every book, the note is the one of a switch that is off (31 Dec 2026)."""
+    if two is not None and two.off and len(two.off) == two.published:
+        return PUBLIC
+    if two is None or not two.compared:
         return "account key"
-    if two.off and len(two.off) == two.published:
-        return "its public route"
-    return "account key, held against its public route"
+    return f"account key, {'' if two.compared + len(two.off) >= two.published else 'some '}{HELD}"
 
 
-def checked(name: str, own_gaps: list[dict] | None) -> str:
+def checked(name: str, own_gaps: list[dict] | None, note: str) -> str:
     """Temple's page on who can check its books, as HTML (README 4.8 of the 30 Dec 2026 review: it said nobody without a
-    key could, and its public route answers anyone)."""
+    key could, and its public route answers anyone). ``note``: its row's of the same tick (``how``), so that the page and
+    the row say one thing of what was held against that route."""
     link = lambda s: f'<a href="{PUBLIC_URL}">{s}</a>'  # noqa: E731
-    if not ON:
-        return f"Books are read with our {name} account key. {name} also gives its books {link('without one')}, so anyone can check them."
     now = next((x for x in own_gaps or [] if x["missing"] == "route"), None)
-    if now is None:
-        first = (f"Books are read with our {name} account key and held at every reading against the same books {name} gives "
-                 f"{link('without one')}, so anyone can check them.")
-    elif not now.get("markets"):
-        first = f"Books are read right now from {name}&#x27;s {link('public route')}, which needs no key, so anyone can check them."
-    else:
-        first = (f"Books are read with our {name} account key, but for {html.escape(', '.join(now['markets']))}, read right now from {name}&#x27;s "
-                 f"{link('public route')}. That route needs no key and holds every book here, so anyone can check them.")
-    return (f"{first} A book that shows under half of its usual depth is read again two seconds later, and the second reading is the "
-            "one shown.")
+    every, some = HELD in note, f"some {HELD}" in note
+    again = (" A book that shows under half of its usual depth is read again two seconds later, and the second reading is the "
+             "one shown.")
+    whole = PUBLIC in note and HELD not in note  # though one of them is left out for its price, and not among ``markets``
+    if now is not None and now.get("markets") and not whole:
+        return (f"Books are read with our {name} account key, but for {html.escape(', '.join(now['markets']))}, read right now from {name}&#x27;s "
+                f"{link('public route')}. That route needs no key and holds every book here, so anyone can check them.{again if every and not some else ''}")
+    if now is not None:
+        return f"Books are read right now from {name}&#x27;s {link('public route')}, which needs no key, so anyone can check them.{again}"
+    if some:
+        return (f"Books are read with our {name} account key, and some of them were held at this reading against the same books {name} "
+                f"gives {link('without one')}, so anyone can check them.")
+    if every:
+        return (f"Books are read with our {name} account key and held at this reading against the same books {name} gives "
+                f"{link('without one')}, so anyone can check them.{again}")
+    return f"Books are read with our {name} account key. {name} also gives its books {link('without one')}, so anyone can check them."
 
 
 def tokens_note(name: str) -> str:

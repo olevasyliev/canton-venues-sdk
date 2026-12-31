@@ -1720,7 +1720,7 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
     out.append("Left out until measured for every venue: last price and 24h high and low, trade count and users "
                "(a venue&#x27;s own count is shown as its own, not compared), deposits and withdrawals.")
     if f.get("keyed"):
-        out.append(temple_routes.checked(name, f.get("own_gaps")))
+        out.append(temple_routes.checked(name, f.get("own_gaps"), f.get("row_note") or ""))
     return out
 
 

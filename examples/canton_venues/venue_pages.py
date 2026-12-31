@@ -674,6 +674,7 @@ def facts(data: dict) -> dict[str, dict]:
                  "tracked_n": tracked_n,
                  "kind": " + ".join(dict.fromkeys(rows[i]["kind"] for i in ids if i in rows)),
                  "keyed": ids[0] in KEYED_BOOKS,
+                 "row_note": main["note"],
                  "method": method_lines([rows[i]["note"] for i in ids if i in rows]
                                         + [c for i in ids for c in CAVEATS.get(i.replace("_perp", ""), [])])}
             i = ids[0]
