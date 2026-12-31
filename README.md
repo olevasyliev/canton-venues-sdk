@@ -65,7 +65,7 @@ are the SDK's own:
 | `CANTEX_TRADING_KEY` | for swaps | Intent-trading secp256k1 private key (hex). Required for `swap()`. |
 | `CANTEX_BASE_URL` | no | API base URL. Defaults to `https://api.testnet.cantex.io`. |
 | `TRADECRAFT_BASE_URL` | no | Tradecraft API base. Defaults to mainnet, `https://api.tradecraft.fi/v1`. Reading it needs no credentials. |
-| `TEMPLE_API_KEY` | for Temple books | Account key from the Temple app (Settings > API Keys). Settled volume needs none, nor does `public_order_book`. |
+| `TEMPLE_API_KEY` | for Temple books | Account key from the Temple app (Settings > API Keys). Settled volume needs none, nor does `public_order_book`; Canton Venues reads the books both ways and holds one against the other. |
 | `EKIDEN_BASE_URL` | no | Ekiden gateway. Defaults to mainnet, `https://api.ekiden.fi`. |
 
 ## Usage

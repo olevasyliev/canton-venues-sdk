@@ -143,6 +143,7 @@ def test_a_book_refused_for_too_many_requests_is_asked_again_after_a_wait(tmp_pa
         return keep(s)
     temple.reads["order_book"] = busy
     monkeypatch.setattr(collect, "TEMPLE_WAIT_S", 0.01)
+    monkeypatch.setattr(collect.temple_routes, "WAIT_S", 0.01)  # the same wait since the books are read by two routes
     sleep = collect.asyncio.sleep
 
     async def wait(s, *a):

@@ -1683,7 +1683,7 @@ class Collector:
         """Temple's books (in USDC since 29 Dec 2026, in USDCx before, and those quoted in a token that has a
         dollar book of its own there, such as cSOL/SBC), in the same shape as Rocky's, plus its CC quote for the premium and its CC book, which joins every CC/USDCx comparison (``m.CCBook``).
 
-        Needs TEMPLE_API_KEY; without it Temple stays volume-only (settled volume needs no key).
+        Read with TEMPLE_API_KEY and beside it by Temple's public route, which stands in for the key where it is missing or refused.
         Volume is not taken from here: the keyless settled-volume route already counts it.
 
         A token with no CC pool anywhere is read too: BETH/USDCx, listed on 19 Oct 2026, traded $18.1M in
@@ -1708,8 +1708,8 @@ class Collector:
         found: dict[str, list[dict]] = {}
         kept: dict[str, dict[str, m.BookVenue]] = {}
         cc, cc_book, errors, read, levels, near = None, None, [], [], {}, {}
-        # its books by the keyed route and the public one, each held against the other (temple_routes.py; off until the
-        # two were compared on the server)
+        # its books by the keyed route and the public one, each held against the other (temple_routes.py; on since
+        # 31 Dec 2026, when the two were compared on the server)
         two = temple_routes.Routes(temple, load_json(self.state / "temple_routes.json", {}), BOOK_MAX_AGE_S) if temple_routes.ON else None
 
         async def ask(symbol: str):

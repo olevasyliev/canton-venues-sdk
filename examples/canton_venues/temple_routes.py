@@ -24,8 +24,8 @@ What it costs a tick (the 11 live books on the stand of 31 Dec 2026, whose answe
 the keyed route alone, the pace between public requests (``PACE_S``); under a second to 2 more when one book is thin; 4
 more while every book is thin or wrong. The whole stays inside collect.TEMPLE_READ_S (45).
 
-Off (``ON = False``) none of this is asked, kept or said. To see whether the two routes agree, from the deployed code,
-with TEMPLE_API_KEY in the environment::
+On since 31 Dec 2026. With ``ON = False`` none of this is asked, kept or said, and the keyed books are published as they
+come. To see whether the two routes agree, from the deployed code, with TEMPLE_API_KEY in the environment::
 
     python temple_routes.py [rounds]
 
@@ -56,9 +56,10 @@ import model as m
 from cantonvenues.core.venue import VenueRequestError
 from cantonvenues.venues.temple import TempleAdapter
 
-# The one switch. Off until the check above has run on the server: whether the keyed book equals the public one level
-# for level cannot be seen from anywhere without the key (31 Dec 2026)
-ON = False
+# The one switch. On after the check above ran twice on the server on 31 Dec 2026: of 121 readings of the 11 live books 99
+# were equal level for level, 20 changed while they were read, and two had one level more at the top of the keyed book for an
+# instant, which no rule below acts on. The two routes count their requests apart (10 a second stated for the key, 20 without)
+ON = True
 
 SHORT = 0.6       # a side with under this share of the other route's levels, and ``FEW`` or more fewer, is cut. Over 17 to 30
 FEW = 5           # Dec 2026 a book came under that share of its own last hour's levels in 42 of 34,827 readings of our archive
@@ -121,6 +122,7 @@ class Routes:
         self.fails: dict[str, Exception] = {}  # market -> what went wrong in here, not on either route
         self.published = 0
         self.keyed_error = None if temple.has_key else "no account key"
+        self.keyed_said = self.keyed_error  # the last refusal in Temple's own words, for the owner when no route is left
         self._refused = self._failed = 0
         self._next_public = 0.0
         self._first: dict[str, tuple] = {}  # market -> (when read, keyed, public, ``judge``'s word)
@@ -136,7 +138,7 @@ class Routes:
                     return got
                 self.keyed_error = "an empty list of markets"
             except Exception as exc:  # noqa: BLE001
-                self.keyed_error = _reason(exc)
+                self.keyed_error, self.keyed_said = _reason(exc), f"{type(exc).__name__}: {exc}"[:80]
         return [Listed(s) for s in await asyncio.wait_for(self.temple.listed_volumes(), 2 * PUBLIC_GET_S)]
 
     async def _keyed(self, symbol: str) -> tuple[object | None, str | None]:
@@ -152,7 +154,7 @@ class Routes:
             except Exception as exc:  # noqa: BLE001
                 if CLOSED in str(exc):
                     return None, CLOSED
-                why = _reason(exc)
+                why, self.keyed_said = _reason(exc), f"{type(exc).__name__}: {exc}"[:80]
                 if "in time" in why:  # a route that hangs is not waited for twice: the tick has collect.TEMPLE_READ_S
                     break
                 if not attempt and "429" in why:
@@ -237,13 +239,13 @@ class Routes:
 
     async def _look(self, symbol: str, asked):
         (keyed, why), public = await asyncio.gather(asked, self._public(symbol, self.keyed_error is not None))
-        if keyed is None and public is None:
+        if keyed is None and public is None and why != CLOSED:
             public = await self._public(symbol, needed=True)
         if keyed is None:
             if public is None:
                 if why == CLOSED:
                     return None
-                raise Unread(f"{why}, and no public book either")
+                raise Unread(f"{self.keyed_said}, and no public book either")
             if not public.bids and not public.asks:
                 return None  # closed on this route is an empty book; one that traded is still named (collect._temple_unread)
             self._first[symbol] = (time.monotonic(), None, public, ("keyed", "refused", why))
@@ -397,7 +399,7 @@ def tokens_note(name: str) -> str:
             f" Prices, depth and spread here are from {name}'s order book via our account key. Its books can be read without one too.")
 
 
-# === the check to run before the switch is turned on ==========================
+# === the check of the two routes, run by hand =================================
 
 def _levels(book) -> dict[tuple, Decimal]:
     return {(s, lv.price): lv.size for s, side in (("b", book.bids), ("a", book.asks)) for lv in side}
@@ -442,14 +444,15 @@ def verdict(rows: list[dict]) -> tuple[bool, str]:
     moved = [x for x in read if not x["same"] and not x.get("off") and x["moved"]]
     apart = [x for x in read if not x["same"] and not x.get("off") and not x["moved"]]
     names = lambda xs: ", ".join(sorted({x["symbol"] for x in xs}))  # noqa: E731
+    leave = "The switch is on: the collector takes the book its rules trust, and says so." if ON else "Leave the switch off."
     if not read:
-        return False, "NOT SETTLED: no book was read by both routes. Leave the switch off."
+        return False, f"NOT SETTLED: no book was read by both routes. {'Run it again.' if ON else leave}"
     if off:
         how = ", ".join(f"{x['symbol']} {x['off']}" for x in off[:6])
-        return False, f"NOT THE SAME: the collector would act on {len(off)} of {len(read)} readings ({how}). Leave the switch off."
+        return False, f"NOT THE SAME: the collector would act on {len(off)} of {len(read)} readings ({how}). {leave}"
     if bad:
         return False, (f"NOT SETTLED: {len(bad)} of {len(rows)} readings failed on one route ({', '.join(sorted({x['error'] for x in bad}))}), "
-                       "the collector would act on none of the others. Run it again before the switch is turned on.")
+                       "the collector would act on none of the others. Run it again.")
     if len(same) * 2 < len(read):
         return False, (f"NOT SETTLED: only {len(same)} of {len(read)} readings are equal level for level, the others changed while they "
                        "were read or are a little apart. Run it again with more rounds.")
@@ -462,7 +465,7 @@ def verdict(rows: list[dict]) -> tuple[bool, str]:
         said.append(f"{len(apart)} {'is' if len(apart) == 1 else 'are'} {'' if n == 1 else 'up to '}{n} level{'' if n == 1 else 's'} a side apart "
                     + (f"({names(apart)}; {', '.join(sorted(always))} at every reading)" if always else f"for an instant ({names(apart)})")
                     + ", which the collector does not act on")
-    return True, f"THE SAME BOOKS: {', '.join(said)}. The switch can be turned on."
+    return True, f"THE SAME BOOKS: {', '.join(said)}. The switch {'is on' if ON else 'can be turned on'}."
 
 
 async def compare(temple, rounds: int = 3, pace_s: float = 1.0, out=print) -> tuple[bool, str]:

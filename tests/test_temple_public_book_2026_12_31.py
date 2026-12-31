@@ -160,7 +160,7 @@ async def test_a_refused_route_is_not_asked_for_every_book():
 
 async def test_neither_route_raises_and_a_closed_market_does_not():
     down = lambda b, n: VenueRequestError("HTTP 502")  # noqa: E731
-    with pytest.raises(VenueRequestError, match="no public book either"):
+    with pytest.raises(VenueRequestError, match="HTTP 502, and no public book either"):
         await tr.Routes(Two(down, down), {}, 600).book(CC)
     closed = lambda b, n: VenueRequestError("HTTP 404: Symbol not supported")  # noqa: E731
     empty = lambda b, n: replace(b, bids=(), asks=())  # noqa: E731
@@ -242,7 +242,7 @@ def _said(out):
 
 
 def test_switched_off_the_public_books_are_never_asked_for(tmp_path, monkeypatch):
-    assert tr.ON is False
+    monkeypatch.setattr(tr, "ON", False)
     temple = _temple(lambda b, n: _cut(b, 5))
     out = _tick(tmp_path, monkeypatch, optional={"temple": temple})
     assert temple.two.asked and all(route == "keyed" for route, _ in temple.two.asked)
@@ -256,6 +256,7 @@ def on(monkeypatch):
 
 
 def test_switched_on_with_two_equal_routes_the_figures_are_the_same(tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "ON", False)
     off = _tick(tmp_path / "off", monkeypatch, optional={"temple": _temple()})
     monkeypatch.setattr(tr, "ON", True)
     out = _tick(tmp_path / "on", monkeypatch, optional={"temple": _temple()})
@@ -447,6 +448,7 @@ def test_a_route_finding_reaches_the_reader_through_the_guards():
 # --- what the page says -----------------------------------------------------------------------------------------
 
 def test_the_page_never_says_the_books_cannot_be_checked(monkeypatch):
+    monkeypatch.setattr(tr, "ON", False)
     off = tr.checked("Temple", [])
     assert off.startswith("Books are read with our Temple account key. Temple also gives its books ") and "anyone can check them" in off
     monkeypatch.setattr(tr, "ON", True)
@@ -460,7 +462,7 @@ def test_the_page_never_says_the_books_cannot_be_checked(monkeypatch):
         assert "cannot" not in text and tr.PUBLIC_URL in text
 
 
-# --- the check run on the server before the switch is turned on -------------------------------------------------
+# --- the check of the two routes, run by hand on the server ----------------------------------------------------
 
 class Raw(Two):
     """Both routes with the keyed answer as Temple sends it."""
@@ -479,7 +481,7 @@ BOOKS = {CC: _book(CC, "0.2", "1234.5", "0.0001"), "cSOL/SBC": _book("cSOL/SBC",
 async def test_the_check_says_the_routes_are_the_same_and_prints_no_book():
     lines: list[str] = []
     ok, line = await tr.compare(Raw(books=BOOKS), rounds=2, pace_s=0, out=lines.append)
-    assert ok and line == "THE SAME BOOKS: 6 of 6 readings are equal level for level. The switch can be turned on."
+    assert ok and line == "THE SAME BOOKS: 6 of 6 readings are equal level for level. The switch is on."
     text = "\n".join(lines)
     assert "60/60" in text and "0.1999 / 0.2001" in text  # counts and best prices
     assert "1234.5" not in text and "0.1998" not in text  # no size, no level behind the best
@@ -494,8 +496,17 @@ async def test_the_check_calls_different_what_the_collector_would_act_on(keyed, 
     one = lambda b, n: keyed(b, n) if b.symbol == SBC else b  # noqa: E731
     ok, line = await tr.compare(Raw(one, books=BOOKS), rounds=2, pace_s=0, out=lines.append)
     assert not ok and line == (f"NOT THE SAME: the collector would act on 2 of 6 readings (SBC/USDC {how} on the keyed route, "
-                               f"SBC/USDC {how} on the keyed route). Leave the switch off.")
+                               f"SBC/USDC {how} on the keyed route). The switch is on: the collector takes the book its rules trust, "
+                               "and says so.")
     assert sum(f"DIFFERENT, {how} on the keyed route" in x for x in lines) == 2
+
+
+def test_the_verdict_says_what_to_do_with_a_switch_that_is_off(monkeypatch):
+    monkeypatch.setattr(tr, "ON", False)
+    row = {"symbol": CC, "same": True, "moved": False, "share": 1.0, "apart": 0, "off": None}
+    assert tr.verdict([row]) == (True, "THE SAME BOOKS: 1 of 1 readings are equal level for level. The switch can be turned on.")
+    ok, line = tr.verdict([row, {**row, "same": False, "off": "short on the keyed route"}])
+    assert not ok and line.endswith("(CC/USDC short on the keyed route). Leave the switch off.")
 
 
 def _one_more(book, price):
@@ -508,7 +519,7 @@ async def test_the_check_counts_a_level_apart_for_an_instant_and_still_calls_the
     top = lambda b, n: _one_more(b, "59.995") if b.symbol == "cSOL/SBC" and n == 1 else b  # noqa: E731
     ok, line = await tr.compare(Raw(top, books=BOOKS), rounds=2, pace_s=0, out=lines.append)
     assert ok and line == ("THE SAME BOOKS: 5 of 6 readings are equal level for level, 1 is 1 level a side apart for an instant (cSOL/SBC), "
-                           "which the collector does not act on. The switch can be turned on.")
+                           "which the collector does not act on. The switch is on.")
     (said,) = [x for x in lines if x.strip().startswith("apart")]
     assert said.strip() == ("apart  levels in the keyed book alone: 1 bids, 0 asks; in the public one alone: 0 bids, 0 asks; "
                             "best prices 59.995 / 60.01 against 59.99 / 60.01")

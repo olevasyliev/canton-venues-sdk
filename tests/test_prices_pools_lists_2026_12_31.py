@@ -447,7 +447,8 @@ def test_books_read_by_the_other_route_name_only_those_in_our_figures():
 def test_every_book_of_a_venue_left_out_is_not_a_venue_whose_books_were_not_read(tmp_path, monkeypatch):
     kora = {"kora": _kora()}
     _tick(tmp_path, monkeypatch, optional={**kora, "temple": _two_routes()})
-    out = _tick(tmp_path, monkeypatch, optional={**kora, "temple": _two_routes(lambda b, n: _by(b, 10))})
+    wrong = lambda b, n: _by(b, 10)  # noqa: E731  - on both routes: on our key's alone the public one stands in
+    out = _tick(tmp_path, monkeypatch, optional={**kora, "temple": _two_routes(wrong, wrong)})
     said = [x for x in out["summary"]["not_read"] if x["venue"] == "temple"]  # USDC at $10 is no dollar either: a reason of its own
     assert {x["missing"] for x in said} == {"books_odd", "books_quote"}
     names = [s for x in said for s in x["markets"]]
