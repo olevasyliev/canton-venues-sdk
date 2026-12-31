@@ -1031,15 +1031,77 @@ class Collector:
 
     def _off_market(self, venue: str, symbol: str, token: str, usd: Decimal) -> bool:
         """A book that has not changed for ``feed_watch.QUIET_S`` while the other venues' price has left it by over
-        ``feed_watch.OFF``: nobody is quoting it. Left out as a book that failed, and named so. Over 1-30 Dec 2026
-        only Rocky's frozen books met this (guards.py's replay of our archive)."""
-        if self.watch.quiet(venue, symbol, time.time()) < feed_watch.QUIET_S:
+        ``feed_watch.OFF``: nobody is quoting it. Left out, and named with that reason. Canton Coin's own books among
+        them since 31 Dec 2026: Temple's CC/USDC frozen with CC 3% dearer elsewhere was still "best" (case k). From
+        27 Oct to 30 Dec 2026 only Rocky's frozen books met this (guards.py's replay of our archive)."""
+        quiet = self.watch.quiet(venue, symbol, now := time.time())
+        if quiet < feed_watch.QUIET_S:
             return False
         beside = self._price_beside(token, venue)
         if not beside or abs(float(usd) / beside - 1) <= feed_watch.OFF:
             return False
-        self._book_unread(venue, symbol)
+        self.guards.still(venue, symbol, now - quiet, float(usd) / beside - 1)
         return True
+
+    def _beside(self, books, usdcx_usd, *obs) -> dict[str, dict[str, tuple]]:
+        """token -> {venue: (price in dollars, dollars within 1%, whether an order book)}: this tick's pools, CC's own
+        among them, but for those marked not trading at the last tick, and the book venues' quotes in ``obs``. What a
+        book's price is held against (``guards.Guards.prices``)."""
+        pools = {v: p for v, p in (books.get(USDCX) or {}).items() if (v, USDCX) not in self.still}
+        cc = m.cc_usd(list((pools or books[USDCX]).values()), usdcx_usd)
+        at = {v: p.mid * usdcx_usd for v, p in pools.items() if 2 * p.cc_reserve * cc >= MIN_MARKET_USD}
+        out: dict[str, dict[str, tuple]] = {CC: {v: (float(p.mid * usdcx_usd), float(m.amm_depth_usd(p, cc)), False)
+                                                 for v, p in pools.items()}}
+        for k, ps in books.items():
+            if k != USDCX:
+                out[k] = {v: (float(at.get(v, cc) / p.mid), float(m.amm_depth_usd(p, cc)), False)
+                          for v, p in ps.items() if (v, k) not in self.still}
+        for ob in obs:
+            for k, vs in ob.items():
+                out.setdefault(k, {}).update({v: (float(x["price_usd"]), float(x["depth_usd"]), True) for v, x in vs.items()})
+        return out
+
+    def _judge_prices(self, books, usdcx_usd, obs: tuple, kept: tuple, cc_books: dict) -> None:
+        """Every order book just read (Temple's, Kora's, Edel's and Rocky's of CC) against its own last price and the
+        other venues' of this same moment (``guards.Guards.prices``); a book that cannot be so leaves ``obs``, ``kept`` and
+        ``cc_books`` before a figure is made of it. Rocky's other books are read later and judged there."""
+        read = [(v, b["symbol"], k, float(b["price_usd"]), float(b["depth_usd"]))
+                for v, found in self.infos.items() for k, bs in found.items() for b in bs]
+        for v, b in cc_books.items():
+            if b is not None and b.bids and b.asks:
+                x = m.CCBook(v, "", b)
+                self.cc_near[v] = {b.symbol: float(x.depth_usd())}
+                read.append((v, b.symbol, CC, float(x.mid * b.quote_usd), self.cc_near[v][b.symbol]))
+        for v, sym in self.guards.prices(read, self._beside(books, usdcx_usd)):
+            log.warning("%s %s: its price is neither its last one nor the other venues': left out", v, sym)
+            if cc_books.get(v) is not None and cc_books[v].symbol == sym:
+                cc_books[v] = None
+                continue
+            k = next(k for k, bs in self.infos[v].items() if any(b["symbol"] == sym for b in bs))
+            left = self.infos[v][k] = [b for b in self.infos[v][k] if b["symbol"] != sym]
+            for ob in obs:
+                if v in ob.get(k, {}):
+                    if left:
+                        ob[k][v] = {**_over_books(left), "volume_24h_usd": self._books_volume(v, left)}
+                    else:
+                        del ob[k][v]
+                        if not ob[k]:
+                            del ob[k]
+            for held in kept:
+                if (b := held.get(k, {}).get(sym)) is not None and b.venue == v:
+                    del held[k][sym]
+        self.temple_cc_book = cc_books.get("temple") is not None
+        self.temple_priced = self.temple_priced and bool(set(obs[0]) - {"USDC"})
+        for c in CLOB:
+            self.clob_cc_book[c] = cc_books.get(c) is not None
+        self.rocky_cc_book = cc_books.get("rocky") is not None
+
+    def _books_volume(self, venue: str, bs: list[dict]) -> float | None:
+        """A token's 24h volume over its books ``bs`` on a public order book, while that venue's volume is published."""
+        if venue not in CLOB or not _volume_published(venue):
+            return None
+        vols = [x for b in bs if (x := self.clob_volume[venue].get(b["symbol"])) is not None]
+        return r(sum(vols), 2) if vols else None
 
     def _core_down(self, venue: str, now: int, exc: Exception) -> None:
         log.warning("%s: not read, left out of this tick: %r", venue, exc)
@@ -1450,6 +1512,9 @@ class Collector:
                                 for v, p in books.get("USDC.B", {}).items()])
         par = usdcb is None or abs(usdcb - 1) <= Decimal("0.01")
         quote_usd = {q: (usdcx_usd if k == USDCX else Decimal(1) if par else usdcb) for q, k in ROCKY_QUOTES.items()}
+        if not par and not self.guards.dollar("rocky", "USDC.B", float(usdcb), [
+                mk.symbol for mk in markets if ROCKY_QUOTES.get(m.key(mk.quote)) == "USDC.B" and m.key(mk.base) in books]):
+            quote_usd = {q: x for q, x in quote_usd.items() if ROCKY_QUOTES[q] != "USDC.B"}
         found: dict = {}
         kept: dict = {}
         tried = failed = 0
@@ -1498,6 +1563,12 @@ class Collector:
         at_peg = {x["symbol"] for bs in pegged.values() for x in bs}
         for k, bs in pegged.items():
             found.setdefault(k, []).extend(bs)
+        for _, sym in self.guards.prices([("rocky", b["symbol"], k, float(b["price_usd"]), float(b["depth_usd"]))
+                                          for k, bs in found.items() for b in bs], self._beside(books, usdcx_usd, *others)):
+            log.warning("rocky %s: its price is neither its last one nor the other venues': left out", sym)
+            found = {k: left for k, bs in found.items() if (left := [b for b in bs if b["symbol"] != sym])}
+            for held in kept.values():
+                held.pop(sym, None)
         # a token's depth on Rocky is every one of its books (CBTC: a USDCx and a USDC.B book, each
         # ~$35M within 1%, only the deeper one counted before 2026-10-14); the deepest is named
         out: dict = {k: _over_books(bs) for k, bs in found.items()}
@@ -1702,6 +1773,9 @@ class Collector:
                      and m.book_depth_usd(b.bids, b.asks, b.mid_price, usdcx_usd) >= MIN_MARKET_USD),
                     self.usdc_usd / usdcx_usd if self.usdc_usd else Decimal(1))
         self.usdc_par = abs(usdc - 1) <= Decimal("0.01")
+        # outside $0.90 to $1.10 it is no dollar: nothing is valued through it (``guards.Guards.dollar``)
+        if not self.usdc_par and not self.guards.dollar("temple", "USDC", float(usdc * usdcx_usd), [t.symbol for t, _, q, _ in read if q == "USDC"]):
+            read = [x for x in read if x[2] != "USDC"]
         # what a quote token is worth, and the dollars its own book here trades within 1%
         worth: dict[str, Decimal] = {}
         way: dict[str, Decimal] = {}
@@ -1732,6 +1806,10 @@ class Collector:
                     cc, cc_book = info, bv
                 continue
             worth[k], way[k] = book.mid_price * quote_usd, Decimal(str(info["depth_usd"]))
+        for q in [q for q in worth if m.is_dollar(q)]:  # one that is no dollar now turns nothing into dollars
+            quoted = [t.symbol for t, k, x in listed if x == q and k != CC and q not in TEMPLE_DOLLARS]
+            if not self.guards.dollar("temple", q, float(worth[q]), quoted):
+                way.pop(q)
         # then the books quoted in a token that has such a dollar book here (cSOL/SBC, open since 8 Dec 2026 and in
         # no figure of ours until 30 Dec: most of cSOL's depth): worth that book's mid, and as deep as the thinner
         # of the two, since a trade against USDC is an order on each. As Kora's trUSD books (``_clob_read``)
@@ -1754,6 +1832,7 @@ class Collector:
             write_json(self.state / "temple_routes.json", two.state)
             self.temple_two = two
         self.guards.levels("temple", levels)
+        self.infos["temple"] = found
         out = {k: {"temple": {**_over_books(bs), "volume_24h_usd": None}} for k, bs in found.items()}
         # USDC's own book prices no token: on 29 Dec 2026 it alone still answered, and Temple passed for read
         self.temple_priced, self.temple_cc_book = bool(set(out) - {"USDC"}), cc_book is not None
@@ -1821,6 +1900,8 @@ class Collector:
         for mk, k, q in sorted((x for x in listed if x[2] in CLOB_QUOTES),
                                key=lambda x: (x[1] not in m.OWN_DOLLARS, CLOB_QUOTES.index(x[2]))):
             tried += 1
+            if mk.symbol in self.guards.books_out().get(name, ()):  # its quote token is no dollar now: named with that
+                continue
             if q not in worth:
                 self._book_unread(name, mk.symbol)
                 errors.append(f"{mk.symbol}: no dollar price for {mk.quote}")
@@ -1859,7 +1940,8 @@ class Collector:
                 if q not in m.OWN_DOLLARS and (cc_book is None or depth > cc_depth):
                     cc_book, cc_depth = bv, depth
                 continue
-            if k in m.OWN_DOLLARS and depth >= MIN_MARKET_USD:
+            if k in m.OWN_DOLLARS and depth >= MIN_MARKET_USD and self.guards.dollar(
+                    name, k, float(book.mid_price * worth[q]), [x.symbol for x, _, quote in listed if quote == k]):
                 worth.setdefault(k, book.mid_price * worth[q])
                 way[k] = way.get(k, Decimal(0)) + depth
             # a book against trUSD weighs what the thinner of the two trades within 1%, the book or trUSD's
@@ -1875,6 +1957,7 @@ class Collector:
         if name not in self.halted:
             self._moving(name)
         self.guards.levels(name, levels)
+        self.infos[name] = found
         for e in errors:
             log.warning("%s book %s", name, e)
         try:  # its own dollar figure per market, kept apart (``_volume_published``)
@@ -1904,10 +1987,8 @@ class Collector:
             self.clob_missing[name] = sorted(listed - set(got))
         except Exception as exc:  # noqa: BLE001
             log.warning("%s volume: %r", name, exc)
-        if _volume_published(name):
-            for k, v in out.items():  # over every book of the token here
-                vols = [x for b in found[k] if (x := self.clob_volume[name].get(b["symbol"])) is not None]
-                v[name]["volume_24h_usd"] = r(sum(vols), 2) if vols else None
+        for k, v in out.items():  # over every book of the token here
+            v[name]["volume_24h_usd"] = self._books_volume(name, found[k])
         self.clob_cc_book[name] = cc_book is not None
         self.fresh[name] = int(time.time())
         return out, kept, cc_book
@@ -2994,7 +3075,11 @@ class Collector:
         t_ob, t_books, _, temple_cc_book = await self._temple_spot(books, usdcx_usd)
         k_ob, k_books, kora_cc_book = await self._clob_spot("kora", books, usdcx_usd)
         e_ob, e_books, edel_cc_book = await self._clob_spot("edel", books, usdcx_usd)
-        rocky_cc_book = await self._rocky_cc(usdcx_usd)
+        cc_read = {"temple": temple_cc_book, "kora": kora_cc_book, "edel": edel_cc_book, "rocky": await self._rocky_cc(usdcx_usd)}
+        try:
+            self._judge_prices(books, usdcx_usd, (t_ob, k_ob, e_ob), (t_books, k_books, e_books), cc_read)
+        except Exception:  # noqa: BLE001  # a check that fails takes no price off the site
+            self._section_failed("book_prices")
         # Temple's CC/USDCx book is one of the CC/USDCx markets: it weighs in the CC price by its depth
         # (as every token's price weighs its venues) and joins every CC/USDCx comparison (best
         # execution, the scanner, the paper router, the dollar routes' CC leg); the token list and the
@@ -3002,9 +3087,7 @@ class Collector:
         # 2026-12-15 (empty on both sides that day, so in nothing until it quotes), and Rocky's
         # CC-USDCX book from 2026-11-30 (about $3.2K within 1% of its mid that day, past the $1K floor a
         # two-swap route through it needs; asked directly it fills small sizes and "cannot fill" the rest).
-        cc_books = {v: b for v, b in (("temple", temple_cc_book), ("kora", kora_cc_book), ("edel", edel_cc_book),
-                                      ("rocky", rocky_cc_book))
-                    if b is not None and b.bids and b.asks}
+        cc_books = {v: b for v, b in cc_read.items() if b is not None and b.bids and b.asks}
         cc_markets = {**stable, **{v: m.CCBook(v, next(iter(stable.values())).token, b) for v, b in cc_books.items()}}
         self.still_prev, self.still = self.still, {}  # last tick's marks: what Rocky's pegged books are read by
         cc_markets = self._still_cc_markets(cc_markets, candidates, usdcx_usd, now)
@@ -3115,6 +3198,8 @@ class Collector:
             summary["volume_doubts_ended"] = self.guards.state["ended"]
         self.seen_at = {t["key"]: {v: (float(x["price_usd"]), float(x.get("depth_1pct_usd") or 0)) for v, x in t["venues"].items()
                                    if x.get("price_usd") and not x.get("not_trading_since")} for t in tokens}
+        # CC has no row among the tokens, so until 31 Dec 2026 a frozen CC book was held against nothing (``_off_market``)
+        self.seen_at[CC] = {v: (float(p.mid * usdcx_usd), float(self.cc_depth[v])) for v, p in cc_markets.items()}
         self.guards.state |= {"seen": self.seen_at, "cc_usd": float(cc_usd)}
         write_json(self.state / "guards.json", self.guards.state)
         try:  # what the figures below leave out, said in every file they go to (29 Dec 2026)
@@ -4017,22 +4102,26 @@ class Collector:
             since["temple"] = self.sources.get("temple_book") or self.temple_book_before
         # Rocky's perps books are read on their own; a stamp of their own when there is one
         since.setdefault("rocky_perp", self.fresh.get("rocky_perp") or since.get("rocky"))
-        books = {v: list(s) for v, s in self.books_unread.items()}
+        # a book read and left out for its price is named with that reason (``odd``), not as one that failed
+        apart = self.guards.books_out()
+        books = {v: left for v, s in self.books_unread.items() if (left := [x for x in s if x not in apart.get(v, ())])}
         unread = self._traded_unread(venues, read)
         self.unread_elsewhere = {v: {s: r(x, 2) for s, x in u.items() if x >= 1000 and s not in books.get(v, ())
-                                     and s not in self.book_states.get(v, ())}  # we read it: halted, or nobody quotes one side
+                                     and s not in apart.get(v, ()) and s not in self.book_states.get(v, ())}  # we read it: halted, or nobody quotes one side
                                  for v, u in unread.items() if v not in self.halted}
         # a book asked for and not usable is named with that reason; one we never ask for, as not read by us
-        if t := {s: v for s, v in self._temple_unread().items() if s not in books.get("temple", ())}:
+        if t := {s: v for s, v in self._temple_unread(every=True).items() if s not in books.get("temple", ())}:
             unread["temple"] = t
         if unread and (total := venues.get("spot_volume_24h_usd")) and venues.get("spot_priced_share"):
             # the volume of a book we do not read is not on a market we price: it said 100% with a third outside
             venues["spot_priced_share"] = r(venues["spot_priced_share"]
                                             - sum(x or 0 for u in unread.values() for x in u.values()) / total, 4)
+        unread = {v: left for v, u in unread.items() if (left := {s: x for s, x in u.items() if s not in apart.get(v, ())})}
         out = gaps.build(venues["venues"], now, since=since,
                          stale={v: t for v, t in self.stale_feeds.items() if ":" not in v},
-                         temple_books=self.temple_priced or self.temple_cc_book, books=books, unread=unread,
-                         halted=self.halted, odd=self.odd, states=self.book_states, unvalued={"temple": self._temple_unvalued(now)[1]},
+                         temple_books=self.temple_priced or self.temple_cc_book or "temple" in apart, books=books, unread=unread,
+                         halted=self.halted, odd=self.odd, states=self.book_states,
+                         unvalued={"temple": [s for s in self._temple_unvalued(now)[1] if s not in apart.get("temple", ())]},
                          priced={v for vs in self.seen_at.values() for v in vs} | {b.venue for b in read},
                          pairs=[p["key"] for p in self.pairs_failed], coins={"supanova": self.coins} if self.coins is not None else None)
         for x in gaps.of(out, "volume"):  # how much is missing, from our own hourly record: its last 24h figure
@@ -4087,17 +4176,18 @@ class Collector:
         whole = {s for s in unvalued if s in report and s not in doubt} if more > max(1.0, 1e-4 * (self.slow.get("temple_total") or 0)) else set()
         return [s for s in unvalued if s not in whole], sorted(whole)
 
-    def _temple_unread(self) -> dict[str, float | None]:
+    def _temple_unread(self, every: bool = False) -> dict[str, float | None]:
         """Temple's markets that traded in 24h by its own lists (``_temple_usd``) and had no book read this
         tick, each with its 24h volume in dollars (None where we cannot value it). Only while Temple's keyed
         books are read at all: with none read, the watchdog's own Temple trouble says so. A market whose token
         is read in the other dollar (``m.moved_to``) is closed, not unread: its last day of volume is still in
-        the 24 hours."""
+        the 24 hours. ``every``: those read and left out for what they said too, whose volume is on no price of ours either."""
         if not self.temple_priced and not self.temple_cc_book:
             return {}
         usd, _, unvalued = self._temple_usd(int(time.time()))
+        apart = self.guards.books_out().get("temple", set())  # read, and left out with the reason said
         return {s: r(v, 2) if v is not None else None for s, v in sorted({**usd, **dict.fromkeys(unvalued)}.items())
-                if v != 0 and s not in self.temple_read and not m.moved_to(s, self.temple_read)}
+                if v != 0 and (every if s in apart else s not in self.temple_read and not m.moved_to(s, self.temple_read))}
 
     def _summary(self, cc_usd, cx_volume, gecko, series, now_ms, books, now, took, cc_24h=None, tokens=()) -> dict:
         # CC's change from our own samples of the price shown beside it (depth-weighted, Temple's book

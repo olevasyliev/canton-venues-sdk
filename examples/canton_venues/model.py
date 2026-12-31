@@ -876,6 +876,11 @@ COUNTS_AS = {"USDC": "USDCX"}
 OWN_DOLLARS = ("TRUSD", "SBC")
 
 
+def is_dollar(k: str) -> bool:
+    """Whether token ``k`` is one that stands for a dollar, by our own lists or by its name (a later one)."""
+    return k in STABLES or k in OWN_DOLLARS or "USD" in k
+
+
 def quote_key(symbol: str) -> str:
     """The quote token's key of a book, from its market name (``CC/USDC``, ``CC-USDCx``, ``CBTC/eXAU``); USDCx
     for a name that has none."""

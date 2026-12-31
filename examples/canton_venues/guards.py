@@ -18,6 +18,11 @@ the owner. The figures the venue states are never made up for:
   good read: other units, so the venue is left out. One CC pool whose own price moved over ``STEP`` times: that pool is
   left out until its price is back, or the token's other markets agree with it, or for an hour if it has none. One
   pool whose size moved over ``SIZE_STEP`` times (31 Dec 2026): left out until it is back, or has stood for an hour.
+- ``prices``: one order book's price over ``PRICE_STEP`` from its own last one while the other venues' did not move,
+  or over ``AGREE`` from theirs for two readings: that book is left out until they agree again (31 Dec 2026).
+- ``dollar``: a dollar token a book is quoted in, outside ``BAND``: nothing is converted through it, and the books
+  quoted in it are left out until it is back inside (31 Dec 2026).
+- ``still``: one order book unchanged while the other venues' price left it (the collector's ``_off_market``).
 - ``listed``: over a fifth of the pools or markets a venue listed in the last 24 hours, two at least, gone from
   its list: said for the day.
 - ``funding``: a perps market's rate over 4% an hour; ``FUNDING_STEP`` times its last one and past any rate we have seen
@@ -80,11 +85,17 @@ FUNDING_STEP = 10
 FUNDING_USUAL_1H = 0.0005  # 0.05% an hour
 FUNDING_NONE_1H = 1e-6     # under this a rate is near zero, and "times" says nothing
 # The limits of 31 Dec 2026, each by ``replay`` over our five-minute archive of 27 Oct to 30 Dec 2026 (18,498 readings)
+FRESH_S = 900            # a last reading older than this is not "the reading before"
+PRICE_STEP = 0.20        # no book moved 20% in one reading but Kora's CC/USDCx on 14 Dec, on its way back to the others' price
+MIN_BESIDE_USD = 1000    # the other venues' price counts with this much near it (at $500 Temple's quiet SBC book, right
+                         # all along, would have been out for 1,164 readings against one pool)
+BAND = (0.90, 1.10)      # a dollar token books are quoted in: SBC, trUSD and USDC read 0.9968 to 1.0197 on their books
 # Trading never moves the root of a pool's two reserves multiplied; a deposit or a withdrawal does. At 3 times 28 real
 # ones would have been left out for an hour, Tradecraft's largest pool among them; between 5.3 and 10 times there is
 # none, and other units come in tens
 SIZE_STEP = 8.0
 SIZE_MIN_USD = 1000      # the site's own floor for a pool
+OUT = ("price", "quote", "still")  # the findings that leave one order book out, by its market's name
 
 
 def _times(a: float, b: float) -> float:
@@ -99,7 +110,7 @@ class Guards:
 
     def __init__(self, state: dict | None) -> None:
         self.state = state if isinstance(state, dict) else {}
-        for k in ("volume", "fee", "funding", "reserves", "lists", "levels", "since", "size"):
+        for k in ("volume", "fee", "funding", "reserves", "lists", "levels", "since", "size", "price"):
             self.state.setdefault(k, {})
         self.state.setdefault("fee_changes", [])
         self.state.setdefault("ended", [])
@@ -116,6 +127,13 @@ class Guards:
     def end(self) -> list[dict]:
         """This tick's findings; what was not found again starts anew the next time."""
         self.state["since"] = {f"{x['venue']}:{x['kind']}": x["since"] for x in self.found}
+        apart = self.books_out()
+        for x in self.found:
+            # a book read by the venue's other route (temple_routes.py) and left out all the same is named once, with why it
+            # is out: of the others alone it is true that no figure leaves them out
+            if x["kind"] == "route" and (out := apart.get(x["venue"], set()) & set(x["names"])):
+                x.update(names=[s for s in x["names"] if s not in out], whole=False)
+        self.found = [x for x in self.found if x["kind"] != "route" or x["names"]]
         return self.found
 
     def _say(self, venue: str, kind: str, since: int | None = None, **facts) -> dict:
@@ -137,6 +155,15 @@ class Guards:
 
     def odd(self, venue: str, kind: str) -> dict | None:
         return next((x for x in self.found if x["venue"] == venue and x["kind"] == kind), None)
+
+    def books_out(self) -> dict[str, set[str]]:
+        """By venue, the order books this tick's findings leave out: read, and named with the reason (``OUT``), so they
+        are neither books that failed nor books we do not read."""
+        out: dict[str, set[str]] = {}
+        for x in self.found:
+            if x["kind"] in OUT:
+                out.setdefault(x["venue"], set()).update(x["names"])
+        return out
 
     # --- a venue's 24h volume ---
 
@@ -515,6 +542,95 @@ class Guards:
         """The same for pools read apart from ``reserves`` (Tradecraft's V7, whose reserves are not two numbers):
         id -> (name, dollars held or None)."""
         return self._sizes(venue, {i: (n, usd or 0.0, usd or 0.0, usd) for i, (n, usd) in pools.items()}, part)
+
+    # --- one order book's price ---
+
+    def prices(self, books: list[tuple], beside: dict[str, dict[str, tuple]]) -> set[tuple[str, str]]:
+        """``books``: (venue, market, token, price in dollars, dollars within 1% of it), every one read this tick.
+        ``beside``: token -> {venue: (price, dollars, whether it is an order book)}, the markets not judged here (the
+        pools). Returns the (venue, market) to leave out.
+
+        A book is held against its own last good price and against the other venues at the same moment, so a market that
+        falls everywhere is no fault. Until 31 Dec 2026 neither was looked at: Temple's CBTC at ten times its price made
+        CBTC $500,145 on the site, and Kora's at 30% more won best execution (cases x1, x2 of 30 Dec)."""
+        held = self.state["price"]
+        key = lambda b: f"{b[0]}:{b[1]}"  # noqa: E731
+        bad = {key(b) for b in books if "since" in held.get(key(b), {})}
+
+        def others(b) -> tuple[float | None, bool, float]:
+            """(the other venues' price of the token, whether it can overrule this book, the dollars behind it): an order
+            book elsewhere can, and pools alone when they are as deep; a thin pool is slow to follow and proves nothing."""
+            there = [(x[3], x[4], True) for x in books if x[2] == b[2] and x[0] != b[0] and key(x) not in bad]
+            there += [x for v, x in beside.get(b[2], {}).items() if v != b[0]]
+            depth = sum(x[1] for x in there)
+            if depth < MIN_BESIDE_USD:
+                return None, False, depth
+            return (sum(x[0] * x[1] for x in there) / depth,
+                    depth >= b[4] or any(x[2] and x[1] >= MIN_BESIDE_USD for x in there), depth)
+
+        def off(a: float, b: float) -> float:
+            return abs(a / b - 1)
+        for b in [b for b in books if key(b) in bad]:  # those out: is it over?
+            x, p = held[key(b)], b[3]
+            bad.discard(key(b))
+            ref, sure, _ = others(b)
+            if ref and off(p, ref) <= AGREE or not sure and x.get("p") and off(p, x["p"]) <= AGREE:
+                held[key(b)] = {"p": p, "r": ref, "t": self.now}
+                continue
+            if off(p, x["at"]) > AGREE:  # moved on again: where no other venue can tell, its hour starts anew
+                x.update(at=p, at_t=self.now)
+            if not sure and self.now - x["at_t"] >= ALONE_S:
+                held[key(b)] = {"p": p, "r": ref, "t": self.now}
+                continue
+            x.update(now=p, beside=ref, t=self.now)
+            bad.add(key(b))
+
+        def moved(b) -> float:
+            x = held.get(key(b), {})
+            return off(b[3], x["p"]) if x.get("p") else 0.0
+        for b in sorted((b for b in books if key(b) not in bad), key=moved, reverse=True):
+            x, p = held.get(key(b), {}), b[3]
+            ref, sure, depth = others(b)
+            gap = bool(ref) and off(p, ref) > AGREE
+            if moved(b) > PRICE_STEP and self.now - x["t"] <= FRESH_S and (gap or not ref):
+                wrong = True
+            elif gap and sure:
+                # two venues apart: the one that left where they last agreed is doubted, or the thinner if they never did
+                mine = moved(b) >= off(ref, x["r"]) if x.get("p") and x.get("r") else b[4] <= depth
+                wrong = mine and "off" in x and self.now - x["off"] <= FRESH_S
+                if not wrong:
+                    held[key(b)] = {**x, "off": self.now, "t": self.now if not x.get("p") else x["t"]}
+                    continue
+            else:
+                wrong = False
+            if wrong:
+                held[key(b)] = {**{k: x[k] for k in ("p", "r") if k in x}, "since": self.now, "at": p, "at_t": self.now,
+                                "now": p, "beside": ref, "t": self.now}
+                bad.add(key(b))
+            else:
+                held[key(b)] = {"p": p, "r": ref, "t": self.now}
+        for k in [k for k, x in held.items() if self.now - x["t"] > DAY]:
+            del held[k]
+        out = {(b[0], b[1]) for b in books if key(b) in bad}
+        for v, s in sorted(out):
+            x = held[f"{v}:{s}"]
+            self._say(v, "price", x["since"], names=[s], prices={s: [x.get("p"), x["now"], x["beside"]]})
+        return out
+
+    # --- a dollar token books are quoted in ---
+
+    def dollar(self, venue: str, quote: str, usd: float, books: list[str]) -> bool:
+        """Whether ``quote`` is a dollar at ``usd``; if not, ``books``, those quoted in it on ``venue``, are named as out.
+        Inside ``BAND`` it is taken at what it trades for, off its peg or not."""
+        if BAND[0] <= usd <= BAND[1]:
+            return True
+        if books:
+            self._say(venue, "quote", names=sorted(books), quotes={quote: float(usd)})
+        return False
+
+    def still(self, venue: str, market: str, since: float, off: float) -> None:
+        """A book unchanged since ``since`` whose price the other venues have left by ``off`` (a fraction of theirs)."""
+        self._say(venue, "still", int(since), names=[market], off={market: float(off)})
 
     # --- a venue's list of pools or markets ---
 

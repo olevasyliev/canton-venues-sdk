@@ -24,10 +24,13 @@ import gaps  # noqa: E402
 import guards as g  # noqa: E402
 import listings  # noqa: E402
 import model as m  # noqa: E402
+import selfcheck as sc  # noqa: E402
+import temple_routes  # noqa: E402
 import watchdog  # noqa: E402
 from test_accuracy_batch1 import _book, _state, _tick, _Venue  # noqa: E402
 from test_kora_trusd_2026_12_29 import _books, _kora  # noqa: E402
 from test_temple_every_quote_2026_12_30 import _temple  # noqa: E402
+from test_temple_public_book_2026_12_31 import _temple as _two_routes  # noqa: E402
 
 D = Decimal
 T0 = int(datetime(2026, 12, 31, 12, 0, tzinfo=UTC).timestamp())
@@ -47,6 +50,83 @@ def _run(steps, every: int = 300) -> list[list[dict]]:
 
 def _text(found: list[dict]) -> str:
     return " ".join(e["text"] for e in gaps.build(list(ROWS.values()), T0 + 900, since={}, stale={}, odd=found))
+
+
+# --- 3. one book's price ---
+
+def _prices(*ticks, beside: dict | None = None):
+    """``ticks``: {(venue, market): (price, dollars)} of the token A each; what each left out, and the findings."""
+    got = []
+    steps = [lambda x, t=t: got.append(x.prices([(v, s, "A", p, d) for (v, s), (p, d) in t.items()], beside or {})) for t in ticks]
+    return got, _run(steps)
+
+
+TEMPLE, KORA = ("temple", "A/USDC"), ("kora", "A-trUSD")
+CALM = {TEMPLE: (100.0, 900_000), KORA: (100.2, 60_000)}
+
+
+def test_a_price_ten_times_over_leaves_the_book_out_at_once_and_only_that_book():
+    wrong = {**CALM, TEMPLE: (1000.0, 900_000)}  # the deepest book of all: depth is no proof (case x1)
+    got, found = _prices(CALM, wrong, wrong, CALM)
+    assert got == [set(), {TEMPLE}, {TEMPLE}, set()] and not found[3]
+    assert found[2][0]["since"] == T0 + 300
+    text = _text(found[1])
+    assert "the price of its A/USDC book is $1,000, against $100.00 at its last good reading and $100.20 on the other venues" in text
+    line = watchdog._odd_line(found[1][0])
+    assert "the price of A/USDC is $1,000" in line and "Left out until back in line" in line
+
+
+def test_a_thinner_book_thirty_percent_up_is_the_one_left_out():
+    got, _ = _prices(CALM, {**CALM, KORA: (130.3, 60_000)})  # case x2
+    assert got[1] == {KORA}
+
+
+def test_a_market_that_falls_everywhere_is_no_fault():
+    down = {TEMPLE: (70.0, 900_000), KORA: (71.0, 60_000)}
+    pools = {"A": {"cantex": (97.0, 3_000, False)}}  # a thin pool nobody has traded in yet
+    assert _prices(CALM, down, down, beside=pools)[0] == [set()] * 3
+
+
+def test_twelve_percent_apart_takes_two_readings_and_blames_the_one_that_moved():
+    apart = {**CALM, TEMPLE: (112.0, 900_000)}
+    got, _ = _prices(CALM, apart, apart, apart)
+    assert got == [set(), set(), {TEMPLE}, {TEMPLE}]
+    assert _prices(CALM, apart, CALM, apart)[0] == [set()] * 4  # one reading each time: two books out of step
+    # never seen agreeing: the thinner of the two
+    assert _prices(apart, apart)[0][1] == {KORA}
+
+
+def test_thin_pools_alone_do_not_overrule_a_deep_book():
+    lone = lambda p: {TEMPLE: (p, 900_000)}  # noqa: E731
+    pools = {"A": {"cantex": (100.0, 3_000, False)}}
+    assert _prices(*map(lone, (100.0, 112.0, 112.0, 112.0)), beside=pools)[0] == [set()] * 4
+
+
+def test_a_price_no_other_venue_can_confirm_is_taken_once_it_has_held_for_an_hour():
+    lone = lambda p: {TEMPLE: (p, 900_000)}  # noqa: E731
+    got, found = _prices(lone(100.0), *[lone(150.0)] * 14)
+    assert got[1:13] == [{TEMPLE}] * 12 and got[13:] == [set(), set()]
+    assert "back in line or has held for an hour" in _text(found[1])
+    assert _prices(lone(100.0), lone(150.0), lone(101.0))[0] == [set(), {TEMPLE}, set()]  # or it is back
+    # and one that goes on moving has not held
+    assert all(_prices(lone(100.0), *[lone(150.0 * 1.2 ** (i // 6)) for i in range(20)])[0][1:])
+
+
+def test_a_real_move_of_a_tenth_on_one_venue_is_let_be_when_the_others_follow():
+    steps = [{TEMPLE: (100.0 * x, 900_000), KORA: (100.0 * y, 60_000)} for x, y in ((1, 1), (1.15, 1.02), (1.16, 1.12), (1.16, 1.16))]
+    assert _prices(*steps)[0] == [set()] * 4
+
+
+# --- 2. a dollar token as a quote ---
+
+def test_a_dollar_token_far_off_a_dollar_turns_nothing_into_dollars():
+    got = []
+    ask = lambda usd: lambda x: got.append(x.dollar("temple", "SBC", usd, ["A/SBC"]))  # noqa: E731
+    found = _run([ask(0.999), ask(0.95), ask(1.09), ask(9.99), ask(0.85), ask(1.0)])
+    assert got == [True, True, True, False, False, True] and [bool(x) for x in found] == [not x for x in got]
+    text = _text(found[3])
+    assert "SBC, the dollar token A/SBC is quoted in, trades at $9.99 there" in text and "between $0.90 and $1.10" in text
+    assert "SBC trades at $9.99 there, which is no dollar" in watchdog._odd_line(found[3][0])
 
 
 # --- 4. one pool's size ---
@@ -151,6 +231,13 @@ def test_the_owner_is_asked_only_for_what_does_not_end_by_itself():
         assert text.endswith(watchdog.NO_ACT)
 
 
+def test_two_books_out_at_once_are_one_sentence():
+    pair = {("temple", "A/USDC"): (100.0, 900_000), ("temple", "A/B"): (100.0, 90_000), KORA: (100.2, 60_000)}
+    _, found = _prices(pair, {k: (p * 10 if k != KORA else p, d) for k, (p, d) in pair.items()})
+    assert "the prices of its A/B and A/USDC books are far from their last ones and from the other venues', so they are" in _text(found[1])
+    assert "the prices of A/B, A/USDC are far from" in watchdog._odd_line(found[1][0])
+
+
 # --- through the collector: ticks on one state folder ---
 
 def _left_out(out: dict, missing: str) -> dict:
@@ -163,6 +250,110 @@ def _token(out: dict, key: str) -> dict:
     return next(t for t in out["tokens"]["tokens"] if t["key"] == key)
 
 
+def test_the_collector_leaves_out_a_book_whose_price_jumped(tmp_path, monkeypatch):
+    kora = {"kora": _kora()}
+    before = _tick(tmp_path, monkeypatch, optional=kora)
+    books = {"CC/USDCx": _book("CC/USDCx", "0.1172", "50000", "0.00001"), "CBTC/USDCx": _book("CBTC/USDCx", "837000", "0.5", "10")}
+    temple = _Venue(tickers=[SimpleNamespace(symbol=s) for s in books], order_book=lambda s, *_: books[s], settled_volume={
+        "markets": [{"symbol": s, "quote_volume": "1000000"} for s in books], "total_volume_usd": "2000000"})
+    out = _tick(tmp_path, monkeypatch, optional={**kora, "temple": temple})
+    e = _left_out(out, "books_odd")
+    assert e["venue"] == "temple" and e["markets"] == ["CBTC/USDCx"] and "$837,000" in e["text"]
+    was, now = _token(before, "CBTC"), _token(out, "CBTC")
+    assert "temple" in was["venues"] and "temple" not in now["venues"] and now["price_usd"] == pytest.approx(was["price_usd"], rel=5e-3)
+    assert not [b for b in out["pools"]["books"]["CBTC"].values() if b["venue"] == "temple"]
+    assert "markets" not in {x["missing"] for x in out["summary"]["not_read"] if x["venue"] == "temple"}  # said once, with its reason
+    assert "CBTC/USDCx" not in (out["summary"].get("temple_unread") or {})
+
+
+def test_the_volume_of_a_book_left_out_is_on_no_price_of_ours(tmp_path, monkeypatch):
+    """Temple's among them since the self-check counts its unread books too (31 Dec 2026): both have to say one share."""
+    _tick(tmp_path, monkeypatch, optional={"temple": _temple()})
+    t = _temple(**{"eXAU/USDC": _book("eXAU/USDC", "35500", "5", "5")})
+    out = _tick(tmp_path, monkeypatch, optional={"temple": t})
+    assert _left_out(out, "books_odd")["markets"] == ["CBTC/eXAU", "eXAU/USDC"]  # and the one quoted in it
+    r = sc.Result()
+    sc._spot_totals(out["venues"], r, out["pools"])
+    assert not r.findings and out["venues"]["spot_priced_share"] < 0.95
+
+
+def _by(book, price):
+    side = lambda levels: tuple(dataclasses.replace(lv, price=lv.price * D(str(price))) for lv in levels)  # noqa: E731
+    return dataclasses.replace(book, bids=side(book.bids), asks=side(book.asks))
+
+
+@pytest.mark.parametrize("keyed, public, said, usd", [
+    (10, 1, "route", 83_700),       # our key's book alone is wrong: the public one stands in, and nothing is left out
+    (10, 10, "books_odd", None),    # Temple itself is wrong, on both routes
+    (15, 10, "books_odd", None)])   # both wrong, and not alike: read by the other route and left out all the same
+def test_one_book_wrong_by_one_route_or_by_both_is_said_once(tmp_path, monkeypatch, keyed, public, said, usd):
+    monkeypatch.setattr(temple_routes, "ON", True)
+    for k in ("AGAIN_S", "PACE_S", "WAIT_S"):
+        monkeypatch.setattr(temple_routes, k, 0.0)
+    kora = {"kora": _kora()}
+    _tick(tmp_path, monkeypatch, optional={**kora, "temple": _two_routes()})
+    wrong = lambda f: lambda b, n: _by(b, f) if b.symbol == "CBTC/USDC" else b  # noqa: E731
+    out = _tick(tmp_path, monkeypatch, optional={**kora, "temple": _two_routes(wrong(keyed), wrong(public))})
+    e = _left_out(out, said)
+    assert e["markets"] == ["CBTC/USDC"] and [x["missing"] for x in out["summary"]["not_read"] if x["venue"] == "temple"] == [said]
+    assert [x["kind"] for x in out["summary"]["odd"]] == [{"route": "route", "books_odd": "price"}[said]]
+    at = _token(out, "CBTC")["venues"].get("temple")
+    assert at is None if usd is None else at["price_usd"] == pytest.approx(usd, rel=1e-3)
+
+
+def test_books_read_by_the_other_route_name_only_those_in_our_figures():
+    def step(x):
+        x._say("temple", "route", names=["A/USDC", "B/USDC", "C/USDC"], why="refused", whole=True)
+        x.still("temple", "A/USDC", T0 - 3000, 0.04)
+    found, = _run([step])
+    route = next(x for x in found if x["kind"] == "route")
+    assert route["names"] == ["B/USDC", "C/USDC"] and not route["whole"]
+    assert "the B/USDC and C/USDC order books we read with our account key cannot be read" in _text(found)
+
+
+def test_every_book_of_a_venue_left_out_is_not_a_venue_whose_books_were_not_read(tmp_path, monkeypatch):
+    kora = {"kora": _kora()}
+    _tick(tmp_path, monkeypatch, optional={**kora, "temple": _two_routes()})
+    out = _tick(tmp_path, monkeypatch, optional={**kora, "temple": _two_routes(lambda b, n: _by(b, 10))})
+    said = [x for x in out["summary"]["not_read"] if x["venue"] == "temple"]  # USDC at $10 is no dollar either: a reason of its own
+    assert {x["missing"] for x in said} == {"books_odd", "books_quote"}
+    names = [s for x in said for s in x["markets"]]
+    assert len(names) == len(set(names)) and not out["summary"]["temple_priced"]
+    owner = watchdog._troubles(out["summary"], out["summary"]["t"] + watchdog.STALE_S + 60, False)
+    assert "they answer, and each is left out for its price" in owner["temple_book"][1] and "our key" not in owner["temple_book"][1]
+    r = sc.Result()
+    sc._gaps_said({k: out[k] for k in ("summary", "venues", "pools", "tokens", "execution")}, out["summary"], r)
+    assert not [x for x in r.findings if "temple" in str(x)]
+
+
+def test_the_collector_leaves_out_a_cc_book_whose_price_jumped(tmp_path, monkeypatch):
+    before = _tick(tmp_path, monkeypatch, optional={"kora": _kora()})
+    out = _tick(tmp_path, monkeypatch, optional={"kora": _kora({**_books(), "CC-USDCx": _book("CC-USDCx", "1.172", "20000", "0.0001")})})
+    e = _left_out(out, "books_odd")
+    assert (e["venue"], e["markets"]) == ("kora", ["CC-USDCx"])
+    assert out["summary"]["cc_usd"] == pytest.approx(before["summary"]["cc_usd"], rel=5e-3)
+    assert "kora" not in out["summary"]["cc_depth_by_venue"]
+
+
+def test_the_collector_converts_nothing_through_a_dollar_token_that_is_none(tmp_path, monkeypatch):
+    out = _tick(tmp_path, monkeypatch, optional={"temple": _temple(sbc="9.99")})
+    e = _left_out(out, "books_quote")
+    assert e["markets"] == ["cSOL/SBC"] and "SBC, the dollar token cSOL/SBC is quoted in, trades at $9.99" in e["text"]
+    csol = _token(out, "CSOL")
+    assert csol["venues"]["temple"]["market"] == "cSOL/USDC" and "books" not in csol["venues"]["temple"] and csol["price_usd"] == pytest.approx(60, rel=2e-3)
+    assert "cSOL/SBC" not in (out["summary"].get("temple_unread") or {})
+    off = _tick(tmp_path / "b", monkeypatch, optional={"temple": _temple(sbc="0.95")})  # inside the band: what it trades for
+    assert not [x for x in off["summary"]["not_read"] if x["missing"] == "books_quote"]
+    assert _token(off, "CSOL")["venues"]["temple"]["books"] == 2
+
+
+def test_the_collector_converts_nothing_through_a_trusd_that_is_no_dollar(tmp_path, monkeypatch):
+    out = _tick(tmp_path, monkeypatch, optional={"kora": _kora(_books(trusd="0.80"))})
+    e = _left_out(out, "books_quote")
+    assert (e["venue"], e["markets"]) == ("kora", ["CBTC-trUSD", "eXAU-trUSD"]) and "trUSD, the dollar token" in e["text"]
+    assert "kora" not in _token(out, "CBTC")["venues"] and "kora" in out["summary"]["cc_depth_by_venue"]
+
+
 def test_the_collector_leaves_out_a_pool_whose_size_jumped(tmp_path, monkeypatch):
     more = [_state("cETH", "100000", "4")]
     _tick(tmp_path, monkeypatch, states=more)
@@ -173,3 +364,23 @@ def test_the_collector_leaves_out_a_pool_whose_size_jumped(tmp_path, monkeypatch
     e = _left_out(out, "pools_size")
     assert e["markets"] == ["CC/CBTC"] and "1,000 times up" in e["text"]
     assert "CC/CBTC" not in {p["pair"] for p in out["lp"]["pools"]} and sum(p["tvl_usd"] for p in out["lp"]["pools"]) < 1e6
+
+
+def test_a_frozen_cc_book_is_told_by_the_other_venues(tmp_path, monkeypatch):
+    """Case k: Temple's CC book stood still with CC 3% dearer everywhere else, and was "best" for 80 minutes."""
+    kora = lambda mid: {"kora": _kora({**_books(), "CC-USDCx": _book("CC-USDCx", mid, "20000", "0.00001")})}  # noqa: E731
+    first = _tick(tmp_path, monkeypatch, optional=kora("0.1172"))
+    path = next(tmp_path.rglob("books_still.json"))
+    held = json.loads(path.read_text())
+    held["temple"]["at"]["CC/USDCx"] = int(time.time()) - 1200  # as twenty minutes later
+    path.write_text(json.dumps(held))
+    second = _tick(tmp_path, monkeypatch, optional=kora("0.1208"))  # Kora moves; it is seen from the next reading
+    assert "temple" in second["summary"]["cc_depth_by_venue"] and first["summary"]["cc_usd"] == pytest.approx(0.1172, rel=2e-3)
+    held = json.loads(path.read_text())
+    held["temple"]["at"]["CC/USDCx"] = int(time.time()) - 1500
+    path.write_text(json.dumps(held))
+    out = _tick(tmp_path, monkeypatch, optional=kora("0.1208"))
+    e = _left_out(out, "books_still")
+    assert (e["venue"], e["markets"]) == ("temple", ["CC/USDCx"]) and "has not changed since" in e["text"]
+    assert "temple" not in out["summary"]["cc_depth_by_venue"] and out["summary"]["cc_usd"] == pytest.approx(0.1208, rel=5e-3)
+    assert "CC/USDCx" not in (out["summary"].get("temple_unread") or {})

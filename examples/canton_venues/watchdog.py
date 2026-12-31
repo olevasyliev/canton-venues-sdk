@@ -241,7 +241,8 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
     sources = summary.get("sources") or {}
     book_t = sources.get("temple_book")
     if summary.get("temple_priced") is False and (book_t is None or now_s - book_t > STALE_S):
-        why = summary.get("temple_error") or "its API or our key"
+        left = any(x["venue"] == "temple" and x["kind"] in ("price", "quote", "still") for x in summary.get("odd") or [])
+        why = summary.get("temple_error") or ("they answer, and each is left out for its price" if left else "its API or our key")
         out["temple_book"] = (book_t or now_s, f"Temple's order books are not read ({html.escape(str(why)[:200])}): "
                                                "Temple shows volume only"
                                                + (f", since {_when(book_t)}." if book_t else "."))
