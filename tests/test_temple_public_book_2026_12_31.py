@@ -1,0 +1,414 @@
+"""Temple's order books by two routes: our account key's and the public one beside it (review of 30 Dec 2026, step 4).
+
+The keyed books cut to five levels, ten times over in price, standing still or refused left the site with the wrong
+Temple, or with none; the same books are given without a key. All figures here are made up."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "canton_venues"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import collect  # noqa: E402
+import gaps  # noqa: E402
+import guards  # noqa: E402
+import temple_routes as tr  # noqa: E402
+import watchdog as wd  # noqa: E402
+import xfigures  # noqa: E402
+from cantonvenues import TempleAdapter  # noqa: E402
+from cantonvenues.core.models import BookLevel  # noqa: E402
+from cantonvenues.core.venue import VenueRequestError  # noqa: E402
+from test_accuracy_batch1 import TEMPLE_CC_MID, _book, _tick, _Venue  # noqa: E402
+
+D = Decimal
+CC, CBTC, SBC = "CC/USDC", "CBTC/USDC", "SBC/USDC"
+
+
+# --- one tick's reading, book by book ---------------------------------------------------------------------------
+
+def _cut(book, n):
+    return replace(book, bids=book.bids[:n], asks=book.asks[:n])
+
+
+def _by(book, price=1, size=1):
+    side = lambda levels: tuple(BookLevel(lv.price * D(str(price)), lv.size * D(str(size))) for lv in levels)  # noqa: E731
+    return replace(book, bids=side(book.bids), asks=side(book.asks))
+
+
+class Two:
+    """Temple by two routes. ``keyed`` and ``public`` answer (symbol, how many times it was asked before) with a book, or raise."""
+
+    has_key = True
+
+    def __init__(self, keyed=None, public=None, books=None):
+        self.books = books or {CC: _book(CC, "0.2", "1000", "0.0001")}
+        self.answers = {"keyed": keyed or (lambda b, n: b), "public": public or (lambda b, n: b)}
+        self.asked: list[tuple[str, str]] = []
+
+    def _give(self, route, symbol):
+        n = self.asked.count((route, symbol))
+        self.asked.append((route, symbol))
+        got = self.answers[route](replace(self.books[symbol], timestamp=datetime.now(UTC)), n)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    async def order_book(self, symbol, depth):
+        return self._give("keyed", symbol)
+
+    async def public_order_book(self, symbol):
+        return self._give("public", symbol)
+
+    async def tickers(self):
+        return [SimpleNamespace(symbol=s) for s in self.books]
+
+    async def listed_volumes(self):
+        return {s: (D(1000), D(1)) for s in self.books}
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    for k in ("AGAIN_S", "PACE_S", "WAIT_S"):
+        monkeypatch.setattr(tr, k, 0.0)
+
+
+async def _read(temple, state=None, symbol=CC):
+    two = tr.Routes(temple, {} if state is None else state, 600)
+    first = await two.book(symbol)
+    return two, (await two.again(symbol, first) if first is not None else None)
+
+
+def _hour(near: float, mid: float = 0.2, now: int | None = None) -> dict:
+    """The state of a market read every five minutes for the last hour."""
+    now = now or int(time.time())
+    return {"books": {CC: {"near": [[now - 300 * k, near] for k in range(11, 0, -1)], "mid": [now - 300, mid]}}}
+
+
+NEAR = tr._near(_book(CC, "0.2", "1000", "0.0001"))
+
+
+async def test_two_equal_books_are_one_reading_and_nothing_is_said():
+    temple = Two()
+    two, book = await _read(temple)
+    assert len(book.bids) == 60 and not two.off and not two.notes
+    assert sorted(temple.asked) == [("keyed", CC), ("public", CC)]
+
+
+@pytest.mark.parametrize(("keyed", "why"), [
+    (lambda b, n: _cut(b, 5), "short"),
+    (lambda b, n: _cut(b, 24), "short"),  # 40% of its levels
+    (lambda b, n: _by(b, price=10), "price"),
+    (lambda b, n: _by(b, size=D("0.4")), "size"),
+    (lambda b, n: _by(b, size=1000), "size"),
+    (lambda b, n: replace(b, asks=()), "unusable"),
+    (lambda b, n: replace(b, timestamp=b.timestamp - timedelta(hours=1)), "unusable"),
+])
+async def test_a_keyed_book_that_differs_twice_gives_way_to_the_public_one(keyed, why):
+    temple = Two(keyed)
+    two, book = await _read(temple, _hour(NEAR))
+    assert (len(book.bids), float(book.mid_price), tr._near(book)) == (60, pytest.approx(0.2), pytest.approx(NEAR))
+    assert two.off[CC]["why"] == why
+    assert temple.asked.count(("keyed", CC)) == 2  # it was looked at twice before it was called wrong
+    if why == "short":
+        assert two.off[CC]["was"] == 60 and two.off[CC]["now"] in (5, 24)
+
+
+async def test_a_difference_of_one_instant_is_no_fault():
+    # Temple's makers pull and put back their largest orders within about a second
+    two, book = await _read(Two(lambda b, n: _cut(b, 5) if n == 0 else b), _hour(NEAR))
+    assert len(book.bids) == 60 and not two.off
+
+
+@pytest.mark.parametrize("public", [lambda b, n: _cut(b, 5), lambda b, n: _by(b, price=10), lambda b, n: _by(b, size=D("0.1")),
+                                    lambda b, n: replace(b, bids=()), lambda b, n: VenueRequestError("HTTP 429: slow down"),
+                                    lambda b, n: VenueRequestError("unexpected"), lambda b, n: TimeoutError()])
+async def test_a_wrong_or_silent_public_route_never_costs_the_keyed_book(public):
+    two, book = await _read(Two(public=public), _hour(NEAR))
+    assert (len(book.bids), float(book.mid_price), tr._near(book)) == (60, pytest.approx(0.2), pytest.approx(NEAR))
+    assert not two.off
+
+
+@pytest.mark.parametrize(("refusal", "error"), [
+    (VenueRequestError("HTTP 429: rate limit exceeded"), "HTTP 429"), (VenueRequestError("unexpected orderbook response: {'x': 1}"), "an answer we cannot read"),
+    (TimeoutError(), "no answer in time")])
+async def test_a_refused_keyed_book_is_read_by_the_public_route_at_once(refusal, error):
+    temple = Two(lambda b, n: refusal)
+    two, book = await _read(temple)
+    assert len(book.bids) == 60 and two.off[CC] == {"why": "refused", "error": error}
+    assert temple.asked.count(("public", CC)) == 1
+
+
+async def test_a_refused_route_is_not_asked_for_every_book():
+    books = {f"T{i}/USDC": _book(f"T{i}/USDC", "2", "100", "0.001") for i in range(9)}
+    temple = Two(lambda b, n: VenueRequestError("HTTP 429"), books=books)
+    two = tr.Routes(temple, {}, 600)
+    for s in books:
+        assert await two.again(s, await two.book(s))
+    assert sum(r == "keyed" for r, _ in temple.asked) == 2 * tr.GIVE_UP and len(two.off) == 9
+
+
+async def test_neither_route_raises_and_a_closed_market_does_not():
+    down = lambda b, n: VenueRequestError("HTTP 502")  # noqa: E731
+    with pytest.raises(VenueRequestError, match="no public book either"):
+        await tr.Routes(Two(down, down), {}, 600).book(CC)
+    closed = lambda b, n: VenueRequestError("HTTP 404: Symbol not supported")  # noqa: E731
+    empty = lambda b, n: replace(b, bids=(), asks=())  # noqa: E731
+    for public in (empty, down):
+        assert await tr.Routes(Two(closed, public), {}, 600).book(CC) is None
+
+
+async def test_the_list_of_markets_comes_from_the_public_route_when_the_key_is_refused():
+    temple = Two()
+
+    async def no(*_):
+        raise VenueRequestError("HTTP 401: API_KEY_AUTH_FAILED")
+    temple.tickers = no
+    two = tr.Routes(temple, {}, 600)
+    assert [t.symbol for t in await two.tickers()] == [CC]
+    assert await two.book(CC) and ("keyed", CC) not in temple.asked and two._first[CC][3] == ("keyed", "refused", "HTTP 401")
+
+
+async def test_a_book_that_stopped_on_one_route_alone_is_seen_at_the_next_tick(monkeypatch):
+    state, now = {}, int(time.time())
+    for k, wrong in (("keyed", True), ("public", False)):
+        state.clear()
+        for tick in range(3):
+            stands = lambda b, n: b  # noqa: E731
+            moves = lambda b, n, tick=tick: _by(b, size=1 + D(tick) / 1000)  # noqa: E731
+            two = tr.Routes(Two(**{"keyed": moves, "public": moves, k: stands}), state, 600)
+            two.now = now + 300 * tick
+            book = await two.again(CC, await two.book(CC))
+            assert bool(two.off) == (wrong and tick > 0), (k, tick)
+            if tick:
+                assert book.bids[0].size == 1000 * (1 + D(tick) / 1000)  # the one that moves is published
+
+
+async def test_a_thin_book_is_read_once_more_and_the_second_reading_is_published():
+    thin = lambda b, n: _by(b, size=D("0.1")) if n == 0 else b  # noqa: E731
+    temple = Two(thin, thin)
+    two, book = await _read(temple, _hour(NEAR))
+    assert tr._near(book) == pytest.approx(NEAR) and not two.off
+    assert temple.asked == [("keyed", CC), ("public", CC), ("public", CC)] and "10% of its usual depth, 100%" in two.notes[0]
+
+
+async def test_a_book_thin_both_times_is_real_and_thin_without_an_hour_behind_it_is_not_asked_again():
+    low = lambda b, n: _by(b, size=D("0.1"))  # noqa: E731
+    two, book = await _read(Two(low, low), _hour(NEAR))
+    assert tr._near(book) == pytest.approx(NEAR / 10) and not two.off
+    temple = Two(low, low)
+    await _read(temple)
+    assert len(temple.asked) == 2
+
+
+async def test_the_second_readings_of_a_tick_have_a_limit(monkeypatch):
+    monkeypatch.setattr(tr, "AGAIN_LIMIT_S", 0.0)
+    temple = Two(lambda b, n: _cut(b, 5))
+    two, book = await _read(temple)
+    assert len(temple.asked) == 2 and two.off and len(book.bids) == 60  # judged by the first look alone
+
+
+# --- the collector, the words and the owner ---------------------------------------------------------------------
+
+def _temple(keyed=None, public=None, **more):
+    books = {CC: _book(CC, TEMPLE_CC_MID, "50000", "0.00001"), CBTC: _book(CBTC, "83700", "0.5", "1"), SBC: _book(SBC, "0.999", "90000", "0.0001"),
+             "USDC/USDCx": _book("USDC/USDCx", "1", "5000", "0.0001")}
+    two = Two(keyed, public, books)
+    volume = {CC: "4000000", CBTC: "1000000", SBC: "50000"}
+    v = _Venue(tickers=[SimpleNamespace(symbol=s) for s in books], order_book=lambda s, *_: two._give("keyed", s),
+               public_order_book=lambda s: two._give("public", s), listed_volumes={s: (D(x), None) for s, x in volume.items()},
+               settled_volume={"markets": [{"symbol": s, "quote_volume": x} for s, x in volume.items()],
+                               "total_volume_usd": str(sum(map(float, volume.values())))}, **more)
+    v.two = two
+    return v
+
+
+def _row(out):
+    return next(x for x in out["venues"]["venues"] if x["id"] == "temple")
+
+
+def _said(out):
+    return [x for x in out["summary"]["not_read"] if x["venue"] == "temple"]
+
+
+def test_switched_off_the_public_books_are_never_asked_for(tmp_path, monkeypatch):
+    assert tr.ON is False
+    temple = _temple(lambda b, n: _cut(b, 5))
+    out = _tick(tmp_path, monkeypatch, optional={"temple": temple})
+    assert temple.two.asked and all(route == "keyed" for route, _ in temple.two.asked)
+    assert not list(tmp_path.rglob("temple_routes.json"))
+    assert "Order books from Temple's API (account key); settled" in _row(out)["note"] and not _said(out)
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setattr(tr, "ON", True)
+
+
+def test_switched_on_with_two_equal_routes_the_figures_are_the_same(tmp_path, monkeypatch):
+    off = _tick(tmp_path / "off", monkeypatch, optional={"temple": _temple()})
+    monkeypatch.setattr(tr, "ON", True)
+    out = _tick(tmp_path / "on", monkeypatch, optional={"temple": _temple()})
+    assert out["summary"]["cc_depth_1pct_usd"] == off["summary"]["cc_depth_1pct_usd"] and out["summary"]["cc_usd"] == off["summary"]["cc_usd"]
+    assert out["pools"]["books"] == off["pools"]["books"] and not _said(out)
+    assert "(account key, held against its public route)" in _row(out)["note"]
+
+
+@pytest.mark.parametrize(("keyed", "says"), [
+    (lambda b, n: _cut(b, 5), "the order books we read with our account key come with about 5 price levels instead of 60"),
+    (lambda b, n: VenueRequestError("HTTP 429: too many"), "the order books we read with our account key cannot be read")])
+def test_the_site_keeps_temples_books_and_says_where_they_come_from(tmp_path, monkeypatch, on, keyed, says):
+    good = _tick(tmp_path / "good", monkeypatch, optional={"temple": _temple()})
+    out = _tick(tmp_path / "bad", monkeypatch, optional={"temple": _temple(keyed)})
+    assert out["summary"]["cc_depth_1pct_usd"] == good["summary"]["cc_depth_1pct_usd"] and out["summary"]["temple_priced"] is True
+    (x,) = _said(out)
+    assert x["missing"] == "route" and x["affects"] == ["prices"] and says in x["text"] and not x.get("markets")
+    assert "read from its public route here, which needs no key. No figure here leaves them out." in x["text"]
+    assert "(its public route)" in _row(out)["note"] and _row(out)["status"] == "priced"
+    assert gaps.line([x], "Not in these figures:").startswith("Read by another route: Temple's order books (its public route since ")
+    assert xfigures._left({"not_read": [x]}, "CBTC") == "" and not gaps.hides([x], "kora", "prices", int(time.time()))  # it is all there
+
+
+def test_one_market_by_the_other_route_is_said_of_that_market(tmp_path, monkeypatch, on):
+    out = _tick(tmp_path, monkeypatch, optional={"temple": _temple(lambda b, n: _by(b, price=10) if b.symbol == CBTC else b)})
+    (x,) = _said(out)
+    assert x["markets"] == [CBTC] and "the CBTC/USDC order book we read with our account key shows another price than its public one, so it is read" in x["text"]
+    token = next(t for t in out["tokens"]["tokens"] if t["key"] == "CBTC")
+    assert token["venues"]["temple"]["price_usd"] == pytest.approx(83700, rel=1e-3)
+    assert "held against its public route" in _row(out)["note"]
+
+
+def test_with_no_key_at_all_the_public_route_prices_temple(tmp_path, monkeypatch, on):
+    temple = _temple()
+    temple.has_key = False
+    out = _tick(tmp_path, monkeypatch, optional={"temple": temple})
+    assert out["summary"]["temple_priced"] is True and all(route == "public" for route, _ in temple.two.asked)
+    assert _said(out)[0]["missing"] == "route"
+
+
+def test_both_routes_down_is_temple_not_read_as_before(tmp_path, monkeypatch, on):
+    no = lambda b, n: VenueRequestError("HTTP 502")  # noqa: E731
+    out = _tick(tmp_path, monkeypatch, optional={"temple": _temple(no, no)})
+    assert not out["summary"].get("temple_priced") and "route" not in {x["missing"] for x in _said(out)}
+    assert any(x["missing"] == "books" for x in _said(out))
+
+
+def _finding(since, **more):
+    return {"venue": "temple", "kind": "route", "since": since, "names": [CC, CBTC], "whole": True, "why": "short", "now": 5, "was": 60, **more}
+
+
+def test_the_owner_hears_once_that_nothing_is_missing_and_there_is_nothing_to_do():
+    now = 1798700000
+    s = {"t": now, "odd": [_finding(now - 300)], "sources": {}}
+    assert not wd._troubles(s, now, False)  # two readings: not yet
+    got = wd._troubles({**s, "odd": [_finding(now - 900)]}, now, False)
+    assert set(got) == {"route:temple"}
+    text = got["route:temple"][1]
+    assert "the order books we read with our account key come with about 5 price levels instead of 60" in text
+    assert "The site reads the same books from Temple's public route instead, so no price or depth is missing" in text
+    refused = wd._route_line(_finding(now - 900, why="refused", error="HTTP 429", now=None, was=None))
+    assert "cannot be read (HTTP 429). The site" in refused
+
+
+def test_every_reason_reads_as_a_sentence_for_all_books_two_and_one():
+    for why in gaps.ROUTE:
+        for names, whole in (([CC, CBTC], True), ([CC, CBTC], False), ([CC], False)):
+            text = gaps.route_words(_finding(1, why=why, names=names, whole=whole))
+            assert "{" not in text and "None" not in text
+            assert (" order books " in text) == (len(names) == 2)
+
+
+def test_a_route_finding_reaches_the_reader_through_the_guards():
+    g = guards.Guards({})
+    g.begin(1798700000)
+    two = SimpleNamespace(off={CC: {"why": "price"}, CBTC: {"why": "price"}, SBC: {"why": "size"}}, published=4)
+    tr.Routes.said(two, g)
+    (x,) = g.end()
+    assert x["kind"] == "route" and x["why"] == "price" and x["names"] == [CBTC, CC, SBC] and not x["whole"]
+
+
+# --- what the page says -----------------------------------------------------------------------------------------
+
+def test_the_page_never_says_the_books_cannot_be_checked(monkeypatch):
+    off = tr.checked("Temple", [])
+    assert off.startswith("Books are read with our Temple account key. Temple also gives its books ") and "anyone can check them" in off
+    monkeypatch.setattr(tr, "ON", True)
+    normal = tr.checked("Temple", [])
+    whole = tr.checked("Temple", [{"missing": "route"}])
+    some = tr.checked("Temple", [{"missing": "route", "markets": [CBTC]}])
+    assert "Books are read with our Temple account key and held at every reading against" in normal
+    assert "read right now from Temple&#x27;s" in whole and "with our" not in whole
+    assert "but for CBTC/USDC, read right now from Temple" in some
+    for text in (off, normal, whole, some):
+        assert "cannot" not in text and tr.PUBLIC_URL in text
+
+
+# --- the check run on the server before the switch is turned on -------------------------------------------------
+
+class Raw(Two):
+    """Both routes with the keyed answer as Temple sends it."""
+
+    async def keyed_answer(self, symbol, depth):
+        b = self._give("keyed", symbol)
+        side = lambda levels: [{"price": float(x.price), "quantity": float(x.size), "available_quantity": float(x.size)} for x in levels]  # noqa: E731
+        return {"orderbook": {"symbol": symbol, "timestamp": b.timestamp.isoformat(), "bids": side(b.bids), "asks": side(b.asks)}}
+
+    keyed_book = staticmethod(TempleAdapter.keyed_book)
+
+
+BOOKS = {CC: _book(CC, "0.2", "1234.5", "0.0001"), "cSOL/SBC": _book("cSOL/SBC", "60", "3.25", "0.01"), SBC: _book(SBC, "1", "4321", "0.0001")}
+
+
+async def test_the_check_says_the_routes_are_the_same_and_prints_no_book():
+    lines: list[str] = []
+    ok, line = await tr.compare(Raw(books=BOOKS), rounds=2, pace_s=0, out=lines.append)
+    assert ok and line.startswith("THE SAME: 6 of 6 readings are equal level for level") and "The switch can be turned on" in line
+    text = "\n".join(lines)
+    assert "60/60" in text and "0.1999 / 0.2001" in text  # counts and best prices
+    assert "1234.5" not in text and "0.1998" not in text  # no size, no level behind the best
+    assert "Every keyed level states the same quantity and available quantity" in text
+
+
+@pytest.mark.parametrize("keyed", [lambda b, n: _cut(b, 50), lambda b, n: _by(b, size=D("0.9")), lambda b, n: _by(b, price=D("1.001"))])
+async def test_the_check_says_when_they_are_not(keyed):
+    ok, line = await tr.compare(Raw(keyed, books=BOOKS), rounds=1, pace_s=0, out=lambda *_: None)
+    assert not ok and line.startswith("NOT THE SAME: 3 of 3") and "Leave the switch off" in line
+
+
+async def test_the_check_does_not_settle_on_failed_or_moving_books():
+    ok, line = await tr.compare(Raw(lambda b, n: VenueRequestError("HTTP 429"), books=BOOKS), rounds=1, pace_s=0, out=lambda *_: None)
+    assert not ok and "no book was read by both routes" in line
+    one = lambda b, n: VenueRequestError("HTTP 502") if b.symbol == CC else b  # noqa: E731
+    ok, line = await tr.compare(Raw(one, books=BOOKS), rounds=1, pace_s=0, out=lambda *_: None)
+    assert not ok and "1 of 3 readings failed on one route (HTTP 502)" in line
+    turn = {"n": 0}
+
+    def moving(b, n):  # one level of 120 changes between any two readings
+        turn["n"] += 1
+        return replace(b, bids=(replace(b.bids[0], size=b.bids[0].size + turn["n"]), *b.bids[1:]))
+    ok, line = await tr.compare(Raw(moving, moving, books=BOOKS), rounds=1, pace_s=0, out=lambda *_: None)
+    assert not ok and "only 0 of 3 readings are equal" in line
+
+
+async def test_the_check_without_a_key_says_so(monkeypatch, capsys):
+    monkeypatch.delenv("TEMPLE_API_KEY", raising=False)
+    assert await tr.main(1) == 2
+    assert "TEMPLE_API_KEY is not in the environment" in capsys.readouterr().out
+
+
+def test_the_kept_state_is_small_and_holds_no_book(tmp_path, monkeypatch, on):
+    _tick(tmp_path, monkeypatch, optional={"temple": _temple()})
+    (path,) = tmp_path.rglob("temple_routes.json")
+    held = json.loads(path.read_text())["books"]
+    assert set(held) == {CC, CBTC, SBC, "USDC/USDCx"}
+    assert all(set(x) == {"keyed", "public", "near", "mid"} for x in held.values()) and path.stat().st_size < 1500
+    assert collect.temple_routes is tr

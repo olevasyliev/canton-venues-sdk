@@ -16,6 +16,7 @@ page, the venue pages and the MCP server. Each entry::
 volume, while its prices are read), ``volume_part`` (some of its markets have no figure), ``markets`` (some
 books gave no usable prices, or trade and are not read by us at all), ``pairs`` (a comparison that could not be computed, no venue's fault).
 ``since`` is null when we do not know since when. The words say what we could not read, never whose fault it is.
+One kind leaves nothing out: ``route``, books read by another route of the venue's than the usual one (temple_routes.py).
 """
 
 from __future__ import annotations
@@ -74,7 +75,7 @@ def _many(times: float) -> str:
     return f"{times:,.0f} times up" if times >= 1 else f"{1 / times:,.0f} times down" if times > 0 else "to nothing"
 
 
-SAID = {"volume": "volume_odd", "fee": "fees", "pool": "pools_odd", "list": "list", "levels": "levels", "funding": "funding"}  # guards.py's kind -> ``missing``
+SAID = {"volume": "volume_odd", "fee": "fees", "pool": "pools_odd", "list": "list", "levels": "levels", "funding": "funding", "route": "route"}  # guards.py's kind -> ``missing``
 
 
 def volume_words(name: str, x: dict, when_, perps: bool = False) -> tuple[str, str]:
@@ -127,6 +128,24 @@ def _volume_odd(v: str, name: str, x: dict, perps: bool, now: int) -> dict:
                   " ".join(volume_words(name, x, lambda t: when(t, now), perps)), x.get("names") or ()) | ({"doubt": True} if stands else {})
 
 
+# what is wrong with the books our account key gives, against the same ones on the venue's public route (temple_routes.py
+# ``judge``): of several books, of one
+ROUTE = {"refused": ("cannot be read", "cannot be read"),
+         "unusable": ("come with a side empty, crossed or stamped long ago", "comes with a side empty, crossed or stamped long ago"),
+         "short": ("come with about {now} price levels instead of {was}", "comes with about {now} price levels instead of {was}"),
+         "still": ("have stopped changing, and its public ones have not", "has stopped changing, and its public one has not"),
+         "price": ("show other prices than its public ones", "shows another price than its public one"),
+         "size": ("show other sizes than its public ones", "shows other sizes than its public one")}
+
+
+def route_words(x: dict) -> str:
+    """"the order books we read with our account key come with about 5 price levels instead of 57": for a reader, and for
+    the owner (watchdog.py)."""
+    names = [_market(s) for s in x.get("names") or ()]
+    which = ("order books" if x.get("whole") else f"{names[0]} order book" if len(names) == 1 else f"{listed(names)} order books")
+    return f"the {which} we read with our account key {ROUTE[x['why']][not x.get('whole') and len(names) == 1].format(**x)}"
+
+
 def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
     """What a venue that was read answered that cannot be so, or stopped listing, in words."""
     v, name, perps = r["id"], r["name"], r["kind"] == "Perpetuals"
@@ -168,6 +187,13 @@ def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
             out.append(_entry(v, name, "levels", ["prices"], x["since"], f"most of the depth on {name}'s books",
                               f"{name}: since {at} its order books come with about {x['now']} price level{'' if x['now'] == 1 else 's'} "
                               f"instead of about {x['was']}, so its depth and its larger trades read low here."))
+        elif kind == "route":  # nothing is missing: said because the figures come from elsewhere than usual
+            one = not x.get("whole") and len(names) == 1
+            out.append(_entry(v, name, "route", ["prices"], x["since"],
+                              f"{name}'s {'order books' if x.get('whole') else listed(names, 2)} (its public route since {at})",
+                              f"{name}: since {at} {route_words(x)}, so {'it is' if one else 'they are'} read from its public route here, "
+                              "which needs no key. No figure here leaves "
+                              f"{'it' if one else 'them'} out.", () if x.get("whole") else x.get("names") or ()))
     return out
 
 
@@ -275,7 +301,7 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
         spot["affects"] = SPOT + PERPS
         out = [x for x in out if x["venue"] != "rocky_perp"]
     rank = {"all": 0, "books": 1, "volume": 2, "volume_odd": 3, "volume_part": 3, "levels": 3, "list": 4, "markets": 4,
-            "pools_odd": 4, "fees": 5, "funding": 5, "pairs": 6}
+            "pools_odd": 4, "fees": 5, "funding": 5, "route": 5, "pairs": 6}
     return sorted(out, key=lambda x: (rank[x["missing"]], x["name"] or ""))
 
 
@@ -299,7 +325,7 @@ def touching(entries: list[dict] | None, *keys: str) -> list[dict]:
     """The entries that bear on a trade or a price of these tokens (keys, "CBTC"): every venue out, and a
     single book only when it trades one of them or CC, which a two-swap route goes through."""
     want = {k.upper() for k in keys} | {"CC"}
-    by_market = lambda x: x["missing"] in BY_MARKET or x["missing"] == "volume_odd" and x.get("markets")  # noqa: E731
+    by_market = lambda x: x["missing"] in BY_MARKET or x["missing"] in ("volume_odd", "route") and x.get("markets")  # noqa: E731
     return [x for x in entries or [] if x["missing"] != "pairs"
             and (not by_market(x) or any(want & _tokens(s) for s in x.get("markets") or ()))]
 
@@ -314,7 +340,7 @@ def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: fl
         if x["missing"] == "volume_odd" and x["venue"] == venue:  # nor is one made on a figure that jumped
             out.append(x)
             continue
-        if x["venue"] in (None, venue) or x["missing"] in ("markets", "pairs", "fees", "pools_odd", "funding"):
+        if x["venue"] in (None, venue) or x["missing"] in ("markets", "pairs", "fees", "pools_odd", "funding", "route"):
             continue
         if x.get("since") and now - x["since"] > 7 * DAY:
             continue
@@ -326,14 +352,18 @@ def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: fl
 
 
 DOUBT = "Not confirmed:"
+ELSEWHERE = "Read by another route:"
 
 
 def line(entries: list[dict], lead: str) -> str:
     """"``lead`` Kora (not read since 15:24 UTC) and part of Edel's volume.", or "" with nothing left out. What the
-    figures hold an earlier reading of (``doubt``) is said apart: it is not left out."""
+    figures hold an earlier reading of (``doubt``) is said apart, and what they took from another route: neither is left out."""
+    here = [x["short"] for x in entries if x["missing"] == "route"]
+    entries = [x for x in entries if x["missing"] != "route"]
     out, doubt = [x["short"] for x in entries if not x.get("doubt")], [x["short"] for x in entries if x.get("doubt")]
     return " ".join([*([f"{lead} {listed(out, 12)}."] if out else []),  # every venue by name
-                     *([f"{DOUBT} {listed(doubt, 12)}."] if doubt else [])])
+                     *([f"{DOUBT} {listed(doubt, 12)}."] if doubt else []),
+                     *([f"{ELSEWHERE} {listed(here, 12)}."] if here else [])])
 
 
 def outside_total(entries: list[dict] | None) -> list[dict]:

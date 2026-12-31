@@ -158,7 +158,7 @@ def test_every_kind_has_words_for_the_site_and_for_the_owner():
     facts = {"volume": {"was": 1e6, "was_t": T0 - 300, "now": 9e6, "counted": 1e6, "counted_t": T0 - 300}, "fee": {"names": ["A/B"], "stated": 0.3, "held": 0.003},
              "pool": {"names": ["CC/A"]}, "list": {"names": ["CC/A", "CC/B"], "gone": 2, "of": 5},
              "levels": {"now": 5, "was": 50}, "funding": {"names": ["BTC-USD"], "stated": 0.3}}
-    assert set(facts) == set(gaps.SAID)
+    assert {*facts, "route"} == set(gaps.SAID)  # another route's words: test_temple_public_book_2026_12_31.py
     for kind, x in facts.items():
         e = next(e for e in _said([{"venue": "kora", "kind": kind, "since": T0, **x}]) if e["missing"] == gaps.SAID[kind])
         assert e["text"].startswith("Kora: ") and e["short"] and "—" not in e["text"]

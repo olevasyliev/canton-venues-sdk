@@ -659,11 +659,12 @@ const gapBase = (s) => String(s).split(/[-\/:]/)[0].toUpperCase();
 // those that bear on one token: every venue out, a single book only when it trades the token or CC
 // (a pool of CC bears on its other token, not on CC: gaps._tokens)
 const gapToken = (s) => /^CC\//i.test(s) ? String(s).slice(3).split(" ")[0].toUpperCase() : gapBase(s);
-const gapsFor = (key, ...what) => gapsOf(...what).filter((x) => ["markets", "pools_odd", "list", "fees", "funding"].includes(x.missing) || (x.missing === "volume_odd" && (x.markets || []).length) ? (x.markets || []).some((s) => [String(key).toUpperCase(), "CC"].includes(gapToken(s))) : x.missing !== "pairs");
+const gapsFor = (key, ...what) => gapsOf(...what).filter((x) => ["markets", "pools_odd", "list", "fees", "funding"].includes(x.missing) || (["volume_odd", "route"].includes(x.missing) && (x.markets || []).length) ? (x.markets || []).some((s) => [String(key).toUpperCase(), "CC"].includes(gapToken(s))) : x.missing !== "pairs");
 const andList = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
-// what the figures hold an earlier reading of (``doubt``) is said apart: it is not left out
+// what the figures hold an earlier reading of (``doubt``) is said apart, and what they took from another route of the
+// venue's (``missing`` "route"): neither is left out
 const gapSay = (xs, lead) => xs.length ? `${lead} ${andList(xs.map((x) => `<span title="${esc(x.text)}">${esc(x.short)}</span>`))}.` : "";
-const gapLine = (xs, lead) => [gapSay(xs.filter((x) => !x.doubt), lead), gapSay(xs.filter((x) => x.doubt), "Not confirmed:")].filter(Boolean).join(" ");
+const gapLine = (xs, lead) => { const at = (x) => x.missing === "route" ? 2 : x.doubt ? 1 : 0; return [lead, "Not confirmed:", "Read by another route:"].map((l, i) => gapSay(xs.filter((x) => at(x) === i), l)).filter(Boolean).join(" "); };
 
 /* ---------- strip, headline, cards ---------- */
 function renderTop() {

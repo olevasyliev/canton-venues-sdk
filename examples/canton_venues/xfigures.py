@@ -667,7 +667,7 @@ def _left(doc: dict, *keys: str) -> str:
     venues we read is not a sum of Canton."""
     want, out = {k.upper() for k in keys} | {"CC"}, []
     for x in gaps.touching(gaps.of(doc.get("not_read"), "prices"), *keys):
-        if x["missing"] == "fees":  # priced, at its last good fee
+        if x["missing"] in ("fees", "route"):  # priced, at its last good fee, or from its venue's other route
             continue
         if x["missing"] in ("levels", "list"):
             out.append(f"part of {x['name']}")

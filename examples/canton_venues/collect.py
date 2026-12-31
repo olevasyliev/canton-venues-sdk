@@ -57,6 +57,7 @@ import model as m
 import repairs
 import selfcheck
 import supply
+import temple_routes
 import venue_history
 import venue_pages
 import volume_ledger
@@ -309,7 +310,7 @@ CANBORSA_CATEGORY = {"canton": "crypto"}
 # filled in live; "llama" names the DefiLlama protocol a volume comes from.
 VENUES = [
     {"id": "temple", "name": "Temple", "kind": "Spot order book", "status": "volume",
-     "llama": "Temple", "note": "Settled volume per market from Temple's public API. Prices and book need an account key."},
+     "llama": "Temple", "note": "Settled volume per market from Temple's public API. Its prices and books are read with our account key."},
     {"id": "cantex", "name": "Cantex", "kind": "Spot AMM", "status": "priced",
      "note": "Reserves, volume and candles from the public API."},
     {"id": "tradecraft", "name": "Tradecraft", "kind": "Spot AMM", "status": "priced",
@@ -710,6 +711,7 @@ class Collector:
         self.watch = feed_watch.FeedWatch(load_json(self.state / "books_still.json", {}))
         # whether what a venue answers can be so, against what it answered before (guards.py)
         self.guards = guards.Guards(load_json(self.state / "guards.json", {}))
+        self.temple_two: temple_routes.Routes | None = None  # this tick's reading of Temple by two routes, while that is on
         self.odd: list[dict] = []
         self.one_sided: set[tuple[str, str]] = set()  # books read this tick with a side empty
         self.unread_elsewhere: dict[str, dict[str, float]] = {}  # the other book venues' markets that trade and we do not read
@@ -1591,8 +1593,9 @@ class Collector:
         temple = await self._venue("temple")
         self.temple_priced = self.temple_cc_book = False
         self.temple_read = set()
+        self.temple_two = None
         self.usdc_par = True
-        if temple is None or not temple.has_key:
+        if temple is None or not (temple.has_key or temple_routes.ON):
             return {}, {}, None, None
         try:  # every book within one limit: past it, Temple is not read this tick, as when it errors
             return await _within(self._temple_read(temple, usdcx_usd), TEMPLE_READ_S, "temple books")
@@ -1606,11 +1609,14 @@ class Collector:
         found: dict[str, list[dict]] = {}
         kept: dict[str, dict[str, m.BookVenue]] = {}
         cc, cc_book, errors, read, levels = None, None, [], [], {}
+        # its books by the keyed route and the public one, each held against the other (temple_routes.py; off until the
+        # two were compared on the server)
+        two = temple_routes.Routes(temple, load_json(self.state / "temple_routes.json", {}), BOOK_MAX_AGE_S) if temple_routes.ON else None
 
         async def ask(symbol: str):
             """One market's book, or None: closed, a side empty, or left out with its reason in ``errors``."""
             book = None
-            for attempt in range(2):  # one book that fails is asked again, then left out alone (one
+            for attempt in range(0 if two else 2):  # one book that fails is asked again, then left out alone (one
                 try:                  # 502 dropped every Temple book, its CC book included)
                     book = await temple.order_book(symbol, 0)  # every level: 200 a side cut large sizes short
                     break
@@ -1622,6 +1628,12 @@ class Collector:
                         errors.append(f"{symbol}: {type(exc).__name__}: {exc}"[:120])
                     elif "429" in str(exc):
                         await asyncio.sleep(TEMPLE_WAIT_S)
+            if two:
+                try:
+                    book = await two.book(symbol)
+                except Exception as exc:  # noqa: BLE001
+                    self._book_unread("temple", symbol)
+                    errors.append(f"{symbol}: {type(exc).__name__}: {exc}"[:120])
             if book is None or book.mid_price is None:
                 return None
             if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
@@ -1636,15 +1648,23 @@ class Collector:
             levels[symbol] = max(len(book.bids), len(book.asks))
             return book
 
+        async def settled(rows: list) -> list:
+            """The books just asked for; those that were thin, or not the same by both routes, as read again (``Routes.again``)."""
+            if two:
+                rows = [(t, k, q, await two.again(t.symbol, book)) for t, k, q, book in rows]
+                levels.update({t.symbol: max(len(book.bids), len(book.asks)) for t, _, _, book in rows})
+            return rows
+
         # each token's USDC book first, its USDCx one only where that was not read: Temple still lists the
         # pairs it closed on 29 Dec 2026, and asked for all of them it answers "too many requests" (HTTP 429)
-        listed = [(t, m.key(b), m.key(q)) for t in await temple.tickers() for b, _, q in [t.symbol.partition("/")]]
+        listed = [(t, m.key(b), m.key(q)) for t in await (two or temple).tickers() for b, _, q in [t.symbol.partition("/")]]
         self.guards.listed("temple", {t.symbol: t.symbol for t, _, _ in listed})
         for t, k, q in sorted((x for x in listed if x[2] in TEMPLE_DOLLARS), key=lambda x: x[2] == USDCX):
             if any(k == have for _, have, _, _ in read):
                 continue
             if (book := await ask(t.symbol)) is not None:
                 read.append((t, k, q, book))
+        read = await settled(read)
         # USDC is worth USDCx, the same dollar, while the two trade within 1% of each other: on Temple's
         # USDC/USDCx book with $1K or more near its mid, else by CoinGecko's prices of both, else par. Past
         # that its books are valued at that rate and count as nothing but USDC (``m.COUNTS_AS``).
@@ -1685,12 +1705,22 @@ class Collector:
         # then the books quoted in a token that has such a dollar book here (cSOL/SBC, open since 8 Dec 2026 and in
         # no figure of ours until 30 Dec: most of cSOL's depth): worth that book's mid, and as deep as the thinner
         # of the two, since a trade against USDC is an order on each. As Kora's trUSD books (``_clob_read``)
+        cross = []
         for t, k, q in listed:
             if q in TEMPLE_DOLLARS or k == CC or way.get(q, Decimal(0)) < MIN_MARKET_USD:
                 continue
-            if (book := await ask(t.symbol)) is not None and not self._off_market("temple", t.symbol, k, book.mid_price * worth[q]):
+            if (book := await ask(t.symbol)) is not None:
+                cross.append((t, k, q, book))
+        for t, k, q, book in await settled(cross):
+            if not self._off_market("temple", t.symbol, k, book.mid_price * worth[q]):
                 keep(t.symbol, k, q, book, worth[q])
         self._moving("temple")
+        if two:
+            two.said(self.guards)
+            for note in two.notes:
+                log.info("temple by two routes: %s", note)
+            write_json(self.state / "temple_routes.json", two.state)
+            self.temple_two = two
         self.guards.levels("temple", levels)
         out = {k: {"temple": {**_over_books(bs), "volume_24h_usd": None}} for k, bs in found.items()}
         # USDC's own book prices no token: on 29 Dec 2026 it alone still answered, and Temple passed for read
@@ -2281,7 +2311,7 @@ class Collector:
                 status, note = "volume", f"Every market is halted by {v['name']} right now. 24h volume per market from the public API."
             if v["id"] == "temple" and self.temple_priced:
                 status = "priced"
-                note = ("Order books from Temple's API (account key); settled volume per market"
+                note = (f"Order books from Temple's API ({temple_routes.how(self.temple_two)}); settled volume per market"
                         + (f", {gaps.listed(temple_beyond)} from its public tickers" if temple_beyond else "")
                         + ". Taker fee 2.5 bps.")
             rows.append({k: v[k] for k in ("id", "name", "kind")} | {

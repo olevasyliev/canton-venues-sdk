@@ -84,7 +84,7 @@ STALE_S = 30 * 60      # six missed five-minute ticks
 REMIND_S = 6 * 3600    # while still stale, one reminder per six hours
 MINOR_S = 24 * 3600    # a trouble the site runs without is told once it has lasted this long
 ODD_S = 10 * 60        # an answer that cannot be so is told once it has stood three readings
-MINOR = ("venue:", "source:", "unread:", "odd:")  # trouble keys the site runs without: told once, no reminders
+MINOR = ("venue:", "source:", "unread:", "odd:", "route:")  # trouble keys the site runs without: told once, no reminders
 ACT = "\nVisitors see this. What to do: open a Canton session so it gets looked at."
 NO_ACT = ("\nNothing for you to do: the site runs without it. No reminders, one message when it is back; "
           "it is on the next Canton session's start report.")
@@ -190,6 +190,13 @@ def _odd_line(x: dict) -> str:
     return f"{name}, since {_when(x['since'])}: {what}. The site says so."
 
 
+def _route_line(x: dict) -> str:
+    """Books read by the venue's other route in place of the usual one (temple_routes.py)."""
+    name, error = _name(x["venue"]), f" ({x['error']})" if x.get("error") else ""
+    return html.escape(f"{name}, since {_when(x['since'])}: {gaps.route_words(x)}{error}. The site reads the same books from {name}'s "
+                       "public route instead, so no price or depth is missing, and a note beside them says so.", quote=False)
+
+
 def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[float, str]]:
     out: dict[str, tuple[float, str]] = {}
     for v, since in sorted((summary.get("down_since") or {}).items()):
@@ -215,6 +222,10 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
                                                "Temple shows volume only"
                                                + (f", since {_when(book_t)}." if book_t else "."))
     for x in summary.get("odd") or []:  # what a venue answered that cannot be so (guards.py): it may need a fix here
+        if x["kind"] == "route":  # nothing is missing on the site: a trouble of its own, with nothing to do about it
+            if now_s - x["since"] > ODD_S:
+                out[f"route:{x['venue']}"] = (x["since"], _route_line(x))
+            continue
         if x["kind"] != "volume" and now_s - x["since"] > ODD_S:  # a volume in doubt: ``doubts``
             out[f"odd:{x['venue']}:{x['kind']}"] = (x["since"], _odd_line(x))
     # a Temple market that trades while we read no book of it (BETH/USDCx, $30M over 11 days from 19 Oct
@@ -333,7 +344,7 @@ def _check_site(summary: dict | None, state: dict, now: datetime,
     down = troubles(summary or {}, now_s, bool(state.get("error_seen"))) if fresh else {}
     # a trouble the site runs without waits a day before it is told (a new Temple market: told at once)
     down = {k: v for k, v in down.items()
-            if not k.startswith(MINOR) or k.startswith(("unread:", "odd:")) or now_s - v[0] > MINOR_S}
+            if not k.startswith(MINOR) or k.startswith(("unread:", "odd:", "route:")) or now_s - v[0] > MINOR_S}
     seen = {"error_seen": now_s} if erring else {}
     if fresh and not down:
         if not state.get("alerted"):
@@ -369,6 +380,7 @@ def _check_site(summary: dict | None, state: dict, now: datetime,
     if fresh:
         venue = any(":" not in k and k not in NOT_VENUE or k.startswith("venue:") for k in down)
         head = ("is {still}missing a venue" if venue else "is {still}failing a tick" if "error" in down
+                else "{still}reads order books by another route" if all(k.startswith("route:") for k in down)
                 else "is {still}short of data").format(still=still)
         lines = [f"<b>cantonvenues.com {head}</b>"] + [line for _, line in down.values()]
         return "\n".join(lines) + (NO_ACT if minor and not any(k.startswith("odd:") for k in down) else ACT), {"alerted": now_s, "kind": "venues", "venues": list(down),
