@@ -5,6 +5,7 @@ Temple, or with none; the same books are given without a key. All figures here a
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 import time
@@ -304,6 +305,113 @@ def test_both_routes_down_is_temple_not_read_as_before(tmp_path, monkeypatch, on
 
 def _finding(since, **more):
     return {"venue": "temple", "kind": "route", "since": since, "names": [CC, CBTC], "whole": True, "why": "short", "now": 5, "was": 60, **more}
+
+
+# --- a failure of our own in the comparison costs no book ---
+
+def _breaks(monkeypatch, method: str, symbol: str = CC):
+    """``Routes.method`` raises whenever it is called for ``symbol``."""
+    real = getattr(tr.Routes, method)
+
+    def raises(self, x, *more, **kw):
+        if getattr(x, "symbol", x) == symbol:
+            raise KeyError("a shape nobody saw")
+        return real(self, x, *more, **kw)
+
+    async def raises_awaited(self, x, *more, **kw):
+        got = raises(self, x, *more, **kw)
+        return await got
+    monkeypatch.setattr(tr.Routes, method, raises_awaited if inspect.iscoroutinefunction(real) else raises)
+
+
+def _figures(out, key="CC", symbol=CC):
+    """What the files say of one Temple book and of what is computed from it alone."""
+    books = {v: b for v, b in out["pools"]["books"].get(key, {}).items() if b["symbol"] == symbol}
+    return json.dumps([books, out["summary"]["cc_usd"], out["summary"]["cc_depth_by_venue"], [p for p in out["execution"]["pairs"] if p["key"].startswith(key)]])
+
+
+@pytest.mark.parametrize("method", ["_keyed", "_public", "_look", "_usable", "judge", "_since", "_usual", "_look_again", "_keep"])
+def test_a_book_the_comparison_fails_on_is_published_as_with_the_switch_off(tmp_path, monkeypatch, caplog, method):
+    keyed = lambda b, n: _by(b, size=D("0.7")) if b.symbol == CC else _cut(b, 5) if b.symbol == CBTC else b  # noqa: E731
+    monkeypatch.setattr(tr, "ON", False)
+    off = _tick(tmp_path / "off", monkeypatch, optional={"temple": _temple(keyed)})
+    monkeypatch.setattr(tr, "ON", True)
+    _breaks(monkeypatch, method)
+    temple = _temple(keyed)
+    caplog.clear()
+    out = _tick(tmp_path / "on", monkeypatch, optional={"temple": temple})
+    assert _figures(out) == _figures(off) and CC in _figures(out)
+    assert out["summary"]["temple_priced"] is True and not out["summary"].get("temple_error")
+    # the others are compared as usual: CBTC's keyed book is cut and gives way, and the site says so of it alone
+    assert [x["markets"] for x in _said(out)] == [[CBTC]] and temple.two.asked.count(("public", CBTC)) == 2
+    (state,) = (tmp_path / "on").rglob("temple_routes.json")
+    assert set(json.loads(state.read_text())["books"]) == {CBTC, SBC, "USDC/USDCx"}
+    # the log has it once, the owner's list too, the site's words do not
+    (line,) = [r.getMessage() for r in caplog.records if "the comparison itself failed" in r.getMessage()]
+    assert "CC/USDC (KeyError: 'a shape nobody saw')" in line
+    (x,) = [x for x in out["summary"]["odd"] if x["kind"] == "compare"]
+    assert x["names"] == [CC] and x["error"] == "KeyError" and not any(CC in e["text"] for e in out["summary"]["not_read"])
+
+
+def test_a_comparison_that_fails_on_every_book_leaves_the_switched_off_figures(tmp_path, monkeypatch):
+    keyed = lambda b, n: _by(b, size=D("0.7"))  # noqa: E731
+    monkeypatch.setattr(tr, "ON", False)
+    off = _tick(tmp_path / "off", monkeypatch, optional={"temple": _temple(keyed)})
+    monkeypatch.setattr(tr, "ON", True)
+    monkeypatch.setattr(tr.Routes, "judge", lambda *_: 1 / 0)
+    out = _tick(tmp_path / "on", monkeypatch, optional={"temple": _temple(keyed)})
+    assert out["pools"]["books"] == off["pools"]["books"] and out["execution"]["pairs"] == off["execution"]["pairs"] and not _said(out)
+
+
+async def test_with_no_keyed_book_to_go_back_to_the_public_one_stands_and_is_said(monkeypatch):
+    _breaks(monkeypatch, "_look_again")
+    two, book = await _read(Two(lambda b, n: VenueRequestError("HTTP 429")))
+    assert len(book.bids) == 60 and two.off == {CC: {"why": "refused", "error": "HTTP 429"}} and two.fails
+    two, book = await _read(Two(lambda b, n: replace(b, bids=())))
+    assert len(book.bids) == 60 and two.off == {CC: {"why": "unusable"}}
+
+
+async def test_a_closed_or_refused_keyed_book_is_that_whatever_fails_here(monkeypatch):
+    _breaks(monkeypatch, "_public")
+    closed = Two(lambda b, n: VenueRequestError("HTTP 404: Symbol not supported"))
+    assert await tr.Routes(closed, {}, 600).book(CC) is None
+    with pytest.raises(VenueRequestError, match="HTTP 502"):
+        await tr.Routes(Two(lambda b, n: VenueRequestError("HTTP 502")), {}, 600).book(CC)
+
+
+async def test_what_was_kept_in_another_shape_costs_nothing_and_is_gone_a_tick_later():
+    for state in ([], {"books": []}, {"books": {CC: {"near": 5, "keyed": [1, 2]}}}, {"books": {CC: []}}):
+        two, book = await _read(Two(), state)
+        assert len(book.bids) == 60
+        two, book = await _read(Two(), two.state)
+        assert len(book.bids) == 60 and not two.fails and set(two.held[CC]) == {"keyed", "public", "near", "mid"}
+
+
+def test_a_record_that_cannot_be_written_costs_no_book(tmp_path, monkeypatch, on):
+    write = collect.write_json
+
+    def full(path, data):
+        if path.name == "temple_routes.json":
+            raise OSError("No space left on device")
+        write(path, data)
+    monkeypatch.setattr(collect, "write_json", full)
+    out = _tick(tmp_path, monkeypatch, optional={"temple": _temple()})
+    assert out["summary"]["temple_priced"] is True and [x["names"] for x in out["summary"]["odd"]] == [["its record"]]
+
+
+def test_the_owner_hears_that_the_comparison_itself_fails():
+    now = 1798700000
+    x = {"venue": "temple", "kind": "compare", "since": now - 300, "names": [CC], "error": "KeyError"}
+    s = {"t": now, "odd": [x], "sources": {}}
+    assert not wd._troubles(s, now, False)
+    got = wd._troubles({**s, "odd": [{**x, "since": now - 900}]}, now, False)
+    assert set(got) == {"route:temple:compare"}
+    text = got["route:temple:compare"][1]
+    assert "the comparison itself fails (CC/USDC: KeyError)" in text and "as our account key gives them, so nothing is missing" in text
+    both = wd._troubles({**s, "odd": [{**x, "since": now - 900}, _finding(now - 900)]}, now, False)
+    assert set(both) == {"route:temple", "route:temple:compare"}
+    said, _ = wd._check_site({**s, "status": "ok", "odd": [{**x, "since": now - 900}]}, {}, datetime.fromtimestamp(now, UTC))
+    assert said.startswith("<b>cantonvenues.com cannot compare its two routes to order books</b>") and "Nothing for you to do" in said
 
 
 def test_the_owner_hears_once_that_nothing_is_missing_and_there_is_nothing_to_do():

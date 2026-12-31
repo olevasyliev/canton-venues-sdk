@@ -1827,10 +1827,7 @@ class Collector:
                 keep(t.symbol, k, q, book, worth[q])
         self._moving("temple")
         if two:
-            two.said(self.guards)
-            for note in two.notes:
-                log.info("temple by two routes: %s", note)
-            write_json(self.state / "temple_routes.json", two.state)
+            two.end(self.guards, log, lambda state: write_json(self.state / "temple_routes.json", state))
             self.temple_two = two
         self.guards.levels("temple", levels, near)
         self.infos["temple"] = found

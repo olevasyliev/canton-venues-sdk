@@ -172,6 +172,21 @@ def test_every_kind_has_words_for_the_site_and_for_the_owner():
         xfigures._left({"not_read": [e]}, "A")
 
 
+def test_a_comparison_that_fails_is_the_owners_alone():
+    """``compare`` (temple_routes.py ``end``): our own check of Temple's two routes broke, and the books are what they were."""
+    x = g.Guards({})
+    x.begin(T0)
+    x._say("temple", "compare", names=["A/USDC", "its record"], error="KeyError")
+    x.still("temple", "A/USDC", T0 - 3000, 0.04)
+    assert "compare" not in gaps.SAID and "compare" not in g.OUT and x.books_out() == {"temple": {"A/USDC"}}
+    found = {f["kind"]: f for f in x.end()}  # what leaves the book out takes nothing from it, as it does from ``route``
+    assert found["compare"]["names"] == ["A/USDC", "its record"]
+    row = {**ROW, "id": "temple", "name": "Temple"}
+    assert not _said([found["compare"]], row) and [e["missing"] for e in _said(list(found.values()), row)] == ["books_still"]
+    text, _ = watchdog.check({"t": T0 + 901, "status": "ok", "odd": [found["compare"]]}, {}, datetime.fromtimestamp(T0 + 902, UTC))
+    assert "The fault is in our own code" in text and text.endswith(watchdog.NO_ACT)
+
+
 def test_a_gap_in_a_cc_pool_bears_on_its_token_not_on_cc():
     e = {"missing": "list", "affects": ["prices"], "markets": ["CC/cSOL", "CC/eXAU V7"], "venue": "tradecraft"}
     assert gaps.touching([e], "CSOL") and gaps.touching([e], "EXAU") and not gaps.touching([e], "CBTC")

@@ -13,7 +13,10 @@ was measured of that route), and what goes wrong on one route alone shows agains
 - a book that holds under half of its last hour's usual depth is read once more two seconds later through the public
   route, and that second reading is the one published. Low both times is real. In our archive of 17 to 30 Dec 2026 a
   book was that thin at under 2% of its five-minute readings, CHYPE's at 6 to 10%, and in one tick of eleven at least one was;
-- the public route failing costs nothing but the comparison: the keyed book is published as before.
+- the public route failing costs nothing but the comparison: the keyed book is published as before;
+- so does a failure of our own here, an exception while a book is read, judged or read again: that book is published as
+  the keyed route gave it, the log says which one and why, and after ten minutes the owner (``end``; not the site, whose
+  figures are what they were before there were two routes).
 
 It does not help when Temple itself is wrong, on both routes at once: a frozen engine, a renamed token.
 
@@ -81,6 +84,10 @@ class Listed(NamedTuple):
     symbol: str
 
 
+class Unread(VenueRequestError):
+    """Neither route gave the book."""
+
+
 def _near(book) -> float:
     """What a book holds within 1% of its price, both sides, in its quote token."""
     return float(m.book_depth_usd(book.bids, book.asks, book.mid_price, Decimal(1)))
@@ -104,11 +111,14 @@ class Routes:
     hour of published depth, its last price, and since when each route has given the same book."""
 
     def __init__(self, temple, state: dict, max_age_s: float) -> None:
-        self.temple, self.state, self.max_age_s = temple, state, max_age_s
-        self.held: dict[str, dict] = state.setdefault("books", {})
+        self.temple, self.state, self.max_age_s = temple, state if isinstance(state, dict) else {}, max_age_s
+        if not isinstance(self.state.get("books"), dict):
+            self.state["books"] = {}
+        self.held: dict[str, dict] = self.state["books"]
         self.now = int(time.time())
         self.off: dict[str, dict] = {}   # market -> why the public book stands in for the keyed one
         self.notes: list[str] = []       # what the log should say: the public route's own faults, second readings
+        self.fails: dict[str, Exception] = {}  # market -> what went wrong in here, not on either route
         self.published = 0
         self.keyed_error = None if temple.has_key else "no account key"
         self._refused = self._failed = 0
@@ -176,14 +186,64 @@ class Routes:
     async def book(self, symbol: str):
         """The market's book as first read, for the collector's own checks; None when it is closed. Raises when neither
         route gives one. ``again`` then gives the book to publish."""
-        (keyed, why), public = await asyncio.gather(self._keyed(symbol), self._public(symbol, self.keyed_error is not None))
+        asked = asyncio.ensure_future(self._keyed(symbol))
+        try:
+            return await self._look(symbol, asked)
+        except Unread:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._failed_on(symbol, exc)
+        try:
+            keyed, why = await asked
+        except Exception:  # noqa: BLE001  - the fault is in the keyed half itself
+            return await self._alone(symbol)
+        if keyed is None and why != CLOSED:
+            raise Unread(why)
+        return keyed
+
+    async def again(self, symbol: str, book):
+        """The book to publish: ``book`` as first read, or the second reading where the first two did not agree or the
+        book was thin. Called once for each book the collector takes."""
+        self.published += 1
+        if symbol in self.fails:
+            return book
+        try:
+            return await self._look_again(symbol, book)
+        except Exception as exc:  # noqa: BLE001
+            self._failed_on(symbol, exc)
+        _, keyed, _, off = self._first[symbol]
+        if off is not None and off[1] in ("refused", "unusable"):  # no keyed book to go back to: the public one stands, and it is said
+            self.off[symbol] = {"why": off[1], **({"error": off[2]} if off[2] else {})}
+            return book
+        self.off.pop(symbol, None)
+        return keyed
+
+    def _failed_on(self, symbol: str, exc: Exception) -> None:
+        self.fails[symbol] = exc
+        self.held.pop(symbol, None)  # what we kept of it may be the cause: its hour starts anew
+
+    async def _alone(self, symbol: str):
+        """The keyed book as the collector reads it without a second route (collect.py ``_temple_read``)."""
+        for attempt in range(2):
+            try:
+                return await self.temple.order_book(symbol, 0)
+            except Exception as exc:  # noqa: BLE001
+                if CLOSED in str(exc):
+                    return None
+                if attempt:
+                    raise
+                if "429" in str(exc):
+                    await asyncio.sleep(WAIT_S)
+
+    async def _look(self, symbol: str, asked):
+        (keyed, why), public = await asyncio.gather(asked, self._public(symbol, self.keyed_error is not None))
         if keyed is None and public is None:
             public = await self._public(symbol, needed=True)
         if keyed is None:
             if public is None:
                 if why == CLOSED:
                     return None
-                raise VenueRequestError(f"{why}, and no public book either")
+                raise Unread(f"{why}, and no public book either")
             if not public.bids and not public.asks:
                 return None  # closed on this route is an empty book; one that traded is still named (collect._temple_unread)
             self._first[symbol] = (time.monotonic(), None, public, ("keyed", "refused", why))
@@ -232,9 +292,7 @@ class Routes:
             return further(a, b, self._usual(symbol)), "size", None
         return None
 
-    async def again(self, symbol: str, book):
-        """The book to publish: ``book`` as first read, or the second reading where the first two did not agree or the
-        book was thin. Called once for each book the collector takes."""
+    async def _look_again(self, symbol: str, book):
         at, keyed, public, off = self._first[symbol]
         usual = self._usual(symbol)
         thin = usual is not None and _near(book) < THIN * usual
@@ -275,7 +333,6 @@ class Routes:
                 held[route] = [feed_watch._signature(x), self._since(symbol, route, x)]
         held["near"] = [[t, x] for t, x in held.get("near", ()) if self.now - t <= HOUR_S] + [[self.now, round(_near(book), 2)]]
         held["mid"] = [self.now, float(book.mid_price)]
-        self.published += 1
 
     def said(self, guards) -> None:
         """What was read by the public route in the keyed one's place, as one of this tick's findings (guards.py)."""
@@ -287,6 +344,21 @@ class Routes:
         if why == "short":
             facts = {k: round(statistics.median(x[k] for x in mine)) for k in ("now", "was")}
         guards._say("temple", "route", names=sorted(self.off), why=why, whole=len(self.off) == self.published, **facts)
+
+    def end(self, guards, log, write) -> None:
+        """The tick's last words: its findings (guards.py), the log's lines, and ``write(state)``. What failed in here is a
+        finding of its own, ``compare``, which the owner is told of and the site is not (gaps.SAID does not hold it)."""
+        try:
+            self.said(guards)
+            for note in self.notes:
+                log.info("temple by two routes: %s", note)
+            write(self.state)
+        except Exception as exc:  # noqa: BLE001
+            self.fails["its record"] = exc
+        if self.fails:
+            log.warning("temple by two routes: the comparison itself failed on %s",
+                        "; ".join(f"{s} ({type(x).__name__}: {x})"[:200] for s, x in sorted(self.fails.items())))
+            guards._say("temple", "compare", names=sorted(self.fails), error=", ".join(sorted({type(x).__name__ for x in self.fails.values()})))
 
 
 # === what Temple's page says of it ============================================
