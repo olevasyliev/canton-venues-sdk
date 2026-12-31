@@ -15,7 +15,7 @@ page, the venue pages and the MCP server. Each entry::
 ``missing``: ``all`` (nothing read), ``books`` (its prices, while its volume is read), ``volume`` (its 24h
 volume, while its prices are read), ``volume_part`` (some of its markets have no figure), ``markets`` (some
 books gave no usable prices, are halted or empty by the venue's own answer, or trade and are not read by us at all; ``states``
-says which of them is what), ``pairs`` (a comparison that could not be computed, no venue's fault).
+says which of them is what), ``coins`` (the coins launched on a venue, which are no market here: always said, with what they traded), ``pairs`` (a comparison that could not be computed, no venue's fault).
 ``since`` is null when we do not know since when. The words say what we could not read, never whose fault it is.
 One kind leaves nothing out: ``route``, books read by another route of the venue's than the usual one (temple_routes.py).
 """
@@ -243,11 +243,25 @@ def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
     return out
 
 
+def _coins(v: str, name: str, x: dict) -> dict:
+    """The coins launched on ``name``: read as no market, so what they trade is in no figure, and always said with its size."""
+    usd, unpriced = x.get("usd"), x.get("unpriced") or []
+    out = _entry(v, name, "coins", ["volume"], None, f"{name}'s launched coins",
+                 f"{name}: the coins launched on it are not read here as markets, so what they trade is in no venue's volume and "
+                 "not in the volume total.", x.get("tokens") or ())
+    if usd is None:
+        return out | {"text": out["text"] + " How much that is could not be read right now."}
+    much = f"{'at least ' if unpriced else ''}{_usd(usd)} in 24 hours"
+    but = f", without those traded against {listed(unpriced)}, which we have no dollar price of" if unpriced else ""
+    return out | {"short": f"{out['short']} ({much})", "text": f"{out['text']} By {name}'s own list they traded {much}{but}.",
+                  "last_volume_usd": round(usd, 2)}
+
+
 def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str, int],
           temple_books: bool = True, books: dict[str, list[str]] | None = None,
           unread: dict[str, dict[str, float]] | None = None, pairs: list[str] | None = None,
           halted: dict[str, int] | None = None, odd: list[dict] | None = None, states: dict[str, dict[str, str]] | None = None,
-          priced: set[str] | None = None, unvalued: dict[str, list[str]] | None = None) -> list[dict]:
+          priced: set[str] | None = None, unvalued: dict[str, list[str]] | None = None, coins: dict[str, dict] | None = None) -> list[dict]:
     """The tick's gaps, the widest first. ``rows`` are venues.json's; ``since`` a venue's last good read, or
     since when it is out; ``stale`` summary.json's ``stale_feeds``; ``temple_books`` whether Temple's books
     were read (its row stays up on its volume alone); ``books`` the books that gave no usable prices, by
@@ -256,7 +270,8 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
     market is halted by the venue itself, and since when; ``odd`` what a venue answered that cannot be so (guards.py);
     ``states`` why a book of ``unread`` is in no figure, where the venue's own answer says it (``_books_said``); ``priced`` the
     venues with a price in this tick's figures (None: every row that says so); ``unvalued`` the markets whose volume is in
-    the venue's own total while we cannot tell how many dollars of it are theirs."""
+    the venue's own total while we cannot tell how many dollars of it are theirs; ``coins`` what the coins launched on a venue
+    traded by its own list (``collect._coins``; {} when it was not read)."""
     out, books, unread = [], books or {}, unread or {}
     down = {r["id"] for r in rows if r["status"] == "down"}
     for r in rows:
@@ -315,6 +330,8 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
                               f"{name}: {len(ms)} market{' trades' if one else 's trade'} against a token we have no dollar price of "
                               f"({listed([_market(k) for k in ms])}). What {'it' if one else 'they'} traded is in {name}'s own 24-hour "
                               "volume and in no token's volume here.", ms))
+        if coins and v in coins:
+            out.append(_coins(v, name, coins[v]))
         out += _odd(r, [x for x in odd or () if x["venue"] == v], now)
         doubt = next((x for x in odd or () if x["venue"] == v and x["kind"] == "volume"), None)
         if doubt and r.get("volume_24h_usd") is None:
@@ -351,7 +368,7 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
         spot["affects"] = SPOT + PERPS
         out = [x for x in out if x["venue"] != "rocky_perp"]
     rank = {"all": 0, "books": 1, "volume": 2, "volume_odd": 3, "volume_part": 3, "levels": 3, "list": 4, "markets": 4,
-            "pools_odd": 4, "fees": 5, "funding": 5, "route": 5, "pairs": 6}
+            "pools_odd": 4, "coins": 4, "fees": 5, "funding": 5, "route": 5, "pairs": 6}
     return sorted(out, key=lambda x: (rank[x["missing"]], x["name"] or ""))
 
 
@@ -374,9 +391,12 @@ def _tokens(symbol: str) -> set[str]:
 def touching(entries: list[dict] | None, *keys: str) -> list[dict]:
     """The entries that bear on a trade or a price of these tokens (keys, "CBTC"): every venue out, and a
     single book only when it trades one of them or CC, which a two-swap route goes through."""
-    want = {k.upper() for k in keys} | {"CC"}
+    asked = {k.upper() for k in keys}
+    want = asked | {"CC"}
     by_market = lambda x: x["missing"] in BY_MARKET or x["missing"] in ("volume_odd", "route") and x.get("markets")  # noqa: E731
     return [x for x in entries or [] if x["missing"] != "pairs"
+            # no route goes through a launched coin: said for the tokens they are traded against alone
+            and (x["missing"] != "coins" or asked & {s.upper() for s in x.get("markets") or ()})
             and (not by_market(x) or any(want & _tokens(s) for s in x.get("markets") or ()))]
 
 
@@ -390,8 +410,8 @@ def hides(entries: list[dict] | None, venue: str, what: str, now: int, value: fl
         if x["missing"] == "volume_odd" and x["venue"] == venue:  # nor is one made on a figure that jumped
             out.append(x)
             continue
-        if x["venue"] in (None, venue) or x["missing"] in ("markets", "pairs", "fees", "pools_odd", "funding", "route"):
-            continue
+        if x["venue"] in (None, venue) or x["missing"] in ("markets", "pairs", "fees", "pools_odd", "funding", "coins", "route"):
+            continue  # ``coins`` stands every day, so it leaves the claim and is named beside it
         if x.get("since") and now - x["since"] > 7 * DAY:
             continue
         last = x.get("last_volume_usd")

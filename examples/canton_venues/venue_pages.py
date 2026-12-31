@@ -40,6 +40,7 @@ from urllib.parse import quote
 import gaps
 import model
 import temple_routes
+import venue_history
 import venue_overview
 
 log = logging.getLogger("venues.pages")
@@ -167,7 +168,9 @@ CAVEATS = {
                "prices that day, and placing an order costs $1 whatever its size ($0.50 to cancel, a fill nothing, no "
                "percentage fee: its docs, read 30 Dec 2026)."],
     "supanova": ["Read here: its Canton Coin pools of tokens issued elsewhere, since 30 Dec 2026. The coins launched on "
-                 "Supanova, on their curves and in pools of their own, are not read, and their volume is not in this figure.",
+                 "Supanova, on their curves and in pools of their own, are not read as markets. What they traded, by Supanova's own list "
+                 "(each coin's 24h volume in the token it trades against, at our price of that token), is said beside "
+                 "this figure and not in it.",
                  "Priced from reserves as a constant-product pool with its 1% trading fee, taken on the Canton Coin side.",
                  "No network fee per trade: its fees page lists the trading fee alone on a trade (read 30 Dec 2026). Its "
                  "wallet may charge for moving Canton Coin out.",
@@ -2717,7 +2720,7 @@ def main() -> None:
     if (args.api / "summary.json").exists():  # CC price and DefiLlama's Canton list
         data["summary"] = json.loads((args.api / "summary.json").read_text())
     if (args.api / "venue_history.json").exists():  # the charts (venue_history.py)
-        data["history"] = json.loads((args.api / "venue_history.json").read_text())
+        data["history"] = venue_history.read(json.loads((args.api / "venue_history.json").read_text()))
     if (args.api / "pools.json").exists():  # the Overview's books and reserves (venue_overview.py)
         data["pools"] = json.loads((args.api / "pools.json").read_text())
     if (args.out / "weekly" / "days.json").exists():  # the venues' own day records (weekly.py)

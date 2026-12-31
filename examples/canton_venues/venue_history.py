@@ -6,7 +6,11 @@ Two kinds of series, each labelled on the page with where it comes from and sinc
   Canton DEX overview carries a per-protocol daily breakdown (``totalDataChartBreakdown``, read
   2026-10-07) for Temple, Cantex, Rocky spot and Pool Party; Tradecraft's own ``/volume_history``
   route gives each pool's hourly volume for the last week, summed here into complete UTC days and
-  kept as they accumulate. ``daily_total`` is the DefiLlama Canton total for each day, for shares.
+  kept as they accumulate. ``daily_total`` is the sum of the protocols on DefiLlama's Canton list for each day
+  (``daily_total_of`` names them): not all of Canton, and not our total, which is volume.json ``by_day``.
+  In the file as published Temple's days are our own record of them (weekly/days.json) from its first, for DefiLlama's
+  lack the markets Temple's report does not name (cSOL/SBC: 29 Dec 2026 read $17.06M there and $17.89M here); DefiLlama's
+  stand apart under ``daily_outside``. In memory both programs keep DefiLlama's under ``daily`` (``published``, ``read``).
 - ``hourly``: our own reading of each venue's figures (spot volume, pool liquidity, perps volume,
   open interest), one sample an hour, from the day this file started. Nobody else publishes these.
 - ``market_days``: each day's volume per market where the venue's per-market figure is read and was
@@ -51,6 +55,41 @@ SOURCES = {"defillama": "DefiLlama's Canton DEX list", "tradecraft": "Tradecraft
 V7_TAG = " V7"  # ends the name of a Tradecraft V7 pool in ``market_days``, as in lp.json
 
 
+ABOUT = {
+    "daily": "One UTC day's volume per point, in dollars; source says whose record: tradecraft and temple are the venue's own "
+             "(temple from own_since; its days before that are DefiLlama's), defillama is DefiLlama's Canton DEX list",
+    "daily_outside": "DefiLlama's own daily figures of a venue whose days in daily are our record of the venue's; its running "
+                     "day is a rolling 24-hour figure",
+    "daily_total": "The sum of the protocols on DefiLlama's Canton DEX list that day ({of}), by DefiLlama's figures: it leaves out "
+                   "every other venue and is not all of Canton. The sum of the venues we read, by day, is volume.json by_day",
+}
+
+
+def read(doc: dict) -> dict:
+    """venue_history.json as the programs use it: DefiLlama's record of a venue under ``daily``, as it was before 31 Dec 2026."""
+    out = {k: v for k, v in doc.items() if k not in ("daily_outside", "about")}
+    if doc.get("daily_outside"):
+        out["daily"] = {**(doc.get("daily") or {}), **doc["daily_outside"]}
+    return out
+
+
+def published(state: dict, days: dict | None) -> dict:
+    """The file: ``read``'s inverse, with Temple's days from our own record of them (``days``, weekly/days.json). A day of
+    ours that is missing is left out, never filled with DefiLlama's, which is short by the markets it lacks."""
+    daily, outside = dict(state.get("daily") or {}), {}
+    own = {int(t): rec for t, rec in ((days or {}).get("temple") or {}).items() if rec.get("usd")}
+    if own:
+        first, theirs = min(own), daily.get("temple") or {}
+        before = [[int(t), v] for t, v in theirs.get("points") or [] if int(t) < first]
+        daily["temple"] = {"source": "temple", "t": max(int(rec.get("t") or 0) for rec in own.values()), "own_since": first,
+                           "points": before + [[t, round(float(own[t]["usd"]), 2)] for t in sorted(own)]}
+        if theirs:
+            outside["temple"] = theirs
+    of = ", ".join(state.get("daily_total_of") or []) or "Temple, Cantex, Tradecraft, Rocky's spot and Pool Party"
+    return {**state, "daily": daily, **({"daily_outside": outside} if outside else {}),
+            "about": {k: v.format(of=of) for k, v in ABOUT.items() if k in state or k == "daily_outside" and outside}}
+
+
 def llama_daily(dex: dict, now: int) -> tuple[dict[str, list], list]:
     """(per-venue daily volume, Canton daily total) from DefiLlama's dex overview response."""
     cut = now - KEEP_DAILY_DAYS * 86400
@@ -67,6 +106,11 @@ def llama_daily(dex: dict, now: int) -> tuple[dict[str, list], list]:
                 per.setdefault(slug, []).append([int(t), round(float(v or 0), 2)])
         total.append([int(t), round(s, 2)])
     return per, total
+
+
+def llama_names(dex: dict) -> list[str]:
+    """The protocols ``llama_daily``'s total is the sum of."""
+    return sorted({name for _, by in dex.get("totalDataChartBreakdown") or [] if isinstance(by, dict) for name in by})
 
 
 def _ts(x) -> int:

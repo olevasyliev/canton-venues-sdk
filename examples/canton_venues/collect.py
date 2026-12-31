@@ -337,7 +337,7 @@ VENUES = [
      "note": "Reserves and each pool's 24h volume from the public API, the volume as OneSwap reports it."},
     {"id": "supanova", "name": "Supanova", "kind": "Spot AMM", "status": "priced",
      "note": "Its Canton Coin pools of tokens issued elsewhere: reserves and 24h volume from the public API, the volume "
-             "as Supanova reports it. The coins launched on it are not read."},
+             "as Supanova reports it. The coins launched on it are not in it: what they traded is said beside the volume total."},
     # read through its web app's public routes since 2026-10-28 (no documented API yet; one is on its Q4
     # roadmap); before that "waiting"
     {"id": "canborsa", "name": "Canborsa", "kind": "Perpetuals", "status": "priced",
@@ -702,7 +702,7 @@ class Collector:
         # the lowest share of value each token's best venue kept at $10K and $50K so far (exit_cost.py)
         self.exit_worst = exit_cost.WorstRecord(self.state / "exit_worst.json")
         # per-venue daily volume and our hourly readings, for the venue pages' charts (venue_history.py)
-        self.vhist = load_json(self.api / "venue_history.json", {})
+        self.vhist = venue_history.read(load_json(self.api / "venue_history.json", {}))
         venue_history.drop_misread(self.vhist)
         # weekly/days.json (the venues' own day records) and api/v1/volume.json (the volume ledger), both
         # written by weekly.py, as last read with their mtimes: the venue pages' Overview reads them every
@@ -747,6 +747,7 @@ class Collector:
         # Cardiv's own 24h volume per market in dollars, and its markets with none we can value (``_cardiv``)
         self.cardiv_volume: dict[str, float] = {}
         self.cardiv_missing: list[str] = []
+        self.coins: dict | None = None  # what Supanova's launched coins traded: beside the volume total, not in it (``_coins``)
         self.clob_volume: dict[str, dict[str, float]] = {v: {} for v in CLOB}
         self.clob_missing: dict[str, list[str]] = {v: [] for v in CLOB}
         self.clob_rules: dict[str, dict] = {v: {} for v in CLOB}
@@ -834,6 +835,11 @@ class Collector:
                 self.sources["tc_volume"] = self.fresh["tradecraft"] = int(time.time())
         if self.tc_v7:
             await self._tc_v7_volume()
+        if (sn := await self._venue("supanova")) is not None:
+            try:
+                self.slow["coins"] = {"t": int(time.time()), "by": await _within(sn.coins_volume(), READ_S, "supanova coins")}
+            except Exception as exc:  # noqa: BLE001
+                log.warning("supanova coins: %r", exc)
         try:
             # the per-protocol daily breakdown feeds each venue page's volume history
             dex = await _within(self._json(f"{LLAMA}/overview/dexs/Canton", {"excludeTotalDataChart": "true"}),
@@ -859,7 +865,7 @@ class Collector:
             for slug, pts in per.items():
                 venue_history.set_daily(self.vhist, slug, "defillama", pts, now)
             if total:
-                self.vhist["daily_total"] = total
+                self.vhist["daily_total"], self.vhist["daily_total_of"] = total, venue_history.llama_names(dex)
         except Exception as exc:  # noqa: BLE001
             log.warning("defillama: %s", exc)
         # Tradecraft's own hourly volume per pool, last week, summed into complete days; once an hour
@@ -2658,6 +2664,28 @@ class Collector:
         if self.cardiv_volume:
             self.sources["cardiv_volume"] = int(time.time())
 
+    def _coins(self, prices, now: int) -> dict:
+        """The 24h volume of the coins launched on Supanova in dollars, from its own list, each sum at our price of the token
+        it is in (Canton Coin, EDELx, NEOPRIME...), the tokens it is in, and those we have no price of. No ``usd`` when the
+        list was not read within the hour. They are no market here: new coins on their own curves, $240K on 31 Dec 2026
+        against the $168K of the pools we read, and nothing on the site said so."""
+        got = self.slow.get("coins") or {}
+        if not got or now - got["t"] > VOLUME_MAX_AGE_S:
+            return {}
+        by_inst = {(t["instrument_admin"], t["instrument_id"]): t["instrument_symbol"] for t in self.slow.get("tokens_info", [])}
+        issuers = {a.partition("::")[2] for a, _ in by_inst} - {""}
+        usd, names, unpriced = 0.0, [], []
+        for (admin, i), v in sorted(got["by"].items(), key=lambda x: x[0][1]):
+            # by issuer, as its pools' tokens are (``_reserve_venues``): an id alone is anyone's to choose
+            sym = "CC" if i == "Amulet" else by_inst.get((admin, i)) or (i if admin.partition("::")[2] in issuers else None)
+            px = self._px(prices, m.key(sym)) if sym else None
+            names.append(sym or i)
+            if px:
+                usd += float(v * px)
+            else:
+                unpriced.append(sym or i)
+        return {"usd": usd, "tokens": names, "unpriced": unpriced}
+
     def _rp_volume(self, venue: str, sym: str) -> float | None:
         """The 24h volume of ``sym``'s CC pool on a ``POOL_VOLUME`` venue, None when it is not known."""
         return self.rp_volume[venue].get((self.slow.get("pp_pool_of") or {}).get((venue, sym)))
@@ -2750,13 +2778,19 @@ class Collector:
         return None
 
     def _other_json(self, prices) -> list[dict]:
-        """Pools without CC (lp.json other_pools), valued by ``_other_tvl``; a V7 pool's row and OneSwap's carry their volume."""
+        """Pools without CC (lp.json other_pools), valued by ``_other_tvl``, each with its fee, what it holds of each token in the
+        pair's order and, where the venue gives one per pool, its volume. 31 Dec 2026: Tradecraft's four V4 ones had no volume
+        here ($146K the day before, read and in the venue's total), and a pool out of pools.json, not trading or of a token we
+        cannot name, was shown as one whose reserves are not published."""
         vols = self._tc_volumes(int(time.time()))
         rows = [{"venue": p["venue"], "pair": f"{p['a']}/{p['b']}{p['tag']}",
                  "reason": "V7: concentrated liquidity" if p["cl"] else "pairs two tokens, not CC",
                  "tvl_usd": r(self._other_tvl(p, prices), 2),
-                 **({"version": "V7", "depth_1pct_usd": r(self._other_depth(p, prices), 2),
-                     "volume_24h_usd": r(vols.get(p["pool_id"]), 2)} if p["cl"] else {}),
+                 "fee": float(p["cl"].fee + p["cl"].extra_fee if p["cl"] else p["fee"]), "reserves": [float(x) for x in p["holds"]],
+                 # what its price is made of: the constant product's own reserves are the ones above, a V7 pool's are not
+                 **({"version": "V7", "price": float(p["cl"].mid), "depth_1pct_usd": r(self._other_depth(p, prices), 2)} if p["cl"]
+                    else {"formula": p["formula"]}),
+                 **({"volume_24h_usd": r(vols.get(p["pool_id"]), 2)} if p["venue"] == "tradecraft" else {}),
                  **({"volume_24h_usd": r(self.rp_volume[p["venue"]].get(p["pool_id"]), 2)} if p["venue"] in POOL_VOLUME else {}),
                  **({"not_trading_since": p["still"]["since"]} if p.get("still") else {})} for p in self.other_pools]
         return sorted(rows, key=lambda x: -(x["tvl_usd"] or 0))
@@ -2985,6 +3019,7 @@ class Collector:
         self._still_others(candidates, base, now)
         prices = self._with_other_pools(base, books, cc_usd, ob)
         await self._cardiv(prices)
+        self.coins = self._coins(prices, now) if self.optional.get("supanova") else None
         # from here on every figure is made of the volumes that hold (31 Dec 2026)
         cx_volume, tickers, rocky_spot_vol = await self._judge_volumes(
             cc_usd, cx_volume, tickers, rocky_spot_vol, perps or [], ob, {"kora": k_books, "edel": e_books}, now)
@@ -3209,7 +3244,8 @@ class Collector:
                     except Exception:  # noqa: BLE001
                         self._section_failed("market_days")
                 if took or slow:
-                    write_json(self.api / "venue_history.json", self.vhist)
+                    write_json(self.api / "venue_history.json", venue_history.published(
+                        self.vhist, self._file_record(self.out / "weekly" / "days.json")))
             except Exception:  # noqa: BLE001
                 self._section_failed("venue_history")
             pages["history"] = self.vhist
@@ -3972,8 +4008,10 @@ class Collector:
                          temple_books=self.temple_priced or self.temple_cc_book, books=books, unread=unread,
                          halted=self.halted, odd=self.odd, states=self.book_states, unvalued={"temple": self._temple_unvalued(now)[1]},
                          priced={v for vs in self.seen_at.values() for v in vs} | {b.venue for b in read},
-                         pairs=[p["key"] for p in self.pairs_failed])
+                         pairs=[p["key"] for p in self.pairs_failed], coins={"supanova": self.coins} if self.coins is not None else None)
         for x in gaps.of(out, "volume"):  # how much is missing, from our own hourly record: its last 24h figure
+            if x["missing"] == "coins":
+                continue  # its own size, not the volume of the pools we do read
             slug = next((v["slug"] for v in venue_pages.VENUES if x["venue"] in v["rows"]), None)
             if last := venue_history.last_value(self.vhist, slug, "spot_volume"):
                 x["last_volume_usd"], x["last_volume_t"] = last

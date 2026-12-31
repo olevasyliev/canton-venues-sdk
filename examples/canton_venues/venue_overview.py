@@ -321,6 +321,17 @@ def pool_entry(kind: str, row: dict, found: tuple | None, price: dict, cc_usd: f
          "version": row.get("version"), "fee": _f(row.get("fee")), "vol24": _f(row.get("volume_24h_usd")),
          "since": row.get("not_trading_since"), "res": None, "gap_bps": None, "gap_ref": None,
          "impact_bps": None, "cost_sell_bps": None, "cost_buy_bps": None, "line": None, "sides_usd": None}
+    if found is None and row.get("reserves"):
+        # out of pools.json, which holds what a route can take: not trading, or a token of it has no name we know. Its
+        # reserves are read all the same (lp.json); until 31 Dec 2026 its card said they were not published
+        if row.get("version"):
+            p["res"] = tuple(zip(row["reserves"], (a, b), strict=True))
+            p["line"] = f"1 {a} = {amount(float(row['price']))} {b}" if row.get("price") else None
+            ua, ub = (x * price[k] if price.get(k) else None for x, k in zip(row["reserves"], (p["ka"], p["kb"]), strict=True))
+            p["sides_usd"] = (ua, ub, True) if ua and ub else (liq / 2, liq / 2, False)
+            return p
+        found = ("other", {"a": a, "b": b, "ra": row["reserves"][0], "rb": row["reserves"][1], "formula": row.get("formula"),
+                           "fee": row.get("fee")})
     if found is None:
         return p
     fk, j = found
@@ -928,6 +939,8 @@ def pool_card(p: dict, ctx: dict, tok: dict, vol_none: str) -> str:
     sub = f'<span class="l1">{line1}</span><span class="l2">{line2}</span>'
     none = '<dd class="none">not published</dd>'
     fee = f"<dd>{p['fee'] * 100:.2f}%</dd>" if p["fee"] is not None else none
+    if nt and p["res"]:  # what it holds is read; nothing is priced through it
+        none = '<dd class="none">not trading</dd>'
     imp = f"<dd>{e(bp(p['impact_bps']))}</dd>" if p["impact_bps"] is not None else none
     cost = (f"<dd>{cost_html(p['cost_buy_bps'], p['cost_sell_bps'])}</dd>"
             if p["cost_sell_bps"] is not None or p["cost_buy_bps"] is not None else none)
@@ -1403,13 +1416,13 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
         elif pools:
             big = [p for p in pools if p["liq"] >= FLOOR_USD]
             small_ps = [p for p in pools if p["liq"] < FLOOR_USD]
-            vol_none = ("not read right now" if rid in ("oneswap", "supanova") else "read, not published per pool"
-                        if rid == "tradecraft" else f"none in {name}'s 24h report" if vol is not None else "unknown")
+            per_pool = rid in ("oneswap", "supanova", "tradecraft")  # each pool's own 24h volume is in lp.json
+            vol_none = "not read right now" if per_pool else f"none in {name}'s 24h report" if vol is not None else "unknown"
             for p in big[:CARDS]:
-                cards.append(pool_card(p, ctx, tok, _no_volume(row, p["pair"], vol_none if p["kind"] == "cc" or rid in
-                                                               ("oneswap", "supanova") else "read, not published per pool")))
+                cards.append(pool_card(p, ctx, tok, _no_volume(row, p["pair"], vol_none if p["kind"] == "cc" or per_pool
+                                                               else "read, not published per pool")))
             for p in big[CARDS:]:
-                rest_rows.append(_pool_row(p, ctx, tok, _no_volume(row, p["pair"], "unknown")))
+                rest_rows.append(_pool_row(p, ctx, tok, _no_volume(row, p["pair"], "not read right now" if per_pool else "unknown")))
             nt_last = ", those not trading last" if any(p["since"] for p in big) else ""
             heading = (f'<h3 class="mh">Pools <span>{len(big)} holding $1K or more, largest first{nt_last}'
                        "</span></h3>")
@@ -1628,7 +1641,8 @@ def _pool_row(p: dict, ctx: dict, tok: dict, vol_none: str = "unknown") -> str:
     else:
         res = none
     c = p["cost_sell_bps"] if p["cost_sell_bps"] is not None else p["cost_buy_bps"]
-    cost = f'<span class="{cost_class(c)}">{c:.0f} bp</span>' if c is not None else none
+    cost = (f'<span class="{cost_class(c)}">{c:.0f} bp</span>' if c is not None
+            else '<span class="none">not trading</span>' if p["since"] and p["res"] else none)
     vol = e(money(p["vol24"])) if p["vol24"] is not None else f'<span class="none">{e(vol_none)}</span>'
     nt = bool(p["since"])
     status = ('<td class="l flag hide-sm">not trading</td>' if nt else '<td class="l hide-sm"><span class="muted">trading</span></td>')

@@ -272,8 +272,8 @@ server = MCPServer(
         "made against every venue at that time. Nothing here executes a trade. Every answer with as_of "
         "(the unix time of its data) also carries age_s, its age in seconds, and stale: true when the "
         "data is over 15 minutes old or the collector's last refresh failed. Every answer that compares or "
-        "adds up venues also carries not_read: the venues, order books or volumes it leaves out because they "
-        "could not be read. Pass its warning on whenever you name a best venue, a rank, a price or a total: "
+        "adds up venues also carries not_read: the venues, order books or volumes it leaves out, most often because they "
+        "could not be read, each with the reason. Pass its warning on whenever you name a best venue, a rank, a price or a total: "
         "without it the answer reads as if every venue had been compared."
     ),
     website_url=SITE,

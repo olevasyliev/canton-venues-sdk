@@ -64,6 +64,7 @@ from urllib.parse import quote
 
 import gaps
 import guards
+import venue_history
 import volume_ledger
 from crosscheck import CANTEX, TEMPLE, http_get, temple_beyond
 from publish_guard import PublishGuard
@@ -943,7 +944,7 @@ def main() -> None:
     state = args.state or args.out.with_name(args.out.name + "-state")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     now = args.now or int(time.time())
-    hist = json.loads((args.api / "venue_history.json").read_text())
+    hist = venue_history.read(json.loads((args.api / "venue_history.json").read_text()))
     try:  # our CC price readings, to convert Cantex's CC volume
         prices = json.loads((args.api / "history.json").read_text())
     except (OSError, ValueError):

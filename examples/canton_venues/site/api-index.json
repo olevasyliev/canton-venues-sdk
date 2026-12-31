@@ -1,6 +1,6 @@
 {
   "name": "Canton Venues open API",
-  "about": "Live, read-only market data for Canton Network trading venues. No key, cross-origin enabled, refreshed every five minutes; every snapshot file carries t, the unix time of its snapshot (alerts and desk are running records; history's t is the list of its sample times). Files that compare or add up venues carry not_read: the venues, order books and volumes their figures leave out because they could not be read, each with a sentence to show beside the figure; empty when nothing was missing.",
+  "about": "Live, read-only market data for Canton Network trading venues. No key, cross-origin enabled, refreshed every five minutes; every snapshot file carries t, the unix time of its snapshot (alerts and desk are running records; history's t is the list of its sample times). Files that compare or add up venues carry not_read: the venues, order books and volumes their figures leave out because they could not be read, each with a sentence to show beside the figure. One entry stands every tick: what the coins launched on Supanova traded, which are not read as markets and are in no total.",
   "base": "https://cantonvenues.com/api/v1/",
   "bots": "Running a bot on this API? Updates every minute, push alerts and the archive since 27 October are in Pro: https://cantonvenues.com/pricing/. Register free for 14 days' notice before a breaking change: https://cantonvenues.com/build/#register. The snapshot files carry the same line in notice, their last field.",
   "endpoints": [
@@ -47,12 +47,12 @@
     {
       "name": "venue_history",
       "url": "https://cantonvenues.com/api/v1/venue_history.json",
-      "about": "per venue: daily volume and hourly readings, and each day's volume by market where it is kept (market_days: Tradecraft by pool from its hourly history, Kora and Edel by market and Cantex by pool from our reading just after midnight UTC; from 30 Nov 2026)"
+      "about": "per venue: daily volume and hourly readings, and each day's volume by market where it is kept (market_days: Tradecraft by pool from its hourly history, Kora and Edel by market and Cantex by pool from our reading just after midnight UTC; from 30 Nov 2026). daily: each day's own source, Temple's from our record of it since own_since; daily_outside: DefiLlama's figures for Temple; daily_total: the sum of the protocols on DefiLlama's Canton list (daily_total_of), not all of Canton; about says each in words"
     },
     {
       "name": "lp",
       "url": "https://cantonvenues.com/api/v1/lp.json",
-      "about": "pools: liquidity, 24h volume, fee, fee APR; Tradecraft's V7 pools (concentrated liquidity) carry version V7, a pair ending in \" V7\", and their own depth_1pct_usd"
+      "about": "pools: liquidity, 24h volume, fee, fee APR; Tradecraft's V7 pools (concentrated liquidity) carry version V7, a pair ending in \" V7\", and their own depth_1pct_usd; other_pools (two tokens other than CC) carry reserves, what the pool holds of each"
     },
     {
       "name": "pools",

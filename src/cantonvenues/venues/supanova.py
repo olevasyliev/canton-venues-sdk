@@ -1,9 +1,9 @@
-"""Supanova public market data: its CC pools and their reserves, no key.
+"""Supanova public market data: its CC pools and their reserves, and what its launched coins trade, no key.
 
 Supanova is a launchpad on Canton (coins on a bonding curve, then a pool of their own) that since 28 Dec 2026
 also runs pools of tokens issued elsewhere against Canton Coin. ``GET /api/v1/pools`` answers without a key with
-every one of those pools; its launch coins, their curves and its market API are not read here. Shapes were checked
-against ``https://launch-api.supanova.app`` on 2026-12-30; the contract is docs.supanova.app/openapi/openapi.json.
+every one of those pools. Its launch coins and their curves are not read as markets, only their 24h volume (``coins_volume``).
+Shapes were checked against ``https://launch-api.supanova.app`` on 2026-12-30 and 31; the contract is docs.supanova.app/openapi/openapi.json.
 
 Venue-shape notes:
 
@@ -13,6 +13,9 @@ Venue-shape notes:
   it reaches the curve or pool. On a sell it comes out of the CC you receive" (docs.supanova.app/launchpad/fees).
 - ``volume24hCc`` is the pool's own 24h volume in Canton Coin.
 - ``paused`` and ``halted`` pools do not trade and are left out.
+- A launched coin's ``volume24h`` is not in dollars: it is in Canton Coin, or, for a coin that names a ``baseAsset``, in
+  units of that asset ("every amount of such a coin named '...Cc' or described as CC (...) is in this asset's units",
+  openapi.json). On 2026-12-31 the 1,049,822 CC of the coins without one was the ``volume24hCc`` of ``/tokens/summary``.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ log = logging.getLogger("cantonvenues")
 BASE_URL = "https://launch-api.supanova.app/api/v1"
 DOCS_FEE = "pool feeBps; docs.supanova.app/launchpad/fees"
 CC_ID = "Amulet"
+COIN_PAGES = 10  # of 100 coins, the largest volume first: one page held all 44 that traded on 2026-12-31
 
 
 class SupanovaPublicData:
@@ -93,6 +97,41 @@ class SupanovaPublicData:
                 volume[pool.pool_id] = traded
         self.volume_cc = volume
         return out
+
+    async def coins_volume(self) -> dict[tuple[str, str], Decimal]:
+        """What the coins launched on Supanova traded in 24 hours, added up by the asset their volume is in: its issuer and
+        id, ``(cc_admin, "Amulet")`` for Canton Coin. None of it is in ``pools``, whose tokens are issued elsewhere. A row
+        that does not parse raises: a sum without it would read as whole."""
+        if self._client is None:
+            raise VenueRequestError("not connected; call connect() first")
+        out: dict[tuple[str, str], Decimal] = {}
+        seen: set[str] = set()
+        cursor = None
+        for _ in range(COIN_PAGES):
+            params = {"limit": "100", "sort": "volume_24h", **({"cursor": cursor} if cursor else {})}
+            try:
+                resp = await self._client.get(f"{self._base}/tokens", params=params)
+            except httpx.HTTPError as exc:
+                raise VenueRequestError(f"GET /tokens: {exc}") from exc
+            if resp.status_code >= 400:
+                raise VenueRequestError(f"GET /tokens: HTTP {resp.status_code}: {resp.text.strip()[:200]}")
+            try:
+                raw = resp.json()
+                rows, page = raw["items"], raw["page"]
+                volumes = [to_decimal(x["volume24h"]) for x in rows]
+                for x, v in zip(rows, volumes, strict=True):
+                    if x["id"] in seen:  # it moved down a page while we read
+                        continue
+                    seen.add(x["id"])
+                    base = x.get("baseAsset")
+                    key = (base["admin"], base["id"]) if base else (self.cc_admin, CC_ID)
+                    out[key] = out.get(key, Decimal(0)) + v
+                if not page["hasMore"] or not volumes or volumes[-1] <= 0:  # past the last coin that traded
+                    return {k: v for k, v in out.items() if v > 0}
+                cursor = page["nextCursor"]
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                raise VenueRequestError(f"unexpected /tokens response: {exc!r}") from exc
+        raise VenueRequestError(f"more than {COIN_PAGES * 100} coins with volume")
 
     def _pool(self, p: dict) -> ReservePool:
         x = p["asset"]
