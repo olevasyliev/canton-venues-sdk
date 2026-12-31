@@ -770,16 +770,18 @@ def _mid(b: dict) -> float | None:
 
 
 def _near(b: dict, mid: float) -> float:
-    """Dollars within 1% of the book's price, its thinner side."""
+    """Dollars within 1% of the book's price, both sides."""
     q = float(b.get("quote_usd") or 1)
-    side = [sum(float(p) * float(s) * q for p, s in b[k] if abs(float(p) * q / mid - 1) <= 0.01) for k in ("bids", "asks")]
-    return min(side)
+    return sum(float(p) * float(s) * q for k in ("bids", "asks") for p, s in b[k] if abs(float(p) * q / mid - 1) <= 0.01)
 
 
 def replay(directory: Path, last: int = 4) -> None:
-    g, told, ticks = Guards({}), Counter(), 0
+    """The archive's last ``last`` days through every rule but the volumes' (``replay_volumes``). It keeps no list as a venue gave
+    it: a pool of two tokens leaves the archive when it stops trading and a one-sided book for that reading, so the
+    lists here are the CC pools', which are all kept."""
+    g, told, firsts, ticks = Guards({}), Counter(), Counter(), 0
     still: dict = {}   # (venue, market) -> (signature, since)
-    off, runs = Counter(), {}
+    seen: dict = {}    # token -> {venue: (price, dollars)} at the reading before, as the collector holds it
     for path in sorted(directory.glob("*.jsonl.gz"))[-last:]:
         with gzip.open(path, "rt") as f:
             for line in f:
@@ -788,51 +790,78 @@ def replay(directory: Path, last: int = 4) -> None:
                 t, cc = d["t"], float(d["cc_usd"])
                 g.begin(t)
                 tok = {k: v[1] for k, v in d["tokens"].items()}
+                px = lambda k: cc if k == "CC" else 1.0 if k == "USDCX" else tok.get(k)  # noqa: B023, E731
                 byv: dict = {}
+                worth: dict = {}
+                beside: dict = {"CC": {}}
+                at = {v: float(p["token_reserve"]) / float(p["cc_reserve"]) for v, p in (d["pools"].get("USDCX") or {}).items()
+                      if 2 * float(p["cc_reserve"]) * cc >= MIN_BESIDE_USD}
                 for k, vs in d["pools"].items():
                     for v, p in vs.items():
+                        a, b = float(p["cc_reserve"]), float(p["token_reserve"])
                         byv.setdefault(v, {})[f"CC/{k}"] = (f"CC/{k}", p["cc_reserve"], p["token_reserve"], k)
                         g.fee(v, k, f"CC/{k}", Decimal(p["fee_param"]))
-                for p in d.get("other_pools") or []:
-                    byv.setdefault(p["venue"], {})[f"{p['a']}/{p['b']}"] = (f"{p['a']}/{p['b']}", p["ra"], p["rb"], None)
+                        if a > 0 and b > 0:
+                            beside.setdefault("CC" if k == "USDCX" else k, {})[v] = (
+                                b / a if k == "USDCX" else at.get(v, cc) * a / b, a * cc * 0.00998, False)
                 for v, ps in byv.items():
                     g.listed(v, {i: x[0] for i, x in ps.items()})
-                    g.reserves(v, ps, cc, lambda k: tok.get(k))
+                    g.weigh(v, {i: (2 * float(x[1]) * cc, None) for i, x in ps.items()})
+                for p in d.get("other_pools") or []:
+                    i = f"{p['a']}/{p['b']}"
+                    byv.setdefault(p["venue"], {})[i] = (i, p["ra"], p["rb"], None)
+                    a, b = px(p["a"]), px(p["b"])
+                    worth.setdefault(p["venue"], {})[i] = (float(p["ra"]) * a + float(p["rb"]) * b if a and b else
+                                                           2 * float(p["ra"]) * a if a else 2 * float(p["rb"]) * b if b else None)
+                for v, ps in byv.items():
+                    g.reserves(v, ps, cc, lambda k: tok.get(k), worth.get(v))
                 lv: dict = {}
-                quotes: dict = {}
+                near: dict = {}
+                books: list = []
+                quoted: dict = {}
                 for k, bs in d["books"].items():
-                    for name, b in bs.items():
-                        v = b["venue"]
-                        lv.setdefault(v, {})[b["symbol"]] = max(len(b["bids"]), len(b["asks"]))
-                        if (mid := _mid(b)) is not None and k != "CC":
-                            sig = json.dumps([b["bids"][:10], b["asks"][:10]])
-                            key = (v, b["symbol"])
-                            if key not in still or still[key][0] != sig:
-                                still[key] = (sig, t)
-                            quotes.setdefault(k, []).append((v, b["symbol"], mid, _near(b, mid), t - still[key][1], "book"))
-                    for v, p in (d["pools"].get(k) or {}).items():
-                        if k != "CC":
-                            quotes.setdefault(k, []).append((v, "pool", float(p["cc_reserve"]) * cc / float(p["token_reserve"]),
-                                                             float(p["cc_reserve"]) * cc * 0.005, 0, "pool"))
+                    for b in bs.values():
+                        v, s = b["venue"], b["symbol"]
+                        lv.setdefault(v, {})[s] = max(len(b["bids"]), len(b["asks"]))
+                        if (mid := _mid(b)) is None:
+                            continue
+                        usd = near.setdefault(v, {})[s] = _near(b, mid)
+                        books.append((v, s, k, mid, usd))
+                        quoted.setdefault((v, s.replace("/", "-").rpartition("-")[2].upper()), []).append(s)
+                        sig = json.dumps([b["bids"][:10], b["asks"][:10]])
+                        if (v, s) not in still or still[(v, s)][0] != sig:
+                            still[(v, s)] = (sig, t)
+                        there = [x for w, x in seen.get(k, {}).items() if w != v]
+                        w = sum(x[1] for x in there)
+                        if t - still[(v, s)][1] >= 900 and w >= MIN_BESIDE_USD:
+                            ref = sum(x[0] * x[1] for x in there) / w
+                            if abs(mid / ref - 1) > 0.01:
+                                g.still(v, s, still[(v, s)][1], mid / ref - 1)
+                for v, _, k, mid, _ in books:
+                    if (v, k) in quoted and ("USD" in k or k == "SBC"):
+                        g.dollar(v, k, mid, quoted[(v, k)])
+                g.prices(books, beside)
                 for v, n in lv.items():
-                    g.levels(v, n)
-                for k, qs in quotes.items():
-                    for v, sym, mid, near, quiet, kind in qs:
-                        if kind == "book" and quiet >= 900:
-                            peers = [(x[2], x[3], x[5]) for x in qs if x[0] != v and x[3] > 0]
-                            w = sum(x[1] for x in peers)
-                            told["books still 15 min"] += 1
-                            if w >= 1000 and abs(mid / (sum(x[0] * x[1] for x in peers) / w) - 1) > 0.01:
-                                off[(v, sym, "a book among its peers" if any(x[2] == "book" for x in peers) else "pools alone")] += 1
-                                runs.setdefault((v, sym), []).append((t, round(quiet / 60), round(mid / (sum(x[0] * x[1] for x in peers) / w) - 1, 4), round(near), round(w)))
+                    g.levels(v, n, near.get(v))
+                seen = {k: {v: x[:2] for v, x in vs.items()} for k, vs in beside.items()}
+                for v, _, k, mid, usd in books:
+                    if usd:
+                        was = seen.setdefault(k, {}).get(v, (0.0, 0.0))
+                        seen[k][v] = ((was[0] * was[1] + mid * usd) / (was[1] + usd), was[1] + usd)
+                g.depths({k: {v: x[1] for v, x in vs.items()} for k, vs in seen.items()}, set(byv) | set(lv), {})
+                if new := g.new_names({k: sum(x[1] for x in vs.values()) for k, vs in seen.items() if k != "CC"}):
+                    print(time.strftime("%d %b %H:%M", time.gmtime(t)), "a new token:", {k: round(x) for k, x in new.items()})
+                    for k in new:
+                        g.name_told(k)
+                before = g._before
                 for x in g.end():
-                    told[f"{x['venue']}:{x['kind']}"] += 1
-                    if x["since"] == t:
+                    who = f"{x.get('token') or x['venue']}:{x['kind']}"
+                    told[who] += 1
+                    if f"{x['venue']}:{x['kind']}" not in before or x["kind"] == "depth" and t - x["since"] < 2 * DEPTH_HOLDS_S - 300:
+                        firsts[who] += 1
                         print(time.strftime("%d %b %H:%M", time.gmtime(t)), {k: v for k, v in x.items() if k != "since"})
-    print(ticks, "ticks;", dict(told))
-    print("still 15 min and over 1% off its peers:", {" ".join(k): n for k, n in off.items()})
-    for k, xs in runs.items():
-        print("  ", *k, len(xs), "ticks, e.g.", xs[:2], xs[-1:])
+    print(ticks, "readings; how often each was said anew:", dict(firsts.most_common()))
+    print("and at how many readings:", dict(told.most_common()))
 
 
 def replay_volumes(hist: dict, days: int = 30, second=("temple", "kora", "edel", "cantex", "tradecraft")) -> dict[str, dict]:
