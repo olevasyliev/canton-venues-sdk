@@ -43,6 +43,9 @@ reminders. Each is switched off by its env var set to 0 (``BOX``):
 - a canton-venues unit marked failed for over an hour (``WATCHDOG_UNITS``): an hourly job that
   failed once and passed its next run is not told.
 
+Since 2026-12-31 a venue's 24h volume in doubt (guards.py) is an incident of its own (``doubts``): one message when it
+has stood for ``ODD_S``, one a day while it lasts, one when it ends and how. Told once it used to end by itself.
+
 Since 2026-12-02 every run ends by stamping its time in ``api/v1/alive.json`` (``ALIVE``). The outside check
 (outside_check.py, on GitHub's machines every 30 min) reads it: while it is fresh the box speaks for itself;
 when it goes old the box, or this watchdog, can no longer tell anyone, and the outside check tells the owner.
@@ -71,6 +74,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+import gaps
 from crosscheck import send
 
 log = logging.getLogger("watchdog")
@@ -174,8 +178,6 @@ def troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[f
 def _odd_line(x: dict) -> str:
     name, names = _name(x["venue"]), html.escape(", ".join((x.get("names") or [])[:4]))
     what = {
-        "volume": lambda: f"its 24h volume jumped from ${x['was']:,.0f} to ${x['now']:,.0f} in one reading. Shown as it reports "
-                          "it, marked not confirmed, and kept out of our own history",
         "fee": lambda: f"it states a fee of {x['stated']:.4%} on {names}, which cannot be right. The last good fee is used",
         "reserves": lambda: f"the reserves of {x['n']} of its {x['of']} pools all moved at once by {x['times']:,.3g} times. "
                             "The site leaves the venue out",
@@ -213,7 +215,7 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
                                                "Temple shows volume only"
                                                + (f", since {_when(book_t)}." if book_t else "."))
     for x in summary.get("odd") or []:  # what a venue answered that cannot be so (guards.py): it may need a fix here
-        if now_s - x["since"] > ODD_S:
+        if x["kind"] != "volume" and now_s - x["since"] > ODD_S:  # a volume in doubt: ``doubts``
             out[f"odd:{x['venue']}:{x['kind']}"] = (x["since"], _odd_line(x))
     # a Temple market that trades while we read no book of it (BETH/USDCx, $30M over 11 days from 19 Oct
     # 2026, seen by hand): it is in Temple's volume only, in no price, depth, comparison or exit
@@ -250,9 +252,79 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
     return out
 
 
+DOUBT_REMIND_S = 24 * 3600
+DOUBT_KEEP_S = 7 * 86400  # one that went without an end (a venue gone for good) is forgotten after this
+ENDED = {"second": lambda x: f"By {x['source']} it is the same figure, {_dollars(x['now'])}, so it is real",
+         "back": lambda x: f"The venue reports {_dollars(x['now'])} now, in line with the last figure we confirmed",
+         "hand": lambda x: f"The figure it reports, {_dollars(x['now'])}, was accepted by hand"}
+
+
+def _dollars(v: float) -> str:
+    return gaps._usd(v) if v else "$0"
+
+
+def _doubt_lines(x: dict) -> list[str]:
+    """What the venue reports, what stands on the site instead, and what to do about it."""
+    name, perps = _name(x["venue"]), x.get("perps")
+    why, use = gaps.volume_words(name, x, _when, perps)
+    total = "perps total" if perps else "volume total"
+    if x.get("counted") is not None:
+        use += f" That stands for an hour at most; then it is out of the {total} and of every figure made of it."
+    return [html.escape(why, quote=False), html.escape(f"{use} The note beside the {total} says so.", quote=False)]
+
+
+def doubts(summary: dict, state: dict, now_s: float) -> tuple[list[str], dict]:
+    """The messages about volumes in doubt, and what was told: venue -> {since, told, seen}."""
+    out, held = [], {v: dict(x) for v, x in state.items()}
+    standing = {x["venue"]: x for x in summary.get("odd") or [] if x["kind"] == "volume"}
+    ended = {(x["venue"], x["since"]): x for x in summary.get("volume_doubts_ended") or []}
+    for v, told in list(held.items()):
+        if end := ended.get((v, told["since"])):
+            out.append(f"<b>{_name(v)}'s 24h volume is settled</b>\n{html.escape(ENDED[end['how']](end), quote=False)}. It was in doubt "
+                       f"for {_ago(end['t'] - told['since'])}, since {_when(told['since'])}, and is counted again."
+                       "\nNothing for you to do.")
+            del held[v]
+        elif v in standing and standing[v]["since"] != told["since"] or now_s - told["seen"] > DOUBT_KEEP_S:
+            del held[v]
+    for v, x in sorted(standing.items()):
+        old = held.get(v)
+        if old:
+            old["seen"] = now_s
+        if now_s - x["since"] <= ODD_S or old and now_s - old["told"] < DOUBT_REMIND_S:
+            continue
+        if old:
+            do = ("What to do: it has lasted a day or more, so open a Canton session to look at it."
+                  if x.get("asks") else f"What to do: look at {_name(v)}'s own site. If the figure there is real, open a Canton "
+                  "session to accept it. If it is not, nothing: the site runs without it.")
+            head = f"<b>{_name(v)}'s 24h volume is still in doubt</b>, since {_when(x['since'])}"
+        else:
+            do = ("Nothing for you to do: the site asks its second source again every five minutes and counts the figure as soon "
+                  "as the two agree. I write when it ends, and once a day until then." if x.get("asks") else
+                  f"What to do: look at {_name(v)}'s own site. If the figure there is real, open a Canton session to accept it. If it "
+                  "is not, nothing: the site runs without it. I write when it ends, and once a day until then.")
+            head = f"<b>{_name(v)}'s 24h volume is in doubt</b>, since {_when(x['since'])}"
+        out.append("\n".join([head, *_doubt_lines(x), do]))
+        held[v] = {"since": x["since"], "told": now_s, "seen": now_s}
+    return out, held
+
+
 def check(summary: dict | None, state: dict, now: datetime,
           fetch_error: str | None = None) -> tuple[str | None, dict]:
     """The message to send (None for none) and the state to keep."""
+    told = state.get("doubts") or {}
+    text, new = _check_site(summary, {k: v for k, v in state.items() if k != "doubts"}, now, fetch_error)
+    t = (summary or {}).get("t")
+    if t is not None and now.timestamp() - t <= STALE_S:
+        try:
+            more, told = doubts(summary, told, now.timestamp())
+            text = "\n\n".join([*([text] if text else []), *more]) or None
+        except Exception as exc:  # noqa: BLE001 - as ``troubles``: a summary of the wrong shape is no crash
+            log.warning("volumes in doubt could not be read: %s", type(exc).__name__)
+    return text, new | ({"doubts": told} if told else {})
+
+
+def _check_site(summary: dict | None, state: dict, now: datetime,
+                fetch_error: str | None = None) -> tuple[str | None, dict]:
     now_s = now.timestamp()
     t = (summary or {}).get("t")
     fresh = t is not None and now_s - t <= STALE_S

@@ -23,6 +23,7 @@ import gaps  # noqa: E402
 import guards as g  # noqa: E402
 import selfcheck  # noqa: E402
 import venue_overview as vo  # noqa: E402
+import watchdog  # noqa: E402
 from test_accuracy_batch1 import _tick  # noqa: E402
 from test_kora_trusd_2026_12_29 import VOLUME, _kora  # noqa: E402
 
@@ -378,6 +379,63 @@ def _summary(w: World, x: dict | None) -> dict:
     return {"t": w.t, "status": "ok", **({"odd": [x]} if x else {}), "volume_doubts_ended": w.x.state["ended"]}
 
 
+def test_the_owner_hears_the_start_once_a_reminder_a_day_and_the_end():
+    w, told, state = World(), [], {}
+    w.read(KORA)
+
+    def look(x):
+        nonlocal state
+        text, state = watchdog.check(_summary(w, x), state, datetime.fromtimestamp(w.t + 5, UTC))
+        if text:
+            told.append((w.t, text))
+    for i in range(3 * 288):  # three days
+        x = w.read(_x(KORA, 1000), theirs=KORA)
+        if i % 2 == 0:
+            look(x)
+    assert len(told) == 3 and "is in doubt" in told[0][1] and all("still in doubt" in t for _, t in told[1:])
+    assert told[1][0] - told[0][0] == pytest.approx(86400, abs=600)
+    look(w.read(KORA))
+    assert "is settled" in told[-1][1] and "in line with the last figure we confirmed" in told[-1][1]
+    look(w.read(KORA))
+    assert len(told) == 4 and "doubts" not in state
+
+
+def test_the_owner_reads_what_happened_what_it_touches_and_what_to_do():
+    w = World()
+    w.read(KORA)
+    for _ in range(4):
+        x = w.read(_x(KORA, 1000), theirs=KORA)
+    assert watchdog.check(_summary(w, {**x, "since": w.t}), {}, datetime.fromtimestamp(w.t, UTC))[0] is None  # not in the first minutes
+    text, _ = watchdog.check(_summary(w, x), {}, datetime.fromtimestamp(w.t, UTC))
+    assert text == ("<b>Kora's 24h volume is in doubt</b>, since 30 Dec 12:10 UTC\n"
+                    "Kora: it reports a 24-hour volume of $9.0B. The last we could confirm was $9.0M, at 30 Dec 12:05 UTC. By its own candles "
+                    "it is $9.0M.\n"
+                    "Until it is confirmed, $9.0M, read at 30 Dec 12:05 UTC, is counted instead. That stands for an hour at most; then it is "
+                    "out of the volume total and of every figure made of it. The note beside the volume total says so.\n"
+                    "Nothing for you to do: the site asks its second source again every five minutes and counts the figure as soon as the "
+                    "two agree. I write when it ends, and once a day until then.")
+    alone = {**{k: v for k, v in x.items() if k != "heard"}, "venue": "oneswap", "asks": False}
+    text, _ = watchdog.check(_summary(w, alone), {}, datetime.fromtimestamp(w.t, UTC))
+    assert "look at OneSwap's own site. If the figure there is real, open a Canton session to accept it" in text
+
+
+def test_each_way_a_doubt_ends_has_its_words_and_one_nobody_heard_of_ends_in_silence():
+    end = {"venue": "kora", "since": T0, "t": T0 + 7200, "now": 36e6}
+    at = datetime.fromtimestamp(T0 + 7300, UTC)
+    for how, words in (("second", "By Kora's own hourly candles it is the same figure, $36.0M, so it is real"),
+                       ("back", "The venue reports $36.0M now, in line"), ("hand", "The figure it reports, $36.0M, was accepted by hand")):
+        s = {"t": T0 + 7300, "status": "ok", "volume_doubts_ended": [{**end, "how": how, "source": "Kora's own hourly candles"}]}
+        text, state = watchdog.check(s, {"doubts": {"kora": {"since": T0, "told": T0 + 700, "seen": T0 + 700}}}, at)
+        assert words in text and text.endswith("Nothing for you to do.") and "doubts" not in state
+        assert watchdog.check(s, {}, at)[0] is None
+
+
+def test_a_venue_that_stops_answering_does_not_end_its_doubt():
+    told = {"doubts": {"kora": {"since": T0, "told": T0 + 700, "seen": T0 + 700}}}
+    text, state = watchdog.check({"t": T0 + 7300, "status": "ok"}, told, datetime.fromtimestamp(T0 + 7300, UTC))
+    assert text is None and state["doubts"] == told["doubts"]
+
+
 # --- the weekly page ---
 
 # --- through the collector ---
@@ -408,6 +466,17 @@ def _page(tmp_path) -> str:
 
 def _strings(x) -> str:
     return json.dumps(x)
+
+
+def test_the_owner_is_told_the_perps_total_for_a_perps_venue():
+    w = World("ekiden", second=False)
+    w.read({"V2 BTC-USDCx": 2e6})
+    x = w.read({"V2 BTC-USDCx": 2e9})
+    lines = " ".join(watchdog._doubt_lines({**x, "venue": "ekiden", "perps": True}))
+    assert "The note beside the perps total says so." in lines and "volume total" not in lines
+    for _ in range(12):
+        x = w.read({"V2 BTC-USDCx": 2e9})
+    assert "it is in no perps total here" in " ".join(watchdog._doubt_lines({**x, "venue": "ekiden", "perps": True}))
 
 
 def test_one_market_in_doubt_reads_not_confirmed_on_its_own_line():
