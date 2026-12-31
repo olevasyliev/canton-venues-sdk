@@ -363,6 +363,8 @@ def test_the_owner_is_asked_only_for_what_does_not_end_by_itself():
 
 
 def test_two_books_out_at_once_are_one_sentence():
+    two = {"venue": "temple", "kind": "still", "since": T0, "names": ["A/B", "A/USDC"], "off": {"A/B": 0.03, "A/USDC": 0.03}}
+    assert "A/B, A/USDC have not changed while" in watchdog._odd_line(two) and "Left out until they move." in watchdog._odd_line(two)
     pair = {("temple", "A/USDC"): (100.0, 900_000), ("temple", "A/B"): (100.0, 90_000), KORA: (100.2, 60_000)}
     _, found = _prices(pair, {k: (p * 10 if k != KORA else p, d) for k, (p, d) in pair.items()})
     assert "the prices of its A/B and A/USDC books are far from their last ones and from the other venues', so they are" in _text(found[1])

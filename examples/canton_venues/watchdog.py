@@ -209,7 +209,7 @@ def _odd_line(x: dict) -> str:
         "quote": lambda: f"{html.escape(next(iter(x['quotes'])))} trades at {gaps.price(next(iter(x['quotes'].values())))} there, which is no "
                          f"dollar. The books quoted in it ({names}) are left out",
         "still": lambda: f"{names} {'has' if len(x['names']) == 1 else 'have'} not changed while the price on other venues moved away. "
-                         "Left out until it moves",
+                         f"Left out until {'it moves' if len(x['names']) == 1 else 'they move'}",
     }.get(x["kind"], lambda: "it answered something that cannot be so")()
     return f"{name}, since {_when(x['since'])}: {what}. The site says so."
 

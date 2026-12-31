@@ -98,7 +98,7 @@ BAND = (0.90, 1.10)      # a dollar token books are quoted in: SBC, trUSD and US
 # none, and other units come in tens
 SIZE_STEP = 8.0
 SIZE_MIN_USD = 1000      # the site's own floor for a pool
-GONE_WORTH = 0.10        # Temple's two cSOL books are 13% of its depth and 14% of its volume
+GONE_WORTH = 0.10        # Temple's two cSOL books were 12% of its depth and 12% of its volume on 31 Dec 2026
 TOKEN_USD = 100_000      # a token's depth worth telling the owner of, new or gone
 DEPTH_FALL = 0.10
 DEPTH_BACK = 0.20
