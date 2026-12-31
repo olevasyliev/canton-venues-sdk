@@ -2359,8 +2359,10 @@ class Collector:
         if "poolparty" in self.live and self.slow.get("pp_volume") is not None:
             out["poolparty"] = self._pp_volume_usd(cc_usd)[1]  # the CC side of every CC pool, as its total
         for venue, vols in self.rp_volume.items():
-            if vols.keys() & self.rp_cc[venue]:
-                out[venue] = sum(v for k, v in vols.items() if k in self.rp_cc[venue])
+            # by name too: a pool off its list has a volume here only while the last confirmed one is counted
+            with_cc = self.rp_cc[venue] | {k for k, n in self.rp_names[venue].items() if n.startswith("CC/")}
+            if vols.keys() & with_cc:
+                out[venue] = sum(v for k, v in vols.items() if k in with_cc)
         if ours := [v for k, v in self.cardiv_volume.items() if CC in map(m.key, k.split("/"))]:
             out["cardiv"] = sum(ours)
         if self.temple_cc_book:

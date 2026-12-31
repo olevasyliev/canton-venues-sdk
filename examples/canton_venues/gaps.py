@@ -157,10 +157,13 @@ def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
                               x.get("names") or ()))
         elif kind == "list":
             what = "markets" if r["kind"] != "Spot AMM" else "pools"
+            # the volume counted while the one it reports is in doubt is from when they were listed
+            but = next((f" but the volume counted from {when(y['counted_t'], now)}" for y in found
+                        if y["kind"] == "volume" and y.get("counted") is not None and not y.get("names")), "")
             out.append(_entry(v, name, "list", PERPS if perps else ["prices"], x["since"],
                               f"{x['gone']} {what} {name} no longer lists",
                               f"{name}: {x['gone']} of the {x['of']} {what} it listed until {at} are no longer on its list "
-                              f"({listed(names)}), so they are in no figure here.", x.get("names") or ()))
+                              f"({listed(names)}), so they are in no figure here{but}.", x.get("names") or ()))
         elif kind == "levels":
             out.append(_entry(v, name, "levels", ["prices"], x["since"], f"most of the depth on {name}'s books",
                               f"{name}: since {at} its order books come with about {x['now']} price level{'' if x['now'] == 1 else 's'} "

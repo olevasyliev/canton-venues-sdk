@@ -360,6 +360,21 @@ def test_a_market_in_doubt_is_named_and_bears_on_its_own_token():
     assert "At " in _said(new, row)["text"] and "it gave none." in _said(new, row)["text"]
 
 
+def test_pools_gone_from_the_list_are_said_to_be_in_no_figure_but_the_volume_counted_from_before():
+    w = World("oneswap", second=False)
+    w.read({"CC/CBTC": 5e5, "cSOL/TUSDT": 2e5})
+    row = {**ROW, "id": "oneswap", "name": "OneSwap", "kind": "Spot AMM"}
+    gone = {"venue": "oneswap", "kind": "list", "names": ["CC/CBTC"], "gone": 5, "of": 9, "since": w.t}
+    said = lambda *odd: next(e["text"] for e in gaps.build([row], w.t, since={}, stale={}, odd=list(odd)) if e["missing"] == "list")  # noqa: E731
+    assert said(gone).endswith("so they are in no figure here.")
+    x = w.read({"cSOL/TUSDT": 2e4})
+    assert x["counted"] == 7e5
+    assert said(x, gone).endswith("so they are in no figure here but the volume counted from 12:05 UTC.")
+    for _ in range(12):
+        x = w.read({"cSOL/TUSDT": 2e4})
+    assert said(x, gone).endswith("so they are in no figure here.")
+
+
 def test_the_highest_day_on_record_is_named_when_that_is_what_it_is_held_to():
     x = World(daily=WEEK).read(_x(KORA, 1000), theirs=KORA)
     assert "The highest we have on record from the last seven days is $9.5M." in _said(x, {**ROW, "volume_24h_usd": None})["text"]
