@@ -827,7 +827,7 @@ def depth(data: Data, last: Last, **_) -> Story:
     lines = [Line(key, v, 0.05, f"{usd(v)} of {low(name)} can be sold at a cost of 1% or less",
                   f"How much sells on Canton at a cost of 1% or less:\n\n{table}") for name, key, v, *_ in top[:3]]
     x = choose(lines, "depth", "", last)
-    return checked(Story("depth", x.title, "Price impact and fees, the venues we read together. Five deepest tokens",
+    return checked(Story("depth", x.title, "Price impact and fees, one route at each venue we read. Five deepest tokens",
                          f"{f'Not counted: {left}.{chr(10)}' if left else ''}Stablecoins left out. Read {_when(ex['t'])}", x.text, {"rows": [r[:3] for r in top]},
                          x.key, x.value, series="Market depth"))
 

@@ -506,10 +506,11 @@ def _side_empty(book) -> str:
 
 def _over_books(bs: list[dict]) -> dict:
     """A token's quote on one venue over every book of it there: the price weighted by depth, the depths
-    added up, the deepest book named."""
+    added up, the deepest book named and, of several, all of them (``markets``)."""
     top = max(bs, key=lambda b: b["depth_usd"])
     return {**top, "price_usd": r(m.weighted_usd([(b["price_usd"], b["depth_usd"]) for b in bs]) or top["price_usd"], 8),
-            "depth_usd": r(sum(b["depth_usd"] for b in bs), 2), "books": len(bs)}
+            "depth_usd": r(sum(b["depth_usd"] for b in bs), 2), "books": len(bs),
+            "markets": [b["symbol"] for b in sorted(bs, key=lambda b: -b["depth_usd"])]}
 
 
 def _book_name(held: dict, b) -> str:
@@ -3568,8 +3569,9 @@ class Collector:
                          "depth_1pct_usd": info["depth_usd"], "market": info["symbol"],
                          "spread_bps": info["spread_bps"],
                          # depth summed over several books (Rocky's CBTC: USDCx and USDC.B), the
-                         # deepest named in ``market``: said, so no page names one book for the sum
-                         **({"books": info["books"]} if (info.get("books") or 1) > 1 else {})}
+                         # deepest named in ``market``: said, so no page names one book for the sum (the token page
+                         # did until 31 Dec 2026: Temple's "cSOL/SBC book $666,739", of which that book held $400,790)
+                         **({"books": info["books"], "markets": info.get("markets") or []} if (info.get("books") or 1) > 1 else {})}
             vol += info.get("volume_24h_usd") or 0  # a book with no ticker row yet has none
         if "tradecraft" in pools:
             vol += sum(v for k, v in tc_vol.items()

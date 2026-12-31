@@ -680,7 +680,8 @@ def exit_cost(
     minutes, or the last refresh failed). A ladder step where a venue cannot take the whole sale
     (`by_venue` null) carries `partial` for it when it takes part: `filled_usd`, `filled_share` of
     the size and `keeps`, the share of that part's value it keeps. `settles_in` names a venue that pays
-    USDC, counted as USDCx while the two trade within 1% of each other."""
+    USDC, counted as USDCx while the two trade within 1% of each other. `one_book` names a venue with several order
+    books of the token: every figure there is a sale through one of them, so splitting it can sell more."""
     d = load("exit")
     row = next((x for x in d["tokens"] if x["key"] == m.key(symbol)), None)
     if row is None:

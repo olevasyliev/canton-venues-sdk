@@ -15,6 +15,11 @@ price for the token (tokens.json, liquidity-weighted across venues): 0.98 means 
   the sum, a little more since each piece is smaller). ``limited_by`` says what stopped each venue:
   the cost reached the band, or its order book as the venue's API shows it ran out first (Temple's
   API shows a limited number of levels; the venue may hold more).
+- ``one_book``: the venues where the token has more than one order book, by name, and in words what the figures
+  then are. A sale here takes one route on a venue, the one that pays most at its size, as best execution, quote()
+  and the depth card do, and each figure can be worked out again from that one book's levels; split over the books
+  it can lose less and more of it sells. 31 Dec 2026: Temple's cSOL sold $211K within 1% through one book while the
+  token page's depth was the sum of two, and nothing said that the two figures were not of the same books.
 - ``worst``: the lowest share the best venue kept at $10K and $50K at any tick since ``worst_since``,
   and when, from ticks that read the deep venues; the record lives in the state directory
   (``WorstRecord``).
@@ -156,8 +161,14 @@ def token_exit(raw: dict, hops: dict, k: str, symbol: str, price: Decimal, dolla
     # a venue whose way out pays USDC, counted as USDCx while the two trade within 1% (``m.COUNTS_AS``)
     paid = {v: q for v in venues for p in m.venue_paths(hops[v], k, DOLLAR, m.MIN_MARKET_USD)[:1]
             if (q := m.settles_in(p, DOLLAR))}
+    split = {}
+    for v in venues:  # its own books a sale can start on: a pool has no market name, and in cSOL/SBC the SBC is the money
+        first = sorted({p[0].market for p in m.venue_paths(hops[v], k, DOLLAR, m.MIN_MARKET_USD) if p[0].a == k} - {""})
+        if len(first) > 1:
+            split[v] = {"books": first, "text": f"{symbol} has {len(first)} order books here and each figure is a sale through one of them, "
+                        "whichever pays most at its size; split over them, a sale can lose less and more can be sold."}
     return {"key": k, "symbol": symbol, "price_usd": float(price), "venues": venues,
-            **({"settles_in": paid} if paid else {}), "ladder": ladder, "capacity_usd": capacity}
+            **({"settles_in": paid} if paid else {}), **({"one_book": split} if split else {}), "ladder": ladder, "capacity_usd": capacity}
 
 
 def _partial(raw: dict, hops: dict, k: str, amount: Decimal, price: Decimal, dollar_usd: Decimal,

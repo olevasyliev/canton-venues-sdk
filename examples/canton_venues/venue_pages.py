@@ -2270,7 +2270,9 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
             for x in sorted(xs, key=lambda x: -(token_liquidity(x) or 0))[:25]:
                 link = f'<a href="/#t/{quote(x["key"])}"><b>{e(x["symbol"])}</b></a>'
                 if ob:
-                    rows.append([link, f'<span class="muted">{e(x.get("market") or "")}</span>',
+                    n, names = x.get("books") or 1, e(", ".join(x.get("markets") or []))
+                    what = f'<span class="muted" title="{names}">{n} books</span>' if n > 1 else f'<span class="muted">{e(x.get("market") or "")}</span>'
+                    rows.append([link, what,
                                  price(x.get("price_usd")), money(x.get("depth_1pct_usd")),
                                  NA if x.get("spread_bps") is None else f"{x['spread_bps']:.2f} bp"])
                 else:
