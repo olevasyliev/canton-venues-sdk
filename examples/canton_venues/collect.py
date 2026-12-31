@@ -1707,7 +1707,7 @@ class Collector:
     async def _temple_read(self, temple, usdcx_usd) -> tuple[dict, dict, dict | None, m.BookVenue | None]:
         found: dict[str, list[dict]] = {}
         kept: dict[str, dict[str, m.BookVenue]] = {}
-        cc, cc_book, errors, read, levels = None, None, [], [], {}
+        cc, cc_book, errors, read, levels, near = None, None, [], [], {}, {}
         # its books by the keyed route and the public one, each held against the other (temple_routes.py; off until the
         # two were compared on the server)
         two = temple_routes.Routes(temple, load_json(self.state / "temple_routes.json", {}), BOOK_MAX_AGE_S) if temple_routes.ON else None
@@ -1782,6 +1782,7 @@ class Collector:
 
         def keep(symbol: str, k: str, q: str, book, quote_usd: Decimal) -> tuple[dict, m.BookVenue]:
             depth = self._depth_backed("temple", symbol, book, k, q, book.mid_price, quote_usd)
+            near[symbol] = float(depth)
             info = {"symbol": symbol, "quote": q, "price_usd": r(book.mid_price * quote_usd, 8),
                     "depth_usd": r(min(depth, way.get(q, depth)), 2),
                     "spread_bps": r((book.best_ask.price / book.best_bid.price - 1) * 10_000, 2),
@@ -1831,7 +1832,7 @@ class Collector:
                 log.info("temple by two routes: %s", note)
             write_json(self.state / "temple_routes.json", two.state)
             self.temple_two = two
-        self.guards.levels("temple", levels)
+        self.guards.levels("temple", levels, near)
         self.infos["temple"] = found
         out = {k: {"temple": {**_over_books(bs), "volume_24h_usd": None}} for k, bs in found.items()}
         # USDC's own book prices no token: on 29 Dec 2026 it alone still answered, and Temple passed for read
@@ -1880,7 +1881,7 @@ class Collector:
                 log.warning("%s: order rules not read: %r", name, exc)
         found: dict[str, list[dict]] = {}
         kept: dict[str, dict[str, m.BookVenue]] = {}
-        cc_book, cc_depth, errors, tried, levels = None, Decimal(0), [], 0, {}
+        cc_book, cc_depth, errors, tried, levels, near = None, Decimal(0), [], 0, {}, {}
         self.guards.listed(name, {mk.symbol: mk.symbol for mk in markets})
         # what a quote token is worth, and the dollars its own market here trades within 1%. trUSD is worth
         # the mid of the venue's own book of it, so its books are read first: what a sale there really
@@ -1934,6 +1935,7 @@ class Collector:
             if fee is None:
                 fee = m.BOOK_TAKER_FEE[name]
             depth = self._depth_backed(name, mk.symbol, book, k, q, book.mid_price, worth[q])
+            near[mk.symbol] = float(depth)
             bv = m.BookVenue(name, mk.symbol, tuple((lv.price, lv.size) for lv in book.bids),
                              tuple((lv.price, lv.size) for lv in book.asks), worth[q], fee)
             if k == CC:  # one CC book a venue, the deeper: another that trades is named as not read
@@ -1956,7 +1958,7 @@ class Collector:
             raise ValueError(f"no usable book ({'; '.join(errors)[:200]})")
         if name not in self.halted:
             self._moving(name)
-        self.guards.levels(name, levels)
+        self.guards.levels(name, levels, near)
         self.infos[name] = found
         for e in errors:
             log.warning("%s book %s", name, e)
@@ -3201,6 +3203,10 @@ class Collector:
         # CC has no row among the tokens, so until 31 Dec 2026 a frozen CC book was held against nothing (``_off_market``)
         self.seen_at[CC] = {v: (float(p.mid * usdcx_usd), float(self.cc_depth[v])) for v, p in cc_markets.items()}
         self.guards.state |= {"seen": self.seen_at, "cc_usd": float(cc_usd)}
+        try:
+            self._weigh_lists(lp_doc, venues, perps or [])
+        except Exception:  # noqa: BLE001
+            self._section_failed("list_weights")
         write_json(self.state / "guards.json", self.guards.state)
         try:  # what the figures below leave out, said in every file they go to (29 Dec 2026)
             self.not_read = self._gaps(venues, now, [
@@ -4082,6 +4088,32 @@ class Collector:
             if v != "temple" and now - last > 600:
                 out[v] = last
         return out
+
+    def _weigh_lists(self, lp_doc: dict | None, venues: dict | None, perps: list[dict]) -> None:
+        """What each name on a venue's list holds now, for the next reading's list to be weighed by
+        (``guards.Guards.weigh``): a pool's reserves, a book's dollars within 1%, and the 24h volume of either."""
+        vols = {(p["venue"], m.key(p["pair"])): p.get("volume_24h_usd") for part in ("pools", "other_pools")
+                for p in (lp_doc or {}).get(part) or []}
+        for at, pools in self.pool_usd.items():
+            v, _, part = at.partition(":")
+            self.guards.weigh(v, {i: (usd, vols.get((v, m.key(n)))) for i, (n, usd) in pools.items()}, part)
+        rows = {x["id"]: x.get("markets_24h_usd") for x in (venues or {}).get("venues") or []}
+        for v, found in self.infos.items():
+            if v == "temple" and not self.temple_read or v in CLOB and v not in self.live:
+                continue
+            near = {b["symbol"]: b["depth_usd"] for bs in found.values() for b in bs} | self.cc_near.get(v, {})
+            unread, traded = {*self.books_unread.get(v, ()), *self.guards.books_out().get(v, ())}, rows.get(v)
+            unread |= {s for s, x in self.book_states.get(v, {}).items() if x.startswith("in ")}  # not asked for: SBC had no price
+            held = self.guards.state["lists"].get(v, {})
+            # one that closed as its token moved to the other dollar trades no more: its last day of volume is no weight
+            volume = lambda s: (None if traded is None else 0.0 if v == "temple" and s not in near and m.moved_to(s, self.temple_read)  # noqa: E731, B023
+                                else traded.get(s) or 0.0)  # noqa: B023
+            self.guards.weigh(v, {s: (None if s in unread else near.get(s, 0.0), volume(s)) for s in held})
+        for v, part in [("canborsa", ""), *(("ekiden", x) for x in ("", "V1", "V2"))]:
+            mine = {x["symbol"]: x for x in perps if x["venue"] == v and (x.get("version") or "") == part}
+            if mine:
+                self.guards.weigh(v, {s: tuple(mine.get(s, {}).get(k) or 0.0 for k in ("depth_1pct_usd", "turnover_24h_usd"))
+                                      for s in self.guards.state["lists"].get(f"{v}:{part}" if part else v, {})}, part)
 
     def _book_unread(self, venue: str, symbol: str) -> None:
         held = self.books_unread.setdefault(venue, [])

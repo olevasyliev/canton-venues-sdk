@@ -115,8 +115,9 @@ def test_two_lists_of_one_venue_are_told_as_one():
 
 def test_books_cut_to_a_few_levels_are_said_to_read_low():
     whole, cut = {"a": 50, "b": 40, "c": 60}, {"a": 5, "b": 5, "c": 5}
-    a, b = _run([lambda x: x.levels("temple", whole), lambda x: x.levels("temple", cut)])
-    assert not a and (b[0]["now"], b[0]["was"]) == (5, 50)
+    a, once, b = _run([lambda x: x.levels("temple", whole), *[lambda x: x.levels("temple", cut)] * 2])
+    assert not a and not once and (b[0]["now"], b[0]["was"]) == (5, 50)  # from the second reading, since the first
+    assert b[0]["since"] == T0 + 300
     e, = _said(b, {**ROW, "id": "temple", "name": "Temple"})
     assert "about 5 price levels instead of about 50" in e["text"]
     assert not any(_run([lambda x: x.levels("t", whole), lambda x: x.levels("t", {**whole, "a": 5})]))  # one thin book

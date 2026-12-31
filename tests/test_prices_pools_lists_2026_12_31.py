@@ -174,6 +174,70 @@ def test_a_pool_without_cc_is_held_the_same_way_when_we_can_price_it():
     assert v7[1][0]["names"] == ["A/B V7"]
 
 
+# --- 5. a list by what the names held ---
+
+def _lists(names: dict[str, tuple[float, float]], *gone: set[str], every: int = 300):
+    full = {s: s for s in names}
+    steps = [lambda x: (x.listed("temple", full), x.weigh("temple", names))]
+    steps += [lambda x, cut=cut: x.listed("temple", {s: s for s in full if s not in cut}) for cut in gone]
+    return _run(steps, every)
+
+
+BOOKS = {"A/USDC": (800_000, 5e6), "A/B": (150_000, 1e5), "C/USDC": (90_000, 9e5), "D/USDC": (30_000, 1e5),
+         **{f"X{i}/USDCx": (0.0, 0.0) for i in range(20)}}
+
+
+def test_one_market_that_held_a_tenth_of_the_venue_is_said_though_it_is_one_of_many():
+    a, b, c = _lists(BOOKS, {"A/B"}, set())
+    assert not a and not c and b[0]["names"] == ["A/B"] and (b[0]["gone"], b[0]["of"]) == (1, 4)  # by its depth; back, it ends
+    assert "1 of the 4 live markets it listed until 12:00 UTC is no longer on its list (A/B), so it is in no figure here" in _text(b)
+    assert "1 of its 4 live markets is gone from its list (A/B). It may have renamed it" in watchdog._odd_line(b[0])
+    assert _lists(BOOKS, {"C/USDC"})[1]  # by its volume
+    assert not _lists(BOOKS, {"D/USDC"})[1]
+
+
+def test_a_market_renamed_goes_on_being_said_after_its_new_name_has_the_weight():
+    """Case T6, and every market moved to another dollar (T2): the collector weighs the list as it stands each tick."""
+    now = {**{s: x for s, x in BOOKS.items() if s != "A/B"}, "Z/B": BOOKS["A/B"]}
+    steps = [lambda x: (x.listed("temple", {s: s for s in BOOKS}), x.weigh("temple", BOOKS)),
+             *[lambda x: (x.listed("temple", {s: s for s in now}), x.weigh("temple", {**now, "A/B": (0.0, 0.0)}))] * 6]
+    found = _run(steps)
+    assert not found[0] and [(x[0]["names"], x[0]["gone"], x[0]["of"]) for x in found[1:]] == [(["A/B"], 1, 4)] * 6
+
+
+def test_closed_tickers_that_go_count_for_nothing():
+    assert not _lists(BOOKS, {s for s in BOOKS if s.startswith("X")})[1]
+
+
+def test_a_list_that_has_stood_without_them_for_a_day_is_the_list():
+    out = _lists(BOOKS, *[{"A/USDC"}] * 26, every=3600)
+    assert out[23] and not out[26]
+
+
+def test_a_book_not_read_keeps_the_weight_it_had():
+    steps = [lambda x: (x.listed("temple", dict.fromkeys(BOOKS, "n")), x.weigh("temple", BOOKS)),
+             lambda x: (x.listed("temple", dict.fromkeys(BOOKS, "n")), x.weigh("temple", {"A/USDC": (None, None)})),
+             lambda x: x.listed("temple", {s: "n" for s in BOOKS if s != "A/USDC"})]
+    assert _run(steps)[2]
+
+
+# --- 7. levels and the dollars near the price ---
+
+def _levels(*ticks):
+    return _run([lambda x, n=n, d=d: x.levels("kora", dict.fromkeys("abc", n), dict.fromkeys("abc", d)) for n, d in ticks])
+
+
+def test_books_sent_at_two_fifths_of_their_levels_are_said():
+    found = _levels((50, 9e4), (20, 9e4), (20, 9e4), (50, 9e4))  # case h2: the dollars near the price hold on a deep venue
+    assert [len(x) for x in found] == [0, 0, 1, 0] and "about 20 price levels instead of about 50, so" in _text(found[2])
+    found = _levels((50, 9e4), (30, 4e4), (30, 4e4))
+    assert found[2] and "and 44% of the dollars near their price" in _text(found[2])
+
+
+def test_books_that_thin_out_for_one_reading_or_in_dollars_alone_are_let_be():
+    assert not any(_levels((50, 9e4), (10, 1e4), (50, 9e4), (45, 1e4), (45, 1e4), (32, 8e4), (32, 8e4)))
+
+
 # --- which pages and trades a note goes to ---
 
 @pytest.mark.parametrize("venue, missing, market, on, off", [
@@ -384,3 +448,30 @@ def test_a_frozen_cc_book_is_told_by_the_other_venues(tmp_path, monkeypatch):
     assert (e["venue"], e["markets"]) == ("temple", ["CC/USDCx"]) and "has not changed since" in e["text"]
     assert "temple" not in out["summary"]["cc_depth_by_venue"] and out["summary"]["cc_usd"] == pytest.approx(0.1208, rel=5e-3)
     assert "CC/USDCx" not in (out["summary"].get("temple_unread") or {})
+
+
+def test_a_book_whose_dollar_token_has_no_price_keeps_its_weight(tmp_path, monkeypatch):
+    """cSOL/SBC is not asked for while SBC's own book is empty: it still holds what it held (their "in SBC" of case d1)."""
+    _tick(tmp_path, monkeypatch, optional={"temple": _temple()})
+    t = _temple(**{"SBC/USDC": dataclasses.replace(_book("SBC/USDC", "0.999", "1", "0.0001"), bids=())})
+    out = _tick(tmp_path, monkeypatch, optional={"temple": t})
+    held = json.loads(next(tmp_path.rglob("guards.json")).read_text())["lists"]["temple"]
+    assert held["cSOL/SBC"]["d"] > 1000 and not held["SBC/USDC"]["d"]
+    assert "in SBC" in str(out["summary"]["not_read"]) or "against SBC" in str(out["summary"]["not_read"])
+
+
+def test_the_collector_weighs_what_left_a_list(tmp_path, monkeypatch):
+    """Case T6: Temple renames cSOL. Two of its markets went, holding most of what it has here."""
+    _tick(tmp_path, monkeypatch, optional={"temple": _temple()})
+    t = _temple()
+    t.reads["tickers"] = [x for x in t.reads["tickers"] if not x.symbol.startswith("cSOL")]
+    out = _tick(tmp_path, monkeypatch, optional={"temple": t})
+    e = _left_out(out, "list")
+    assert e["markets"] == ["cSOL/SBC", "cSOL/USDC"] and "2 of the 7 live markets it listed" in e["text"]
+    again = _tick(tmp_path, monkeypatch, optional={"temple": t})
+    assert _left_out(again, "list")["markets"] == e["markets"]  # and at the next reading
+    t = _temple()
+    t.reads["tickers"] = [x for x in t.reads["tickers"] if x.symbol != "CC/USDA"]  # a closed one goes
+    quiet = _tick(tmp_path / "b", monkeypatch, optional={"temple": _temple()})
+    quiet = _tick(tmp_path / "b", monkeypatch, optional={"temple": t})
+    assert "list" not in {x["missing"] for x in quiet["summary"]["not_read"]}

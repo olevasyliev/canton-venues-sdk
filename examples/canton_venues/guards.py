@@ -23,12 +23,13 @@ the owner. The figures the venue states are never made up for:
 - ``dollar``: a dollar token a book is quoted in, outside ``BAND``: nothing is converted through it, and the books
   quoted in it are left out until it is back inside (31 Dec 2026).
 - ``still``: one order book unchanged while the other venues' price left it (the collector's ``_off_market``).
-- ``listed``: over a fifth of the pools or markets a venue listed in the last 24 hours, two at least, gone from
-  its list: said for the day.
+- ``listed``: names gone from a venue's list that held over ``GONE_WORTH`` of its depth or of its volume at the last
+  reading, however few (before the first weights: over a fifth of the names, two at least): said until they are back,
+  or the list has stood without them for a day.
 - ``funding``: a perps market's rate over 4% an hour; ``FUNDING_STEP`` times its last one and past any rate we have seen
   there; or over half of a venue's rates moved that far at one reading, which is a change of units: shown as unknown.
-- ``levels``: a venue's books at under a third of their usual number of levels: its prices stand, its depth is
-  said to read low.
+- ``levels``: a venue's books at under half of their usual number of levels, or under two thirds of it with under half
+  of the dollars near their price, for two readings: its prices stand, its depth is said to read low.
 
 ``python guards.py <state>/market`` replays the last days of our own archive through the same rules and prints what
 they would have said (how the limits were chosen; run it before changing one). ``python guards.py volumes
@@ -95,6 +96,7 @@ BAND = (0.90, 1.10)      # a dollar token books are quoted in: SBC, trUSD and US
 # none, and other units come in tens
 SIZE_STEP = 8.0
 SIZE_MIN_USD = 1000      # the site's own floor for a pool
+GONE_WORTH = 0.10        # Temple's two cSOL books are 13% of its depth and 14% of its volume
 OUT = ("price", "quote", "still")  # the findings that leave one order book out, by its market's name
 
 
@@ -635,29 +637,60 @@ class Guards:
     # --- a venue's list of pools or markets ---
 
     def listed(self, venue: str, names: dict[str, str], part: str = "") -> None:
-        """``names``: id -> name, everything on the list this tick. ``part``: one of a venue's lists, read apart."""
+        """``names``: id -> name, everything on the list this tick. ``part``: one of a venue's lists, read apart. What
+        left it is weighed by what it held at the last reading (``weigh``)."""
         held = self.state["lists"].setdefault(f"{venue}:{part}" if part else venue, {})
         gone = {i: x for i, x in held.items() if i not in names and self.now - x["t"] < DAY}
         for i in [i for i, x in held.items() if i not in names and i not in gone]:
             del held[i]
         for i, name in names.items():
-            held[i] = {"n": name, "t": self.now}
-        n = len(names) + len(gone)
-        if len(gone) >= 2 and len(gone) > GONE_SHARE * n:
+            held[i] = {**held.get(i, {"f": self.now}), "n": name, "t": self.now}
+        # the list as it was when they left: a token renamed brings its weight back under the new name (case T6)
+        when = max((x["t"] for x in gone.values()), default=self.now)
+        then = [x for x in held.values() if x.get("f", 0) <= when]
+        total = [sum(x.get(k) or 0.0 for x in then) for k in ("d", "v")]
+        if any(total):
+            # a name with no live book and no volume counts for nothing: Temple still lists the pairs it closed on 29 Dec
+            gone, then = {i: x for i, x in gone.items() if x.get("d") or x.get("v")}, [x for x in then if x.get("d") or x.get("v")]
+            left = [sum(x.get(k) or 0.0 for x in gone.values()) for k in ("d", "v")]
+            much = any(x > GONE_WORTH * y for x, y in zip(left, total, strict=True))
+        else:
+            much = len(gone) >= 2 and len(gone) > GONE_SHARE * (len(names) + len(gone))
+        if much:
             self._say(venue, "list", max(x["t"] for x in gone.values()), names=sorted({x["n"] for x in gone.values()}),
-                      gone=len(gone), of=n)
+                      gone=len(gone), of=len(then), live=any(total))
+
+    def weigh(self, venue: str, worth: dict[str, tuple[float | None, float | None]], part: str = "") -> None:
+        """What each name on a list holds at this reading, id -> (dollars of depth, 24h volume): what the next
+        ``listed`` weighs those gone by. None: not read this time, so what it held before stands, as it does for a
+        name no longer on the list."""
+        held = self.state["lists"].get(f"{venue}:{part}" if part else venue, {})
+        for i, (d, v) in worth.items():
+            if i in held and held[i]["t"] == self.now:
+                held[i].update({k: round(float(x), 2) for k, x in (("d", d), ("v", v)) if x is not None})
 
     # --- how much of its books a venue sends ---
 
-    def levels(self, venue: str, books: dict[str, int]) -> None:
-        """``books``: market -> the levels on its longer side."""
+    def levels(self, venue: str, books: dict[str, int], near: dict[str, float] | None = None) -> None:
+        """``books``: market -> the levels on its longer side; ``near``: the dollars within 1% of its price. Two readings
+        in a row, as a maker who takes his quotes away for one is no cut (Edel, 39 times in December). At a third of the
+        levels alone, the rule to 31 Dec 2026, books sent at 40% of theirs passed (case h2)."""
+        near = near or {}
         held = self.state["levels"].setdefault(venue, {"t": self.now, "n": {}})
-        both = [(books[s], held["n"][s]) for s in books if held["n"].get(s) and books[s]]
-        if len(both) >= 3 and self.now - held["t"] < DAY and statistics.median(a / b for a, b in both) < 1 / STEP:
-            self._say(venue, "levels", now=round(statistics.median(a for a, _ in both)),
-                      was=round(statistics.median(b for _, b in both)))
-            return
+        usual = held.setdefault("d", {})
+        both = [s for s in books if held["n"].get(s) and books[s]]
+        if len(both) >= 3 and self.now - held["t"] < DAY:
+            share = statistics.median(books[s] / held["n"][s] for s in both)
+            usd = statistics.median([near[s] / usual[s] for s in both if s in near and usual.get(s)] or [1.0])
+            if share < 0.5 or share < 2 / 3 and usd < 0.5:
+                low = held.setdefault("low", self.now)
+                if self.now > low:
+                    self._say(venue, "levels", low, now=round(statistics.median(books[s] for s in both)),
+                              was=round(statistics.median(held["n"][s] for s in both)), near=round(usd, 3))
+                return
+        held.pop("low", None)
         held["n"].update(books)
+        usual.update(near)
         held["t"] = self.now
 
 
