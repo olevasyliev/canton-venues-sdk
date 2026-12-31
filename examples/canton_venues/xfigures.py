@@ -3,7 +3,9 @@
 Each builds a ``Story``: the headline, the numbers the card draws (xcards.py) and the post's text. Rules:
 
 - Every figure is worked out twice, the second time from another record or by another road, and a post
-  whose two answers disagree is not made (``Odd``). What is checked against what is in each function.
+  whose two answers disagree is not made (``Odd``). What is checked against what is in each function. The
+  markets Temple's settled volume leaves out are read a second time by the daily cross-check, not here
+  (``Data.beyond``).
 - Data that is missing or old is ``NotReady``: the caller may ask again some minutes later.
 - The headline is picked by rule from a few fixed sentences, in order, and one whose figure has barely
   moved since it last went out is passed over; with none left there is no post (``Repeat``).
@@ -29,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 import gaps
 import market_archive
-from crosscheck import TEMPLE, http_get
+from crosscheck import TEMPLE, TEMPLE_DOLLARS, http_get, temple_listed, temple_tape
 from model import OWN_DOLLARS, STABLES, metals_open
 from xpost import LIMIT, LINK, x_len
 
@@ -37,12 +39,14 @@ log = logging.getLogger("xfigures")
 
 DAY, HOUR = 86400, 3600
 API = "https://cantonvenues.com/api/v1"
+DAY_RECORDS = "weekly/days.json"  # each venue's own record of every day we read, from 23 Sep 2026 (weekly.py)
 KORA = "https://spot.api.prod.kora.so/public/v1/exchange/candlesticks/"
 COINBASE = "https://api.exchange.coinbase.com/products/"
 NEW_YORK = ZoneInfo("America/New_York")
 DOMAIN = re.compile(r"\w\.[a-z]{2,}", re.IGNORECASE)   # a full stop inside a word is an address to X
 FRESH_S = 20 * 60          # a file the collector writes every five minutes
 COVER = 0.9                # the readings a window must have, of those it should
+MOST_ASKED = 40            # times one card asks Temple whether a market traded on days the daily record does not name it on
 
 # what a token is, for people: token key -> asset
 ASSET = {"CBTC": "Bitcoin", "CETH": "Ether", "BETH": "Ether", "EXAU": "Gold", "EXAG": "Silver", "CSOL": "Solana",
@@ -114,12 +118,15 @@ class Data:
         self.now, self.t, self.api, self.state, self.get = now, int(now.timestamp()), api, state, get
         self._docs: dict[str, dict] = {}
         self._temple: dict[tuple[int, int], dict[str, float]] = {}
+        self._markets: set[str] | None = None
+        self._traded: dict[tuple[str, int, int], date | None] = {}
 
     def doc(self, name: str, fresh: int | None = FRESH_S) -> dict:
         if name not in self._docs:
+            place = DAY_RECORDS if name == "days" else f"api/v1/{name}.json"  # under the site's root
             try:
-                raw = (json.loads((self.api / f"{name}.json").read_text()) if self.api
-                       else self.get(f"{API}/{name}.json"))
+                raw = (json.loads((self.api.parent.parent / place).read_text()) if self.api
+                       else self.get(f"{API.removesuffix('api/v1')}{place}"))
             except Exception as exc:  # noqa: BLE001
                 raise NotReady(f"{name}.json could not be read ({type(exc).__name__})") from None
             if not isinstance(raw, dict):
@@ -139,7 +146,8 @@ class Data:
             raise NotReady(f"{what} did not answer ({type(exc).__name__})") from None
 
     def temple(self, a: int, b: int) -> dict[str, float]:
-        """Dollars settled on Temple from ``a`` to ``b`` by market; no window over 24 hours (it answers 400)."""
+        """Dollars settled on Temple from ``a`` to ``b`` by market; no window over 24 hours (it answers 400). The
+        markets quoted in a dollar only: the others are in ``beyond``."""
         if not 0 < b - a <= DAY:
             raise ValueError("Temple takes windows of up to 24 hours")
         if (a, b) not in self._temple:
@@ -160,6 +168,53 @@ class Data:
     def temple_many(self, windows: list[tuple[int, int]]) -> list[dict[str, float]]:
         with ThreadPoolExecutor(3) as ex:
             return list(ex.map(lambda w: self.temple(*w), windows))
+
+    def quoted_otherwise(self) -> set[str]:
+        """The markets on Temple's public list that are quoted in another token than a dollar."""
+        if self._markets is None:
+            try:
+                self._markets = {s for s in temple_listed(self.get) if _otherwise(s)}
+            except Exception as exc:  # noqa: BLE001
+                raise NotReady(f"Temple's list of markets could not be read ({type(exc).__name__})") from None
+        return self._markets
+
+    def traded(self, symbol: str, a: int, b: int) -> date | None:
+        """The day of a market's last settled trade from ``a`` to ``b``, None without one: one trade is asked for."""
+        if (symbol, a, b) not in self._traded:
+            rows, _ = temple_tape(lambda url, q: self._outside("Temple's list of trades", url, q), symbol, a + 1, b, limit=1)
+            try:
+                self._traded[symbol, a, b] = datetime.fromtimestamp(int(rows[0]["trade_timestamp"]) / 1000, UTC).date() if rows else None
+            except (KeyError, TypeError, ValueError):
+                raise NotReady("Temple's list of trades is not what it should be") from None
+        return self._traded[symbol, a, b]
+
+    def beyond(self, days: list[date]) -> dict[date, dict[str, float]]:
+        """Dollars a day on Temple's markets quoted in another token than a dollar (cSOL/SBC, CBTC/eXAU), which its
+        settled volume leaves out (31 Dec 2026: Solana stood at $7.1M for a week of $13.1M). They are the daily
+        record's figures: volume.json, the records it is made from for days older than its month, ``EARLIER`` for
+        days before those were kept. The record adds them up from Temple's list of trades, and the daily cross-check
+        does so again for the last seven days: while the two are over 10% apart the cards wait (``_held``).
+
+        They are not added up here a third time: cSOL/SBC has some 100,000 trades a day, 5,000 a page. What is
+        asked is that none is missing: for each run of days the record does not name a market on, one trade, and
+        ``MOST_ASKED`` times at most. A market that did trade then makes no card."""
+        month = {d["day"]: d.get("markets_usd") for v in self.doc("volume", fresh=30 * HOUR).get("venues") or []
+                 if v["slug"] == "temple" for d in v["days"]}
+        out: dict[date, dict[str, float]] = {}
+        for d in days:
+            markets = month.get(d.isoformat())
+            if not markets:
+                kept = self.doc("days", fresh=None).get("temple") or {}
+                markets = (kept.get(str(_midnight(d))) or {}).get("markets") or {}
+            out[d] = {s: float(v) for s, v in {**_earlier(d), **markets}.items() if _otherwise(s)}
+        silent = [(s, a, b) for s in sorted(self.quoted_otherwise() | {s for m in out.values() for s in m})
+                 for a, b in _runs([_midnight(d) for d in days if s not in out[d]], DAY)]
+        if len(silent) > MOST_ASKED:
+            raise Odd(f"the daily record has {len(silent)} gaps in Temple's markets in another token than a dollar, too many to ask about")
+        for s, a, b in silent:
+            if d := self.traded(s, a, b):
+                raise NotReady(f"Temple's {s} market traded on {d.day} {d:%B} and the daily record has no figure for it")
+        return out
 
     def kora(self, symbol: str, start: int) -> dict[int, tuple[float, float]]:
         """Kora's hourly candles from ``start``: hour -> (base volume, close)."""
@@ -274,10 +329,41 @@ def _base(symbol: str) -> tuple[str, str]:
     return base.upper(), quote.upper()
 
 
+def _otherwise(symbol: str) -> bool:
+    """Whether a market of Temple's is quoted in another token than a dollar."""
+    return _base(symbol)[1] not in TEMPLE_DOLLARS
+
+
+# CBTC/eXAU in dollars a day, 1 October to 29 November 2026. The daily record holds the markets in another token than
+# a dollar from 30 November on, and this one traded up to $2.5M a day before that. Added up once, on 31 Dec 2026, from
+# Temple's list of trades by the code the record uses (crosscheck.temple_beyond): a day in October has up to 419,000
+# trades, 84 pages, too many to ask for in a card. cSOL/SBC opened on 8 December. ``mix`` needs these days until
+# February 2027, ``new`` for ``LOOK_BACK`` days.
+EARLIER: dict[str, tuple[date, tuple[int, ...]]] = {"CBTC/eXAU": (date(2026, 10, 1), (
+        25_354, 18_830, 35_562, 29_984, 556_081, 2_247_473, 2_133_776, 2_417_338, 1_563_111, 2_493_823, 2_360_936,
+        1_966_501, 1_589_706, 1_400_297, 1_143_366, 835_095, 912_945, 983_312, 517_305, 1_006_008, 709_892, 257_775,
+        122_506, 224, 16, 551, 244, 170, 169, 0, 0,
+        599, 203, 0, 0, 462, 0, 176_837, 421_501, 415_059, 365_054, 209_396, 278_097, 296_823, 261_483, 212_935,
+        254_003, 270_024, 146_449, 7123, 19_437, 14_605, 6520, 14_681, 2560, 73, 6066, 214, 190, 2422,
+))}
+
+
+def _earlier(d: date) -> dict[str, float]:
+    """``EARLIER``'s dollars for one day by market, those that traded."""
+    return {s: float(usd[i]) for s, (first, usd) in EARLIER.items() if 0 <= (i := (d - first).days) < len(usd) and usd[i]}
+
+
+def _source(listed: bool) -> str:
+    """Where a card of Temple's volume has it from; ``listed``: with a market its settled volume leaves out."""
+    return "Source: Temple settled volume" + (" and list of trades" if listed else "")
+
+
 def by_asset(data: Data, days: list[date]) -> Counter:
     """Dollars traded by asset on Temple and Kora over ``days``, from the volume ledger's record of each
-    market and day (volume.json). Checked per asset against the venues themselves: Temple's settled
-    volume asked again, and Kora's hourly candles (base volume at the hour's close)."""
+    market and day (volume.json). Checked per asset against the venues themselves, the same markets on both
+    sides: Temple's settled volume asked again beside the record's markets that it holds, and Kora's hourly
+    candles (base volume at the hour's close). The markets Temple's settled volume leaves out are counted as
+    recorded (``Data.beyond``: none may be missing)."""
     doc = data.doc("volume", fresh=30 * HOUR)
     out: Counter = Counter()
     rows = {v["slug"]: {d["day"]: d for d in v["days"]} for v in doc.get("venues") or []}
@@ -291,9 +377,14 @@ def by_asset(data: Data, days: list[date]) -> Counter:
             for sym, v in markets.items():
                 out[ASSET.get(_base(sym)[0], "Other")] += float(v)
     again: Counter = Counter()
-    for w in data.temple_many([(_midnight(d), _midnight(d) + DAY) for d in days]):
+    once: Counter = Counter()  # what the second reading does not hold
+    more = data.beyond(days)
+    for d, w in zip(days, data.temple_many([(_midnight(d), _midnight(d) + DAY) for d in days])):
         for sym, v in w.items():
             again[ASSET.get(_base(sym)[0], "Other")] += v
+        for sym, v in more[d].items():
+            if sym not in w:
+                once[ASSET.get(_base(sym)[0], "Other")] += v
     t0, t1 = _midnight(days[0]), _midnight(days[-1]) + DAY
     candles = {s: data.kora(s, t0) for s in {s for d in days for s in rows["kora"][d.isoformat()]["markets_usd"]}}
     price: dict[str, dict[int, float]] = {}
@@ -308,7 +399,7 @@ def by_asset(data: Data, days: list[date]) -> Counter:
                 q = 1.0 if quote == "USDCX" else _at(price.get(quote) or {}, t)
                 again[ASSET.get(base, "Other")] += v * p * q
     for asset in set(out) | set(again):
-        agree(f"{asset}, {span(days[0], days[-1])}", out[asset], again[asset], 0.03, 60_000)
+        agree(f"{asset}, {span(days[0], days[-1])}", out[asset] - once[asset], again[asset], 0.03, 60_000)
     return out
 
 
@@ -448,7 +539,9 @@ def _odd_fridays(year: int) -> set[date]:
 
 def hours(data: Data, last: Last, used=lambda s: 0, subject: str | None = None, **_) -> Story:
     """What a metal traded on Temple while its COMEX contract was shut, hour by hour. The sum of the 49 hourly
-    windows is checked against the same time asked for in windows of up to a day."""
+    windows is checked against the same time asked for in windows of up to a day. Both are Temple's settled
+    volume, which leaves out a market in another token than a dollar: with one such trade of the metal's in
+    these hours there is no card."""
     today = data.now.date()
     friday = today - timedelta(days=(today.weekday() - 4) % 7 or 7)
     if friday > today - timedelta(days=3):
@@ -474,6 +567,9 @@ def hours(data: Data, last: Last, used=lambda s: 0, subject: str | None = None, 
         empty = sum(1 for x, i in zip(v, inside) if i and x <= 0)
         if empty > 2 or total < 250_000:
             raise Odd(f"{asset}: {empty} hours of the break without a trade, {usd(total)} in all")
+        for other in sorted(data.quoted_otherwise()):
+            if _base(other)[0] == key and data.traded(other, start, end):
+                raise Odd(f"{asset}: {other} traded in these hours too and is not in the hourly figures")
         n, before = sum(inside), statistics.mean(v[:10])
         name = low(asset)
         lines = [Line("break", total, 0.05, f"{asset} kept trading on Canton while COMEX was closed",
@@ -977,7 +1073,10 @@ def world_crypto(data: Data, last: Last, **_) -> Story:
 
 def mix(data: Data, last: Last, **_) -> Story:
     """Each asset's share of Temple's volume, month by month: the last two whole months and this one so far, or
-    three whole months in a month's first week. The days volume.json holds too are checked against it."""
+    three whole months in a month's first week. Temple's settled volume, and the markets it leaves out as the
+    daily record counts them (``Data.beyond``). The days volume.json holds are checked against the settled
+    volume, the markets it holds on both sides."""
+    _held(data)
     today = data.now.date()
     cur = today.replace(day=1)
     back = lambda d: (d - timedelta(days=1)).replace(day=1)
@@ -985,10 +1084,11 @@ def mix(data: Data, last: Last, **_) -> Story:
     starts = [back(back(cur)), back(cur), cur] if partial else [back(back(back(cur))), back(back(cur)), back(cur)]
     stop = today if partial else cur
     days = _days(starts[0], (stop - starts[0]).days)
+    more = data.beyond(days)
     got = dict(zip(days, data.temple_many([(_midnight(d), _midnight(d) + DAY) for d in days])))
     ledger = next((v for v in data.doc("volume", fresh=30 * HOUR)["venues"] if v["slug"] == "temple"), {"days": []})
-    both = [(sum(got[d].values()), float(rec["usd"])) for rec in ledger["days"]
-            if (d := date.fromisoformat(rec["day"])) in got and rec.get("usd")]
+    both = [(sum(got[d].values()), float(rec["usd"]) - sum(v for s, v in more[d].items() if s not in got[d]))
+            for rec in ledger["days"] if (d := date.fromisoformat(rec["day"])) in got and rec.get("usd")]
     if len(both) < 7:
         raise NotReady("the volume ledger has under a week of these days")
     # one day may have been settled late, after the ledger read it; the rest must match to 1%
@@ -999,7 +1099,7 @@ def mix(data: Data, last: Last, **_) -> Story:
     for d, w in got.items():
         if not w:
             raise Odd(f"Temple shows no volume at all on {d.day} {d:%B}")
-        for sym, v in w.items():
+        for sym, v in {**more[d], **w}.items():  # a market both name counts once
             months[d.replace(day=1)][ASSET.get(_base(sym)[0], "Other")] += v
     shares = []
     for s in starts:
@@ -1025,7 +1125,7 @@ def mix(data: Data, last: Last, **_) -> Story:
     labels = [f"{s:%B}" for s in starts]
     if partial:
         labels[-1] = f"{cur:%B} 1 to {(stop - timedelta(days=1)).day}"
-    return checked(Story("mix", x.title, "Share of each month on Temple, by asset", "Source: Temple settled volume", x.text,
+    return checked(Story("mix", x.title, "Share of each month on Temple, by asset", _source(any(more.values())), x.text,
                          {"months": list(zip(labels, shares))}, x.key, x.value, series="Month by month"))
 
 
@@ -1038,18 +1138,25 @@ LOOK_BACK = 70
 
 
 def new(data: Data, last: Last, subject: str | None = None, **_) -> Story:
-    """A token's first weeks on Temple, when one of them passed an age or a round sum in the last seven days.
-    It names one team, so it is only ever drafted for the owner (xauto.py)."""
+    """A token's first weeks on Temple, when one of them passed an age or a round sum in the last seven days:
+    all its markets there, Temple's settled volume and the markets that leaves out as the daily record counts
+    them (``Data.beyond``). The days volume.json holds are checked against the settled volume, the markets it
+    holds on both sides. It names one team, so it is only ever drafted for the owner (xauto.py)."""
+    _held(data)
     today = data.now.date()
     days = _days(today - timedelta(days=LOOK_BACK), LOOK_BACK)
-    got = data.temple_many([(_midnight(d), _midnight(d) + DAY) for d in days])
+    more = data.beyond(days)
+    settled = dict(zip(days, data.temple_many([(_midnight(d), _midnight(d) + DAY) for d in days])))
+    got = [{**more[d], **settled[d]} for d in days]  # a market both name counts once
+    of = lambda w, base: {s: v for s, v in w.items() if s.partition("/")[0] == base}
     found = []
-    for sym in {s for w in got for s in w}:
-        col = [w.get(sym, 0.0) for w in got]
-        at = next(i for i, v in enumerate(col) if v > 0)
-        base = sym.partition("/")[0]
+    for base in {s.partition("/")[0] for w in got for s in w}:
+        col = [sum(of(w, base).values()) for w in got]
+        at = next((i for i, v in enumerate(col) if v > 0), 0)
         if at == 0 or base.upper() in STABLES or (subject and base.upper() != subject):
             continue
+        opening = of(got[at], base)
+        sym = max(opening, key=opening.get)  # the market it opened with, the larger of two
         run = col[at:]
         cum = [sum(run[:i + 1]) for i in range(len(run))]
         then = cum[-8] if len(cum) > 7 else 0.0
@@ -1062,15 +1169,19 @@ def new(data: Data, last: Last, subject: str | None = None, **_) -> Story:
     ledger = next((v for v in data.doc("volume", fresh=30 * HOUR)["venues"] if v["slug"] == "temple"), {"days": []})
     for rec in ledger["days"]:
         d = date.fromisoformat(rec["day"])
-        if d >= opened and any(_dollar(s) == sym and x for s, x in (rec.get("markets_usd") or {}).items()):
-            agree(f"{base} on {rec['day']}", run[(d - opened).days],
-                  sum(float(x) for s, x in rec["markets_usd"].items() if _dollar(s) == sym), 0.01, 100)
+        if d < opened or d not in settled:
+            continue
+        there = {s: float(x) for s, x in of(rec.get("markets_usd") or {}, base).items() if s in settled[d] or not _otherwise(s)}
+        if any(there.values()):
+            agree(f"{base} on {rec['day']}", sum(of(settled[d], base).values()), sum(there.values()), 0.01, 100)
     if n < 5 or total < 500_000:
         raise Nothing(f"{base}: too early or too small to say")
     best = max(range(n), key=lambda i: run[i])
     top = opened + timedelta(days=best)
     whole = sum(sum(w.values()) for w in got[-n:])
-    third = FACT.get(base.upper()) or (f"{total / whole:.0%}", "of all trading on Temple in that time")
+    fact = FACT.get(base.upper())
+    third = fact or (f"{total / whole:.0%}", "of all trading on Temple in that time")
+    listed = any(m if fact is None else of(m, base) for m in list(more.values())[-n:])
     title = f"{base} traded {usd(total, 1)} in its first {n} days on Temple"
     x = choose([Line("total", total, 0.1, title, f"{usd(total, 1)} of {base} traded in its first {n} days on Temple."
                      f"\n\n{TAGS.get(base.upper(), '@temple_ny')}")], "new", base.upper(), last)
@@ -1078,7 +1189,7 @@ def new(data: Data, last: Last, subject: str | None = None, **_) -> Story:
     marks = [i for i in range(0, n, step) if n - 1 - i >= step * 0.7 or i == 0] + [n - 1]
     labels = [(i, f"{(opened + timedelta(days=i)).day}" + (f" {opened + timedelta(days=i):%b}" if i in (0, n - 1) else "")) for i in marks]
     return checked(Story("new", x.title, f"Cumulative volume since the {sym} book opened on {opened.day} {opened:%B}",
-                         "Source: Temple settled volume", x.text,
+                         _source(listed), x.text,
                          {"cumulative": cum, "labels": labels,
                           "stats": [(usd(total / n, 2), "average day"), (usd(run[best], 2), f"busiest day, {top.day} {top:%B}"), third]},
                          x.key, x.value, subject=base.upper(), series="New on Canton"))

@@ -13,7 +13,10 @@ same figures independently, and compares. Three kinds of source:
 
 The weekly card (weekly.py, ``api/v1/weekly.json``) is checked too, when ``--weekly`` is given: each
 counted venue's seven-day sum against DefiLlama's daily figures for the same days (``LLAMA_GAP``),
-Temple's against Temple's own settled volume read again day by day (``GAP``), and the card's age.
+Temple's against Temple's own settled volume read again day by day (``GAP``), and the card's age. Temple's
+markets quoted in another token than a dollar are 5% of its week, too few to show in that sum when they are
+wrong, so the volume ledger's figure for them (``volume.json`` beside the card) is held against Temple's list of
+trades by itself (``SECOND_GAP``, 31 Dec 2026): the X cards count them from the ledger (xfigures.Data.beyond).
 
 When any gap is over its threshold, or the cards have not been republished for ``STALE_CARDS_S``,
 ONE Telegram message goes from the site's bot (TELEGRAM_BOT_TOKEN, @cantonvenuesbot) to the
@@ -129,33 +132,36 @@ def temple_listed(get: Get) -> dict[str, tuple[float, float]]:
                                                              float(x.get("last_price") or 0)) for x in raw}
 
 
+def temple_tape(get: Get, symbol: str, a: int, b: int, limit: int = 5000, cursor: str | None = None) -> tuple[list[dict], dict]:
+    """One page of Temple's own list of settled trades in a market between two times, the newest first: the trades,
+    and the answer itself (``has_more``, ``next_cursor``)."""
+    fmt, (base, _, quote) = "%Y-%m-%dT%H:%M:%SZ", symbol.partition("/")
+    raw = get(TEMPLE_TAPE, {"settled_only": "true", "start_time": datetime.fromtimestamp(a, UTC).strftime(fmt),
+                            "end_time": datetime.fromtimestamp(b, UTC).strftime(fmt), "ticker_id": f"{base}_{quote}", "limit": limit,
+                            **({"cursor": cursor} if cursor else {})})
+    return [x for side in ("buy", "sell") for x in raw.get(side) or []], raw
+
+
 def temple_beyond(get: Get, t: int, report: dict) -> dict[str, tuple[float, int]]:
     """The markets Temple's settled-volume ``report`` of the UTC day from ``t`` leaves out, each with that
     day's dollars and trades, added up from Temple's own list of settled trades (5,000 a page). The report
     holds the markets quoted in a dollar only: cSOL/SBC, open since 8 Dec 2026, traded $0.9M on 24 Dec and is
     in none. A quote token is worth its last trade of the day on Temple's own dollar market."""
     held = {x.get("symbol") for x in report.get("markets") or []}
-    fmt = "%Y-%m-%dT%H:%M:%SZ"
-    window = {"settled_only": "true", "start_time": datetime.fromtimestamp(t + 1, UTC).strftime(fmt),
-              "end_time": datetime.fromtimestamp(t + 86400, UTC).strftime(fmt)}
-
-    def trades(raw) -> list[dict]:
-        return [x for side in ("buy", "sell") for x in raw.get(side) or []]
+    day = (t + 1, t + 86400)
 
     def worth(quote: str) -> float:
         for dollar in ("USDC", "USDCx"):
-            got = trades(get(TEMPLE_TAPE, {**window, "ticker_id": f"{quote}_{dollar}", "limit": 1}))
+            got, _ = temple_tape(get, f"{quote}/{dollar}", *day, limit=1)
             if got:
                 return float(got[0]["price"])
         raise ValueError(f"no dollar price of {quote} that day")
     out = {}
     for symbol in sorted(set(temple_listed(get)) - held):
-        base, _, quote = symbol.partition("/")
+        quote = symbol.partition("/")[2]
         total, n, cursor = 0.0, 0, None
         while True:
-            raw = get(TEMPLE_TAPE, {**window, "ticker_id": f"{base}_{quote}", "limit": 5000,
-                                    **({"cursor": cursor} if cursor else {})})
-            rows = trades(raw)
+            rows, raw = temple_tape(get, symbol, *day, cursor=cursor)
             total, n = total + sum(float(x["target_volume"]) for x in rows), n + len(rows)
             if not raw.get("has_more"):
                 break
@@ -405,8 +411,18 @@ def llama_figures(get: Get) -> dict:
     return out
 
 
-def weekly_figures(get: Get, weekly: dict) -> dict:
-    """The weekly card's per-venue sums, fetched again: {("weekly", "volume:<slug>"): (value, source)}."""
+def recorded_beyond(record: dict | None, days: list[int]) -> float | None:
+    """The volume ledger's dollars over ``days`` on Temple's markets quoted in another token than a dollar; None
+    without the ledger, or with a day it has no markets for."""
+    rows = {d["t"]: d.get("markets_usd") for v in (record or {}).get("venues") or [] if v["slug"] == "temple" for d in v["days"]}
+    if not days or not all(rows.get(t) for t in days):
+        return None
+    return sum(float(v) for t in days for s, v in rows[t].items() if s.partition("/")[2].upper() not in TEMPLE_DOLLARS)
+
+
+def weekly_figures(get: Get, weekly: dict, record: dict | None = None) -> dict:
+    """The weekly card's per-venue sums, fetched again: {("weekly", "volume:<slug>"): (value, source)}. ``record``:
+    the volume ledger, for its markets that Temple's settled volume leaves out ("volume:temple:beyond")."""
     out: dict = {}
     days = [t for t, _ in weekly.get("by_day") or []]
     counted = {v["slug"]: v for v in weekly.get("venues") or []}
@@ -429,25 +445,29 @@ def weekly_figures(get: Get, weekly: dict) -> dict:
             # one call a day (Temple answers "time window must not exceed 24 hours"), each the window
             # DefiLlama's Temple adapter asks for: day start + 1 s to day end
             fmt = "%Y-%m-%dT%H:%M:%SZ"
-            total = 0.0
+            total = beyond = 0.0
             for t in days:
                 raw = get(TEMPLE, {"start_time": datetime.fromtimestamp(t + 1, UTC).strftime(fmt),
                                    "end_time": datetime.fromtimestamp(t + 86400, UTC).strftime(fmt)})
-                total += float(raw["total_volume_usd"]) + sum(v for v, _ in temple_beyond(get, t, raw).values())
-            out[("weekly", "volume:temple:own")] = (total, "Temple settled_volume and trade list, same days")
+                total += float(raw["total_volume_usd"])
+                beyond += sum(v for v, _ in temple_beyond(get, t, raw).values())
+            out[("weekly", "volume:temple:own")] = (total + beyond, "Temple settled_volume and trade list, same days")
+            if beyond or recorded_beyond(record, days):
+                out[("weekly", "volume:temple:beyond")] = (beyond, "Temple's trade list, the markets not quoted in a dollar, same days")
         except Exception as exc:  # noqa: BLE001
             log.warning("temple weekly: %s", type(exc).__name__)
             out[("_failed", "temple weekly")] = (None, "temple weekly")
     return out
 
 
-def weekly_published(weekly: dict) -> dict:
-    """weekly.json in the shape ``compare`` reads (published.json's)."""
+def weekly_published(weekly: dict, record: dict | None = None) -> dict:
+    """weekly.json, and the ledger's figure ``weekly_figures`` checks, in the shape ``compare`` reads (published.json's)."""
     figs = {}
     for v in weekly.get("venues") or []:
         figs[f"volume:{v['slug']}"] = v["total_usd"]
         if v["slug"] == "temple":
             figs["volume:temple:own"] = v["total_usd"]
+            figs["volume:temple:beyond"] = recorded_beyond(record, [t for t, _ in weekly.get("by_day") or []])
     return {"venues": {"weekly": {"t": weekly.get("t"), "figures": figs}}}
 
 
@@ -483,9 +503,10 @@ def _id(name: str) -> str:
 
 def run(published: dict, get: Get = http_get, now: datetime | None = None,
         weekly: dict | None = None, down: frozenset[str] = frozenset(),
-        state: dict | None = None) -> tuple[str | None, list[dict]]:
+        state: dict | None = None, record: dict | None = None) -> tuple[str | None, list[dict]]:
     """The message to send (None when all is fine) and every comparison made. ``weekly`` is
-    weekly.json: {} when the file is missing, None to skip the weekly check. ``down``: venue ids the
+    weekly.json: {} when the file is missing, None to skip the weekly check. ``record``: volume.json, for the
+    weekly check of Temple's markets that its settled volume leaves out. ``down``: venue ids the
     collector reports as not read (the watchdog tells those). ``state``: {"failed": sources told as
     not answering}, updated here; without it every silent source is told on every run."""
     now = now or datetime.now(UTC)
@@ -498,10 +519,11 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
         if r["over"] and (r["venue"], r["figure"]) in agreed:
             r["over"], r["outranked"] = False, True
     rows = own + outside
-    wk = weekly_figures(get, weekly) if weekly else {}
+    wk = weekly_figures(get, weekly, record) if weekly else {}
     if wk:  # the card's days come from the venues' own records first: DefiLlama gets its looser limit
-        pub = weekly_published(weekly)
-        rows += compare(pub, {k: v for k, v in wk.items() if "DefiLlama" not in v[1]}, GAP)
+        pub, beyond = weekly_published(weekly, record), {k: v for k, v in wk.items() if k[1] == "volume:temple:beyond"}
+        rows += compare(pub, {k: v for k, v in wk.items() if "DefiLlama" not in v[1] and k not in beyond}, GAP)
+        rows += compare(pub, beyond, SECOND_GAP, zeros=True)
         rows += compare(pub, {k: v for k, v in wk.items() if "DefiLlama" in v[1]}, LLAMA_GAP)
     for r in rows:
         if (r["over"] and r["gap"] > 0 and "DefiLlama" in r["source"]
@@ -579,13 +601,13 @@ def main() -> None:
             return {}
     published, summary, state = read(args.published), read(args.summary), read(args.state)
     down = frozenset(_id(v) for k in ("down_since", "optional_down") for v in (summary.get(k) or {}))
-    weekly = None
+    weekly, record = None, read(args.weekly and args.weekly.with_name("volume.json"))
     if args.weekly:
         try:
             weekly = json.loads(args.weekly.read_text())
         except (OSError, ValueError):
             weekly = {}
-    text, rows = run(published, weekly=weekly, down=down, state=state if args.state else None)
+    text, rows = run(published, weekly=weekly, down=down, state=state if args.state else None, record=record)
     for r in rows:
         log.info("%-10s %-12s ours %12s  %-34s %12s  %+6.1f%%%s", r["venue"], r["figure"], _usd(r["ours"]),
                  r["source"], _usd(r["theirs"]), r["gap"] * 100,

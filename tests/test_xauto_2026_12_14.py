@@ -28,6 +28,7 @@ VENUES = HERE.parent / "examples" / "canton_venues"
 sys.path.insert(0, str(VENUES))
 
 import collect  # noqa: E402
+import crosscheck  # noqa: E402
 import market_archive  # noqa: E402
 import xauto  # noqa: E402
 import xcards  # noqa: E402
@@ -53,7 +54,9 @@ def at(day: str, clock: str) -> datetime:
 
 TEMPLE_HOUR = {"CBTC/USDCx": 240_000, "eXAU/USDCx": 70_000, "eXAG/USDCx": 60_000, "CC/USDCx": 45_000, "BETH/USDCx": 55_000,
                "cSOL/USDCx": 43_000, "CHYPE/USDCx": 37_000}
-OPENED = {"cSOL/USDCx": date(2026, 11, 25), "CHYPE/USDCx": date(2026, 12, 1)}
+OPENED = {"cSOL/USDCx": date(2026, 11, 25), "CHYPE/USDCx": date(2026, 12, 1), "cSOL/SBC": date(2026, 12, 3)}
+# what Temple's settled volume leaves out: the markets in another token than a dollar (31 Dec 2026)
+OTHER_HOUR = {"cSOL/SBC": 36_000, "CBTC/eXAU": 2_000}
 KORA_HOUR = {"CBTC-USDCx": 50_000, "cETH-USDCx": 80_000, "eXAU-USDCx": 20_000, "CBTC-eXAU": 4_000}
 PRICE = {"CBTC-USDCx": 85_000.0, "cETH-USDCx": 2_600.0, "eXAU-USDCx": 3_700.0, "CBTC-eXAU": 85_000 / 3_700}
 
@@ -63,26 +66,40 @@ def temple_hour(sym: str, t: int) -> float:
     if d.date() < OPENED.get(sym, date(2026, 1, 1)):
         return 0.0
     silver = 1.6 if sym.startswith("eXAG") and d.weekday() >= 5 else 1.0
-    return TEMPLE_HOUR[sym] * silver * (0.9 + 0.2 * (d.hour in range(13, 20)))
+    return (TEMPLE_HOUR | OTHER_HOUR)[sym] * silver * (0.9 + 0.2 * (d.hour in range(13, 20)))
 
 
 class World:
-    """Every outside address the figures ask, answered from the same made-up trades."""
+    """Every outside address the figures ask, answered from the same made-up trades. ``others``: the markets in
+    another token than a dollar that trade; Temple lists them all the same."""
+    others: tuple[str, ...] = ()
 
     def __init__(self):
         self.docs = {k: copy.deepcopy(TICK[k]) for k in ("exit", "pools", "execution", "history")}
-        self.docs |= {"tokens": {"t": T, "tokens": []}, "summary": {"t": T}, "weekly": {"t": T}, "volume": self._volume()}
+        self.docs |= {"tokens": {"t": T, "tokens": []}, "summary": {"t": T}, "weekly": {"t": T}, "volume": self._volume(), "days": self._days()}
+        self.listed = [*TEMPLE_HOUR, *OTHER_HOUR, "eXAU/USDA"]
         self.temple_factor = self.kora_factor = self.coinbase_factor = 1.0
         self.asked: list[str] = []
+        self.probes: list[str] = []
 
-    @staticmethod
-    def _volume() -> dict:
+    @classmethod
+    def _markets(cls, d: date) -> dict[str, float]:
+        """A day of Temple's by market, as the daily record has it."""
+        m = {s: sum(temple_hour(s, xf._midnight(d) + 3600 * h) for h in range(24)) for s in (*TEMPLE_HOUR, *cls.others)}
+        return {s: v for s, v in m.items() if v}
+
+    @classmethod
+    def _days(cls) -> dict:
+        """weekly/days.json: the days the ledger's month is made from, and those before it."""
+        days = [date(2026, 12, 13) - timedelta(days=n) for n in range(120)]
+        return {"temple": {str(xf._midnight(d)): {"usd": sum(cls._markets(d).values()), "markets": cls._markets(d)} for d in days}}
+
+    @classmethod
+    def _volume(cls) -> dict:
         rows = {"temple": [], "kora": []}
         for i in range(30):
             d = date(2026, 12, 13) - timedelta(days=29 - i)
-            hours = [xf._midnight(d) + 3600 * h for h in range(24)]
-            m = {s: sum(temple_hour(s, t) for t in hours) for s in TEMPLE_HOUR}
-            m = {s: v for s, v in m.items() if v}
+            m = cls._markets(d)
             rows["temple"].append({"day": d.isoformat(), "usd": sum(m.values()), "markets_usd": m, "check": "agree"})
             k = {s: 24.0 * v for s, v in KORA_HOUR.items()}
             rows["kora"].append({"day": d.isoformat(), "usd": sum(k.values()), "markets_usd": k, "check": "agree"})
@@ -90,8 +107,18 @@ class World:
 
     def get(self, url: str, params: dict | None = None, **_):
         self.asked.append(url)
-        if url.startswith(xf.API):
+        if url.startswith(xf.API) or url == "https://cantonvenues.com/weekly/days.json":
             return self.docs[url.rsplit("/", 1)[1].removesuffix(".json")]
+        if url == crosscheck.TEMPLE_LIST:
+            return [dict(zip(("base_currency", "target_currency"), s.split("/"), strict=True), target_volume="0", last_price="1")
+                    for s in self.listed]
+        if url == crosscheck.TEMPLE_TAPE:
+            assert params["settled_only"] == "true" and params["limit"] == 1, "a card asks for one trade, never for a day's"
+            self.probes.append(params["ticker_id"])
+            a, b = (int(datetime.fromisoformat(params[k]).timestamp()) for k in ("start_time", "end_time"))
+            s = params["ticker_id"].replace("_", "/")
+            at_ = [t for t in range(a // 3600 * 3600, b, 3600) if s in self.others and temple_hour(s, t)]
+            return {"buy": [{"price": "1", "target_volume": "1", "trade_timestamp": str(at_[-1] * 1000 + 1)}], "has_more": True} if at_ else {"has_more": False}
         if url == xf.TEMPLE:
             a, b = (int(datetime.fromisoformat(params[k]).timestamp()) for k in ("start_time", "end_time"))
             assert b - a <= 86400, "Temple answers 400 over 24 hours"
@@ -112,9 +139,25 @@ class World:
         raise AssertionError(url)
 
 
+class Quoted(World):
+    """The same trades and, beside them, those of two markets that Temple's settled volume leaves out."""
+    others = tuple(OTHER_HOUR)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_days(monkeypatch):
+    """What Temple really traded in October and November 2026 is not of this made-up world."""
+    monkeypatch.setattr(xf, "EARLIER", {})
+
+
 @pytest.fixture
 def world() -> World:
     return World()
+
+
+@pytest.fixture
+def quoted() -> Quoted:
+    return Quoted()
 
 
 def data(world: World, now: datetime = NOW, state: Path | None = None) -> xf.Data:
@@ -410,6 +453,189 @@ def test_new_only_at_a_mark(world):
     assert s.subject in ("CHYPE", "CSOL") and "first" in s.title
     with pytest.raises(xf.Nothing):
         xf.new(data(world), NEVER, subject="NOPE")
+
+
+# --- Temple's markets in another token than a dollar (31 Dec 2026) ---
+
+def _dropped(world: World, day: str, symbol: str = "cSOL/SBC") -> None:
+    """The daily record of ``day`` without one market: in the ledger and in the records it is made from."""
+    rec = next((d for d in world.docs["volume"]["venues"][0]["days"] if d["day"] == day), None)
+    if rec:
+        rec["usd"] -= rec["markets_usd"].pop(symbol)
+    del world.docs["days"]["temple"][str(xf._midnight(date.fromisoformat(day)))]["markets"][symbol]
+
+
+def _spent(sym: str, first: date, n: int) -> float:
+    return sum(temple_hour(sym, xf._midnight(first) + 3600 * h) for h in range(24 * n))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_kind_builds_with_markets_in_another_token(kind, quoted):
+    """On 30 Dec 2026 the record began to count cSOL/SBC; week, question, answer and mix then refused themselves."""
+    s = build(kind, quoted)
+    assert x_len(s.text) <= 280 and "—" not in s.text + s.title + s.sub + s.src
+    if kind != "question":
+        assert xcards.draw(s, {}).size == (1200, 1200)
+
+
+def test_by_asset_counts_every_market_the_record_counts(world, quoted):
+    days = xf.last_week(NOW.date())
+    was, now = xf.by_asset(data(world), days), xf.by_asset(data(quoted), days)
+    assert now["Solana"] - was["Solana"] == pytest.approx(_spent("cSOL/SBC", days[0], 7))
+    assert now["Bitcoin"] - was["Bitcoin"] == pytest.approx(_spent("CBTC/eXAU", days[0], 7))
+    assert {k: v for k, v in now.items() if k not in ("Solana", "Bitcoin")} == pytest.approx({k: v for k, v in was.items() if k not in ("Solana", "Bitcoin")})
+
+
+def test_the_week_and_the_answer_draw_the_whole_of_solana(quoted):
+    whole = _spent("cSOL/USDCx", date(2026, 12, 7), 7) + _spent("cSOL/SBC", date(2026, 12, 7), 7)
+    assert {n: v for n, _, v in build("week", quoted).d["tiles"]}["Solana"] == pytest.approx(whole)
+    q = build("question", quoted)
+    assert "Solana" in q.poll
+    rows = {n: v for n, _, v in build("answer", quoted, asked=q.note).d["rows"]}
+    assert rows["Solana"] == pytest.approx(_spent("cSOL/USDCx", date(2026, 12, 12), 2) + _spent("cSOL/SBC", date(2026, 12, 12), 2))
+
+
+def test_mix_counts_them_in_every_month_also_past_the_ledgers_own(world, quoted):
+    s, plain = build("mix", quoted), build("mix", world)
+    months = dict(s.d["months"])
+    assert list(months) == ["October", "November", "December 1 to 13"]
+    dec = {a: sum(_spent(m, date(2026, 12, 1), 13) for m in (TEMPLE_HOUR | OTHER_HOUR) if m.startswith(a)) for a in ("cSOL", "CBTC", "")}
+    assert months["December 1 to 13"]["Solana"] == pytest.approx(dec["cSOL"] / dec[""])
+    # October is in days.json alone: Bitcoin's part there holds CBTC/eXAU
+    october = {a: sum(_spent(m, date(2026, 10, 1), 31) for m in (TEMPLE_HOUR | OTHER_HOUR) if m.startswith(a)) for a in ("CBTC", "")}
+    assert months["October"]["Bitcoin"] == pytest.approx(october["CBTC"] / october[""]) and "https://cantonvenues.com/weekly/days.json" in quoted.asked
+    assert s.src == "Source: Temple settled volume and list of trades" and plain.src == "Source: Temple settled volume"
+
+
+def test_on_the_server_the_older_days_are_beside_the_api_files(quoted, tmp_path):
+    api = tmp_path / "www" / "api" / "v1"
+    (tmp_path / "www" / "weekly").mkdir(parents=True)
+    api.mkdir(parents=True)
+    (api / "volume.json").write_text(json.dumps(quoted.docs["volume"]))
+    (tmp_path / "www" / "weekly" / "days.json").write_text(json.dumps(quoted.docs["days"]))
+    s = xf.mix(xf.Data(NOW, api, None, get=quoted.get), NEVER)
+    assert dict(s.d["months"]) == dict(build("mix", quoted).d["months"])
+    (tmp_path / "www" / "weekly" / "days.json").unlink()
+    with pytest.raises(xf.NotReady, match="days.json could not be read"):
+        xf.mix(xf.Data(NOW, api, None, get=quoted.get), NEVER)
+
+
+def test_the_days_before_the_record_kept_them_come_from_the_list_of_that_time(quoted, monkeypatch):
+    for d in xf._days(date(2026, 10, 1), 60):  # as the records of October and November 2026 are
+        quoted.docs["days"]["temple"][str(xf._midnight(d))]["markets"].pop("CBTC/eXAU")
+        rec = next((r for r in quoted.docs["volume"]["venues"][0]["days"] if r["day"] == d.isoformat()), None)
+        if rec:
+            rec["usd"] -= rec["markets_usd"].pop("CBTC/eXAU")
+    with pytest.raises(xf.NotReady, match="CBTC/eXAU market traded on 29 November and the daily record has no figure"):
+        build("mix", quoted)
+    monkeypatch.setattr(xf, "EARLIER", {"CBTC/eXAU": (date(2026, 10, 1), tuple(_spent("CBTC/eXAU", d, 1) for d in xf._days(date(2026, 10, 1), 60)))})
+    got = dict(build("mix", quoted).d["months"])
+    assert got == {k: pytest.approx(v) for k, v in dict(build("mix", Quoted()).d["months"]).items()}
+
+
+def test_the_days_kept_by_hand_are_october_and_november():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("xfigures_as_shipped", VENUES / "xfigures.py")
+    real = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = real  # its dataclasses look themselves up there
+    spec.loader.exec_module(real)
+    first, usd = real.EARLIER["CBTC/eXAU"]
+    assert first == date(2026, 10, 1) and len(usd) == 60 and all(v >= 0 for v in usd)
+    assert real._earlier(date(2026, 10, 1)) == {"CBTC/eXAU": usd[0]} and real._earlier(date(2026, 11, 29)) == {"CBTC/eXAU": usd[-1]}
+    assert real._earlier(date(2026, 9, 30)) == real._earlier(date(2026, 11, 30)) == {}  # from 30 Nov the record holds them
+
+
+def test_a_tokens_first_weeks_are_all_its_markets(world, quoted):
+    s, plain = build("new", quoted, subject="CSOL"), build("new", world, subject="CSOL")
+    n = (NOW.date() - OPENED["cSOL/USDCx"]).days
+    want = _spent("cSOL/USDCx", OPENED["cSOL/USDCx"], n) + _spent("cSOL/SBC", OPENED["cSOL/USDCx"], n)
+    assert s.value == pytest.approx(want) and s.d["cumulative"][-1] == pytest.approx(want) and plain.value < want
+    assert "since the cSOL/USDCx book opened on 25 November" in s.sub and s.src.endswith("and list of trades")
+    everything = sum(_spent(m, OPENED["cSOL/USDCx"], n) for m in TEMPLE_HOUR | OTHER_HOUR)
+    assert s.d["stats"][2][0] == f"{want / everything:.0%}" and plain.src == "Source: Temple settled volume"
+
+
+@pytest.mark.parametrize("kind", ["week", "question", "answer", "mix", "new"])
+def test_a_market_that_traded_and_is_not_in_the_record_makes_no_card(kind, quoted):
+    kw = {"asked": build("question", quoted).note} if kind == "answer" else {}
+    assert build(kind, quoted, **kw)
+    _dropped(quoted, "2026-12-12")
+    with pytest.raises(xf.NotReady, match="Temple's cSOL/SBC market traded on 12 December and the daily record has no figure for it"):
+        build(kind, quoted, **kw)
+
+
+def test_a_market_the_record_never_heard_of_makes_no_card(quoted):
+    quoted.listed.append("BETH/SBC")
+    assert build("week", quoted)  # listed and never traded: nothing is missing
+    quoted.others += ("BETH/SBC",)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(OTHER_HOUR, "BETH/SBC", 10.0)
+        with pytest.raises(xf.NotReady, match="BETH/SBC market traded on 13 December"):
+            build("week", quoted)
+
+
+def test_without_temples_list_of_markets_there_is_no_card(quoted):
+    quoted.listed = []
+    for kind in ("week", "mix"):
+        with pytest.raises(xf.NotReady, match="list of markets could not be read"):
+            build(kind, quoted)
+
+
+@pytest.mark.parametrize("kind,attr,factor", [("week", "temple_factor", 1.06), ("question", "temple_factor", 0.9), ("mix", "temple_factor", 1.02),
+                                              ("new", "temple_factor", 1.03)])
+def test_the_dollar_markets_are_still_held_against_the_settled_volume(kind, attr, factor, quoted):
+    setattr(quoted, attr, factor)
+    with pytest.raises(xf.Odd, match="by one record"):
+        build(kind, quoted)
+
+
+@pytest.mark.parametrize("kind", ["week", "question", "mix", "new"])
+def test_a_card_waits_while_the_cross_check_disagrees(kind, quoted, tmp_path):
+    """The record's own figure for these markets is held against Temple's list of trades there, once a day."""
+    told = {"t": int(__import__("time").time()), "figures": ["weekly volume:temple:own: $121.2M, Temple settled_volume and trade list, same days $90.0M"]}
+    (tmp_path / "crosscheck.json").write_text(json.dumps({"disagree": {**told, "figures": []}}))
+    assert xf.BUILD[kind](data(quoted, state=tmp_path), NEVER)
+    (tmp_path / "crosscheck.json").write_text(json.dumps({"disagree": told}))
+    with pytest.raises(xf.Odd, match="volume:temple:own"):
+        xf.BUILD[kind](data(quoted, state=tmp_path), NEVER)
+
+
+def test_a_market_the_settled_volume_begins_to_hold_counts_once(quoted, monkeypatch):
+    want = {k: build(k, quoted) for k in ("week", "mix")}
+    monkeypatch.setitem(TEMPLE_HOUR, "cSOL/SBC", OTHER_HOUR["cSOL/SBC"])  # the report's list; the record is as it was
+    quoted.others = ("CBTC/eXAU",)
+    assert build("week", quoted).d["tiles"] == want["week"].d["tiles"]
+    assert dict(build("mix", quoted).d["months"]) == {k: pytest.approx(v) for k, v in dict(want["mix"].d["months"]).items()}
+
+
+def test_a_card_never_adds_the_trades_up_itself(quoted):
+    """One trade at a time (the world refuses more), and once for a run of days, not once a day."""
+    build("week", quoted)
+    assert sorted(quoted.probes) == ["cSOL_SBC", "eXAU_USDA", "eXAU_USDA"]  # the days before 3 Dec; two weeks
+    quoted.probes.clear()
+    build("mix", quoted)
+    assert sorted(quoted.probes) == ["cSOL_SBC", "eXAU_USDA"]
+    for d in xf._days(date(2026, 10, 1), 31)[::2]:  # a record with a hole every other day
+        for s in ("CBTC/eXAU", "cSOL/USDCx"):
+            quoted.docs["days"]["temple"][str(xf._midnight(d))]["markets"].pop(s, None)
+    quoted.others, quoted.probes = ("cSOL/SBC",), []
+    assert build("mix", quoted) and len(quoted.probes) == 18
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(xf, "MOST_ASKED", 10)
+        quoted.probes.clear()
+        with pytest.raises(xf.Odd, match="has 18 gaps in Temple's markets"):
+            build("mix", quoted)
+        assert not quoted.probes
+
+
+def test_hours_needs_the_metal_to_trade_for_a_dollar_alone(world, quoted, monkeypatch):
+    # gold paid for Bitcoin is a trade of Bitcoin here, as in every card: the metal's hours are the same
+    assert build("hours", quoted).d == build("hours", world).d
+    monkeypatch.setitem(OTHER_HOUR, "eXAU/USDA", 50.0)
+    quoted.others += ("eXAU/USDA",)
+    with pytest.raises(xf.Odd, match="Gold: eXAU/USDA traded in these hours too and is not"):
+        build("hours", quoted)
+    assert build("hours", quoted, subject="EXAG").subject == "EXAG"
 
 
 def test_the_limits_stop_a_bad_text():

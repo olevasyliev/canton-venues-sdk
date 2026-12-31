@@ -241,3 +241,53 @@ def test_the_cross_check_counts_the_same_markets():
         raise OSError("not asked here")
     got = cx.venue_figures(get, cx.datetime.fromtimestamp(DAY0, cx.UTC))
     assert got["temple", "spot_volume"][0] == pytest.approx(1500 + 990)
+
+
+# --- the ledger's figure for these markets, held against the trade list by itself (31 Dec 2026) ------------
+
+def _ledger(csol_sbc: float | None) -> dict:
+    markets = {"cSOL/USDC": 90_000.0, "SBC/USDC": 10_000.0, **({} if csol_sbc is None else {"cSOL/SBC": csol_sbc})}
+    return {"venues": [{"slug": "temple", "days": [{"t": DAY0, "usd": sum(markets.values()), "markets_usd": markets}]}]}
+
+
+def _week(total: float) -> dict:
+    return {"t": DAY0 + 90_000, "end": DAY0 + 86400, "by_day": [[DAY0, total]], "venues": [{"slug": "temple", "name": "Temple", "total_usd": total}]}
+
+
+def _run(record: dict | None, monkeypatch, pages=PAGES) -> tuple[str | None, list[dict], dict]:
+    monkeypatch.setattr(cx, "venue_figures", lambda *a: {})
+    monkeypatch.setattr(cx, "llama_figures", lambda *a: {})
+    get, state = _get(pages, {"cSOL/USDC": 90_000.0, "SBC/USDC": 10_000.0}), {}
+    total = 100_000 + 171.5 if record is None else record["venues"][0]["days"][0]["usd"]
+    now = cx.datetime.fromtimestamp(DAY0 + 90_000, cx.UTC)
+    pub = {"venues": {"temple": {"t": DAY0 + 90_000, "figures": {}}}}
+    return *cx.run(pub, lambda u, q=None: {} if u == cx.LLAMA_DEXS else get(u, q), now, _week(total), state=state, record=record), state
+
+
+def test_the_ledgers_markets_in_another_token_are_checked_by_themselves(monkeypatch, tmp_path):
+    text, rows, state = _run(_ledger(171.5), monkeypatch)
+    assert text is None and [r["figure"] for r in rows] == ["volume:temple:own", "volume:temple:beyond"]
+    assert state["disagree"]["figures"] == []
+    # half of it missing: 0.1% of the week's total, which that sum does not show, and half of this one
+    text, rows, state = _run(_ledger(85.0), monkeypatch)
+    assert [r["figure"] for r in rows if r["over"]] == ["volume:temple:beyond"] and "weekly volume:temple:beyond" in text
+    (tmp_path / "crosscheck.json").write_text(cx.json.dumps({"disagree": {**state["disagree"], "t": int(time.time())}}))
+    assert "volume:temple:beyond" in sc.held(tmp_path, "weekly", {"t": 1})
+    # not in the ledger at all, or in it and not on the list
+    assert "volume:temple:beyond" in _run(_ledger(None), monkeypatch)[0]
+    assert "volume:temple:beyond" in _run(_ledger(171.5), monkeypatch, pages={})[0]
+
+
+def test_without_the_ledger_or_such_a_market_that_check_is_not_made(monkeypatch):
+    assert [r["figure"] for r in _run(None, monkeypatch)[1]] == ["volume:temple:own"]
+    assert [r["figure"] for r in _run(_ledger(None), monkeypatch, pages={})[1]] == ["volume:temple:own"]
+
+
+def test_the_weekly_check_reads_the_ledger_beside_the_card(monkeypatch, tmp_path):
+    for name, doc in (("weekly", _week(1.0)), ("volume", _ledger(171.5)), ("published", {})):
+        (tmp_path / f"{name}.json").write_text(cx.json.dumps(doc))
+    got = {}
+    monkeypatch.setattr(cx, "run", lambda published, **kw: got.update(kw) or (None, []))
+    monkeypatch.setattr(sys, "argv", ["crosscheck.py", "--published", str(tmp_path / "published.json"), "--weekly", str(tmp_path / "weekly.json")])
+    cx.main()
+    assert got["record"] == _ledger(171.5) and got["weekly"] == _week(1.0)
