@@ -1,7 +1,7 @@
 """Temple venue adapter — read-only market data (Canton spot order books).
 
 Temple runs off-chain central limit order books with settlement on Canton and
-is the largest venue on the network by volume. Two surfaces:
+is the largest venue on the network by volume. Three surfaces:
 
 - **Settled volume, no key.** ``GET /api/exchange/settled_volume`` returns USD
   volume and trade counts per market for any RFC 3339 window. Verified live on
@@ -15,6 +15,22 @@ is the largest venue on the network by volume. Two surfaces:
   ``{"trades": [...]}``), numbers arrive as JSON numbers, the ticker carries no
   bid/ask, and trades are stamped ``created_at``. Without a key these methods
   raise ``VenueAuthError`` instead of calling out.
+- **Public books, tickers and trades, no key**, under ``/api/exchange/`` in the shape price aggregators ask for.
+  ``GET /api/exchange/orderbook?ticker_id=CC_USDC&depth=N`` (``public_order_book``), measured from outside on
+  31 Dec 2026, about 100 requests:
+
+  - ``{"ticker_id": "CC_USDC", "timestamp": "1798717997000", "bids": [["price", "size"], ...], "asks": [...]}``: best level
+    first on both sides, prices and sizes as strings, the size in the base token. The keyed book sends JSON numbers
+    under names, and two sizes a level (see ``_QTY_LOGGED``).
+  - ``depth`` counts both sides together: 10 gives 5 a side. Left out, 0, negative or not a number, it is 200. No upper
+    limit was met: 5,000 and 100,000 gave the same whole book, the largest 116 levels a side.
+  - ``CC/USDC``, ``Amulet_USDC`` and small letters are taken too. **A market it does not have, or has closed, is HTTP 200
+    with both sides empty**, not an error.
+  - The book is read at the moment of asking: ten reads in seven seconds gave ten different books, each stamped about
+    50 ms before it arrived (the stamp is the time of the answer, never of the last change), though the answer's own
+    header allows a cache 30 seconds. Its best bid and ask were the public tickers' in 12 of 12 pairs read together.
+  - It states a limit of 20 requests (``x-ratelimit-limit``), whose count starts again every second; the 11 live books
+    took 2.7 s one after another. A recording on 31 Dec that asked without a pause was refused (HTTP 429) after about 18.
 - **Fees**: taker 2.5 bps, maker 1.25 bps, prepaid in USDCx (the rate Temple
   gave us on 2026-11-28; an account's fee tab showed it on 2026-11-05). The
   help center's "Temple Lightspeed v2" (2026-09-21) says 3 and 1.5 bps, the
@@ -66,6 +82,7 @@ log = logging.getLogger("cantonvenues")
 MAINNET_BASE_URL = "https://api.templedigitalgroup.com"
 TESTNET_BASE_URL = "https://api-testnet.templedigitalgroup.com"
 API_KEY_ENV = "TEMPLE_API_KEY"
+PUBLIC_DEPTH = 10_000  # both sides together: every level of any book seen (see the module note)
 TAKER_FEE = Decimal("0.00025")  # 2.5 bps, the rate Temple gave us on 2026-11-28 (see the module note)
 # Each book level carries ``quantity`` and ``available_quantity``; depth is read from ``quantity``. A
 # venue sends both only if they can differ (part-filled orders, size held for settlement), and if the
@@ -272,7 +289,15 @@ class TempleAdapter(OrderTradingAdapter):
     async def order_book(self, symbol: str, depth: int = 50) -> OrderBook:
         """``depth`` price levels a side; 0 asks for every level (Temple's API reference, getOrderbook:
         "0 or omitted for all levels")."""
-        raw = await self._get("/api/v1/market/orderbook", {"symbol": wire_symbol(symbol), "levels": depth})
+        return self.keyed_book(await self.keyed_answer(symbol, depth), symbol)
+
+    async def keyed_answer(self, symbol: str, depth: int = 50) -> object:
+        """The keyed order book as Temple sends it, for ``keyed_book``."""
+        return await self._get("/api/v1/market/orderbook", {"symbol": wire_symbol(symbol), "levels": depth})
+
+    @staticmethod
+    def keyed_book(raw: object, symbol: str) -> OrderBook:
+        """The book in ``keyed_answer``."""
         book = raw.get("orderbook") if isinstance(raw, dict) else None
         if not isinstance(book, dict) or "bids" not in book:
             raise VenueRequestError(f"unexpected orderbook response: {raw!r}")
@@ -289,6 +314,17 @@ class TempleAdapter(OrderTradingAdapter):
         )
         _log_available(book, stamp)
         return out
+
+    async def public_order_book(self, symbol: str) -> OrderBook:
+        """The whole book of ``CC/USDC`` from Temple's public route, no key. Both sides are empty for a market that is
+        closed or that Temple does not have: the route does not tell the two apart (see the module note)."""
+        raw = await self._get("/api/exchange/orderbook", {"ticker_id": symbol.replace("/", "_"), "depth": PUBLIC_DEPTH}, keyed=False)
+        if not isinstance(raw, dict) or not isinstance(raw.get("bids"), list) or not isinstance(raw.get("asks"), list):
+            raise VenueRequestError(f"unexpected public orderbook response: {raw!r}"[:300])
+        pair = lambda lv: tuple(lv[:2]) if isinstance(lv, list) and len(lv) >= 2 else (None, None)  # noqa: E731
+        return OrderBook(symbol=symbol, timestamp=_ts(raw["timestamp"]) if raw.get("timestamp") else datetime.now(UTC),
+                         bids=book_levels(map(pair, raw["bids"]), strict=True),
+                         asks=book_levels(map(pair, raw["asks"]), strict=True))
 
     async def recent_trades(self, symbol: str, limit: int = 50) -> list[Trade]:
         raw = await self._get("/api/v1/market/trades", {"symbol": wire_symbol(symbol), "limit": min(limit, 500)})

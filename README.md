@@ -22,7 +22,7 @@ Eleven venues, four market structures, one client:
 
 | Adapter | Venue | Shape | Surface |
 |---|---|---|---|
-| `TempleAdapter` | [Temple](https://templedigitalgroup.com/) | spot order book | settled volume without a key; ticker, book and trades with an account key; limit orders and cancels, opt-in (order path awaiting its first live run) |
+| `TempleAdapter` | [Temple](https://templedigitalgroup.com/) | spot order book | settled volume and the public order books without a key; ticker, book and trades with an account key; limit orders and cancels, opt-in (order path awaiting its first live run) |
 | `CantexAdapter` | [Cantex](https://cantex.io/) | spot AMM | read + swap, mainnet |
 | `CantexPublicData` | [Cantex](https://cantex.io/) | spot AMM | keyless reserves, volume, candles and tickers, mainnet |
 | `RockyAdapter` | [Rocky](https://rocky.exchange/) | spot and perp order books | market data, mainnet, no key |
@@ -65,7 +65,7 @@ are the SDK's own:
 | `CANTEX_TRADING_KEY` | for swaps | Intent-trading secp256k1 private key (hex). Required for `swap()`. |
 | `CANTEX_BASE_URL` | no | API base URL. Defaults to `https://api.testnet.cantex.io`. |
 | `TRADECRAFT_BASE_URL` | no | Tradecraft API base. Defaults to mainnet, `https://api.tradecraft.fi/v1`. Reading it needs no credentials. |
-| `TEMPLE_API_KEY` | for Temple books | Account key from the Temple app (Settings > API Keys). Settled volume needs none. |
+| `TEMPLE_API_KEY` | for Temple books | Account key from the Temple app (Settings > API Keys). Settled volume needs none, nor does `public_order_book`. |
 | `EKIDEN_BASE_URL` | no | Ekiden gateway. Defaults to mainnet, `https://api.ekiden.fi`. |
 
 ## Usage

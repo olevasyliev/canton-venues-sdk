@@ -7,6 +7,7 @@ differ from the SDK's TypeScript types, which is why they are pinned here.
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -14,6 +15,7 @@ import httpx
 import pytest
 
 from cantonvenues import TempleAdapter, VenueAuthError
+from cantonvenues.core.venue import VenueRequestError
 from cantonvenues.venues.temple import wire_symbol
 
 SETTLED = {
@@ -174,3 +176,42 @@ async def test_cancels_read_success_and_counts() -> None:
     async with _trader([], responses) as temple:
         assert await temple.cancel_order("o-1") is True
         assert await temple.cancel_all("CC/USDCx") == 2
+
+
+# --- the public order book (31 Dec 2026; made-up numbers) ---
+
+def _public(answer, seen: list | None = None) -> TempleAdapter:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/exchange/settled_volume":  # asked once, when the adapter connects
+            return httpx.Response(200, json={"markets": [], "total_volume_usd": 0})
+        if seen is not None:
+            seen.append(request)
+        return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
+    return TempleAdapter(api_key="", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+async def test_the_public_book_is_read_whole_and_without_a_key():
+    seen: list = []
+    at = int(time.time() * 1000)
+    async with _public({"ticker_id": "CC_USDC", "timestamp": str(at), "bids": [["0.20", "100"], ["0.19", "7.5"]],
+                         "asks": [["0.21", "50"]]}, seen) as temple:
+        book = await temple.public_order_book("CC/USDC")
+    assert [(lv.price, lv.size) for lv in book.bids] == [(Decimal("0.20"), Decimal(100)), (Decimal("0.19"), Decimal("7.5"))]
+    assert book.best_ask.price == Decimal("0.21") and book.symbol == "CC/USDC"
+    assert abs(book.timestamp.timestamp() * 1000 - at) < 1000
+    (request,) = seen
+    assert request.url.path == "/api/exchange/orderbook" and "X-API-Key" not in request.headers
+    assert dict(request.url.params) == {"ticker_id": "CC_USDC", "depth": "10000"}  # both sides together
+
+
+async def test_a_closed_market_is_an_empty_public_book_and_a_changed_answer_is_an_error():
+    async with _public({"ticker_id": "CC_USDA", "timestamp": "1798700000000", "bids": [], "asks": []}) as temple:
+        book = await temple.public_order_book("CC/USDA")
+    assert not book.bids and not book.asks and book.mid_price is None
+    for changed in ({"bids": [["0.2", "1"]]}, {"buy": [], "sell": []}, {"bids": [{"price": "0.2", "qty": "1"}], "asks": [["0.3", "1"]]}, []):
+        async with _public(changed) as temple:
+            with pytest.raises((VenueRequestError, ValueError)):
+                await temple.public_order_book("CC/USDC")
+    async with _public(httpx.Response(429, text="rate limit exceeded")) as temple:
+        with pytest.raises(VenueRequestError, match="429"):
+            await temple.public_order_book("CC/USDC")
