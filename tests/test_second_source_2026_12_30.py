@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -69,10 +69,72 @@ def test_a_volume_that_disagrees_is_told_and_holds_the_weekly_post(tmp_path):
     assert state["disagree"]["figures"][0].startswith("kora spot_volume: $245.0K")
     state["disagree"]["t"] = int(__import__("time").time())
     (tmp_path / "crosscheck.json").write_text(json.dumps(state))
-    assert "kora" in selfcheck.held(tmp_path, "weekly", {"t": 1})
-    state["disagree"]["t"] -= 27 * 3600
+    assert selfcheck.held(tmp_path, "weekly", {"t": 1}) == state["disagree"]["figures"][0]
+    state["disagree"]["t"] -= 27 * 3600  # no date ends it (31 Dec 2026), only the same route agreeing
     (tmp_path / "crosscheck.json").write_text(json.dumps(state))
-    assert selfcheck.held(tmp_path, "weekly", {"t": 1}) is None
+    why = selfcheck.held(tmp_path, "weekly", {"t": 1})  # and with the daily run itself stopped, the skipped post's line says that
+    assert why.startswith("kora spot_volume: $245.0K") and "The daily cross-check, which alone can end this, has not run since " in why
+    assert "On hold while this stands: the Monday post in the channel" in text and "agree" in text
+
+
+def _day_two(state, pub, tmp_path, **kw):
+    for v in pub["venues"].values():
+        v["t"] += 86400
+    text, _ = cc.run(pub, get=kw.pop("get", _get), now=NOW + timedelta(days=1), state=state, **kw)
+    (tmp_path / "crosscheck.json").write_text(json.dumps(state))
+    return text, selfcheck.held(tmp_path, "weekly", {"t": 1})
+
+
+def _deaf(url, params=None):
+    if "candlesticks" in url:
+        raise OSError(url)
+    return _get(url, params)
+
+
+def _tomorrow(url, params=None):  # the same candles, a day on
+    got = _get(url, params)
+    for c in got.get("candles", []) if isinstance(got, dict) else []:
+        c["openTime"] = c["openTime"].replace("2026-12-30", "2026-12-31").replace("2026-12-29", "2026-12-30")
+    return got
+
+
+def test_a_silent_route_settles_nothing_and_its_agreeing_does(tmp_path):
+    """Case j1b: the hold was gone the next day because the route did not answer."""
+    state: dict = {}
+    cc.run(_pub(kora=245_000), get=_get, now=NOW, state=state)
+    text, held = _day_two(state, _pub(kora=245_000), tmp_path, get=_deaf)
+    assert held.startswith("kora spot_volume: $245.0K")
+    assert "that was 30 Dec, and no comparison since has found the two to agree" in text and "On hold while this stands" in text
+    assert "Nothing for you to do" not in text and "What to do: open a Canton session" in text
+    # its venue out, or our figure not shown (in doubt): nothing settled either
+    assert _day_two(state, _pub(), tmp_path, down=frozenset({"kora"}))[1]
+    text, held = _day_two(state, _pub(kora=2450), tmp_path, get=_tomorrow)
+    assert held is None and state["disagree"]["open"] == []
+    assert "Settled: kora spot_volume" in text and "It was open since 30 Dec" in text and text.endswith("Nothing for you to do.")
+    assert _day_two(state, _pub(kora=2450), tmp_path, get=_tomorrow) == (None, None)  # told once
+
+
+def test_a_hold_kept_as_a_sentence_alone_stands_until_it_agrees(tmp_path):
+    state = {"disagree": {"t": int(T) - 86400, "figures": ["kora spot_volume: $245.0K, Kora's own hourly candles $2.5K"]}}  # as kept until now
+    assert _day_two(state, _pub(kora=245_000), tmp_path, get=_deaf)[1]
+    assert _day_two(state, _pub(kora=2450), tmp_path, get=_tomorrow)[1] is None
+
+
+def test_a_gap_in_a_perps_volume_is_told_and_holds_no_post(monkeypatch, tmp_path):
+    monkeypatch.setattr(cc, "venue_figures", lambda *a: {("ekiden", "perp_volume"): (1e6, "Ekiden tickers, V1 and V2")})
+    state: dict = {}
+    pub = {"venues": {"ekiden": {"t": int(T) - 60, "figures": {"perp_volume": 3e6}}}}
+    text, _ = cc.run(pub, get=_get, now=NOW, state=state)
+    assert "ekiden perp_volume: card $3.00M" in text and "On hold" not in text and state["disagree"]["figures"] == []
+
+
+def test_the_posts_said_to_wait_are_the_ones_that_ask(tmp_path):
+    import inspect
+
+    import xauto
+    import xfigures
+    asks = {k for k, f in xfigures.BUILD.items() if "_held(data)" in inspect.getsource(f)}
+    assert asks == {"week", "question", "answer", "mix", "new"} and all(xauto.NAME[k] in cc.HOLDS for k in asks - {"answer"})
 
 
 def test_volumes_that_agree_hold_nothing(tmp_path):

@@ -30,6 +30,10 @@ silent (``--state`` keeps which were told); and a venue the collector itself rep
 silent API are left out here. A figure that disagrees is still told every day it holds: that is a
 wrong number in public. Every message ends with what to do.
 
+A volume of ours that a venue's own other route does not bear out holds the posts that add volumes up
+(``open_gaps``, read by selfcheck.held), until that same route answers and the two agree (31 Dec 2026: the hold
+was gone the next day because the route did not answer, and the owner read "Nothing for you to do").
+
     python crosscheck.py --published /var/www/canton-venues/venues/published.json
     python crosscheck.py --published ... --dry-run      # print, send nothing
 """
@@ -525,6 +529,46 @@ def _id(name: str) -> str:
     return name.split(" ")[0].replace("-", "")
 
 
+# The posts that wait while a gap stands: the channel's (channel.weekly_post) and the X cards that ask selfcheck.held
+# (xfigures._held), by the names the owner sees (xauto.NAME)
+HOLDS = ("the Monday post in the channel, and on X the cards that add volumes up (Week by asset, Question of the week and "
+         "its answer, Month by month, New on Canton)")
+
+
+def _holds(row: dict) -> bool:
+    """Whether a gap in this figure touches a post: spot volumes against the venue's own routes. No post adds up perps, and
+    DefiLlama counts by its own rules."""
+    return "DefiLlama" not in row["source"] and (row["figure"] == "spot_volume" or row["figure"].startswith("volume:"))
+
+
+def open_gaps(state: dict, rows: list[dict], now: int, down: frozenset[str] = frozenset()) -> tuple[list[dict], list[dict]]:
+    """(the gaps that stand, those settled by this run). A gap is one figure against one route. It opens on a comparison over
+    the limit, its venue read (cf5d976: the old card of a venue that is out opens none), and ends only when the same route
+    is compared again and the two agree: a route that is silent, or a figure of ours not shown today, settles nothing."""
+    was = state.get("disagree") or {}
+    held = was.get("open")
+    if held is None:  # kept before 31 Dec 2026 as sentences alone: any own route of that figure settles it
+        held = [{"venue": f.split(" ")[0], "figure": f.split(" ")[1].rstrip(":"), "source": None, "since": was.get("t", now), "said": f}
+                for f in was.get("figures") or () if " " in f and _holds({"figure": f.split(" ")[1].rstrip(":"), "source": ""})]
+    key = lambda x: (x["venue"], x["figure"], x["source"])  # noqa: E731
+    by = {key(g): g for g in held}
+    settled = []
+    for r in rows:
+        if not _holds(r):
+            continue
+        old = by.get(key(r)) or by.get((r["venue"], r["figure"], None))
+        if not r["over"]:
+            if old:
+                settled.append({**r, "since": old["since"]})
+                del by[key(old)]
+        elif old or _id(r["venue"]) not in down:
+            if old:
+                del by[key(old)]
+            by[key(r)] = {"venue": r["venue"], "figure": r["figure"], "source": r["source"], "since": old["since"] if old else now, "t": now,
+                          "said": f"{r['venue']} {r['figure']}: {_usd(r['ours'])}, {r['source']} {_usd(r['theirs'])}"}
+    return sorted(by.values(), key=lambda g: g["since"]), settled
+
+
 def run(published: dict, get: Get = http_get, now: datetime | None = None,
         weekly: dict | None = None, down: frozenset[str] = frozenset(),
         state: dict | None = None, record: dict | None = None) -> tuple[str | None, list[dict]]:
@@ -532,7 +576,7 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
     weekly.json: {} when the file is missing, None to skip the weekly check. ``record``: volume.json, for the
     weekly check of Temple's markets that its settled volume leaves out. ``down``: venue ids the
     collector reports as not read (the watchdog tells those). ``state``: {"failed": sources told as
-    not answering}, updated here; without it every silent source is told on every run."""
+    not answering, "disagree": the gaps that hold posts}, updated here; without it every silent source is told on every run."""
     now = now or datetime.now(UTC)
     direct, llama = venue_figures(get, now), llama_figures(get)
     second = second_figures(get, now, published)
@@ -571,27 +615,44 @@ def run(published: dict, get: Get = http_get, now: datetime | None = None,
             lines.append(f"{html.escape(r['venue'])} {r['figure']}: card {_usd(r['ours'])}, "
                          f"{html.escape(r['source'])} {_usd(r['theirs'])} ({r['gap'] * 100:+.0f}%, "
                          f"limit {r['limit'] * 100:.0f}%)")
-    if state is not None:  # a volume in doubt holds the posts that add volumes up (selfcheck.held)
-        state["disagree"] = {"t": int(now.timestamp()), "figures": [
-            f"{r['venue']} {r['figure']}: {_usd(r['ours'])}, {r['source']} {_usd(r['theirs'])}" for r in rows
-            if r["over"] and "volume" in r["figure"] and "DefiLlama" not in r["source"]
-            and _id(r["venue"]) not in down]}
+    standing, settled = open_gaps(state, rows, int(now.timestamp()), down) if state is not None else ([], [])
+    told = {(r["venue"], r["figure"], r["source"]) for r in rows if r["over"] and _id(r["venue"]) not in down}
+    for g in standing:  # one not told above: its route is silent, our figure is not shown, or its venue is out
+        if (g["venue"], g["figure"], g["source"]) not in told:
+            lines.append(f"{html.escape(g['said'])}: that was {_date(g.get('t') or g['since'])}, and no comparison since has found "
+                         "the two to agree.")
+    if state is not None:  # these hold the posts that add volumes up (selfcheck.held)
+        state["disagree"] = {"t": int(now.timestamp()), "figures": [g["said"] for g in standing], "open": standing}
     failed = [f for f in failed if _id(f) not in down]
     # a source that did not answer is told even when nothing disagrees (a silent cross-check is not a
     # pass), but once: not again on each run it stays silent
     new = failed if state is None else [f for f in failed if f not in state.get("failed", [])]
     if state is not None:
         state["failed"] = failed
-    if not lines and not new:
+    if not lines and not new and not settled:
         return None, rows
-    head = "figures disagree" if lines else "sources did not answer"
-    text = f"<b>cantonvenues.com cross-check: {head}</b>\n" + "\n".join(lines)
+    head = "figures disagree" if lines else "figures agree again" if settled else "sources did not answer"
+    parts = list(lines)
+    if standing:
+        parts.append(f"On hold while this stands: {HOLDS}. Each is skipped on its day. They come back by themselves once this check, "
+                     "daily at 07:00 UTC, gets an answer from that same route and the two agree.")
+    for r in settled:
+        parts.append(f"Settled: {html.escape(r['venue'])} {r['figure']}, ours {_usd(r['ours'])}, {html.escape(r['source'])} "
+                     f"{_usd(r['theirs'])}. It was open since {_date(r['since'])}"
+                     + ("." if standing else ", and the posts that waited for it go out on their days again."))
     if new:
-        text += ("\n" if lines else "") + "Not checked (source did not answer): " + html.escape(", ".join(new))
-    text += ("\nA card may show a wrong or old figure. What to do: open a Canton session so it gets looked at."
-             if lines else "\nNothing for you to do: told once, not repeated while it stays silent; "
-                           "it is on the next Canton session's start report.")
-    return text, rows
+        parts.append("Not checked (source did not answer): " + html.escape(", ".join(new)))
+    if lines:
+        parts.append("A card may show a wrong or old figure. What to do: open a Canton session so it gets looked at.")
+    else:
+        parts.append("Nothing for you to do" + (": told once, not repeated while it stays silent; it is on the next Canton session's "
+                                                "start report." if new else "."))
+    return f"<b>cantonvenues.com cross-check: {head}</b>\n" + "\n".join(parts), rows
+
+
+def _date(t: float) -> str:
+    d = datetime.fromtimestamp(t, UTC)
+    return f"{d.day} {d:%b}"
 
 
 def send(text: str) -> bool:

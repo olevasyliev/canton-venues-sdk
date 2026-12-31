@@ -434,7 +434,7 @@ def _held(data: Data) -> None:
         return
     import selfcheck
     if why := selfcheck.held(data.state, "weekly", data.doc("weekly", fresh=None)):
-        raise Odd(f"a self-check finding stands on the week: {why}")
+        raise Odd(f"the week's figures are not confirmed: {why}")
 
 
 def week(data: Data, last: Last, **_) -> Story:

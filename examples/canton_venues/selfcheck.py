@@ -2389,7 +2389,7 @@ def run(api: Path, state_path: Path, out: Path | None = None, now: float | None 
 
 # === the post-holding seam ========================================================================
 
-CROSSCHECK_HOLD_S = 26 * 3600  # until the next daily run says otherwise
+CROSSCHECK_LATE_S = 26 * 3600  # it runs daily at 07:00 UTC
 
 
 def held(state_dir: Path, about: str, doc: dict | None) -> str | None:
@@ -2400,11 +2400,14 @@ def held(state_dir: Path, about: str, doc: dict | None) -> str | None:
     t = _t(doc)
     if t is None:
         return None
-    try:  # the daily cross-check's volumes that disagree with the venue's own second route
+    try:  # the daily cross-check's volumes that a second route of the venue does not bear out, until it does (crosscheck.open_gaps)
         told = json.loads((state_dir / "crosscheck.json").read_text()).get("disagree") or {}
-        if about == "weekly" and told.get("figures") and time.time() - told["t"] < CROSSCHECK_HOLD_S:
-            return told["figures"][0]
-    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        if about == "weekly" and told.get("figures"):
+            # a stopped timer is no failed job, so nobody else would say that nothing is left to end it
+            late = time.time() - (last := told.get("t") or 0) > CROSSCHECK_LATE_S
+            return told["figures"][0] + (f". The daily cross-check, which alone can end this, has not run since {_day(last)}: open a Canton "
+                                         "session so it gets looked at" if late else "")
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, IndexError):
         pass
     try:
         st = json.loads((state_dir / STATE_FILE).read_text())
