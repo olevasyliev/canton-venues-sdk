@@ -812,8 +812,7 @@ def _lead_hidden(lead: dict, not_read: list[dict], ids: list[str], now: float, b
     if rule not in ("token_depth", "unique_token", "best_quote"):
         return False
     words = {w.upper() for w in title.split()}
-    return any(gaps.base(s) in words for x in not_read if x["missing"] == "markets" and x["venue"] not in ids
-               for s in x.get("markets") or ())
+    return any(gaps.bears_on(x) & words for x in not_read if x["missing"] in ("markets", *gaps.ONE_MARKET) and x["venue"] not in ids)
 
 
 def _lead(values: dict[str, float], key: str, margin: float = LEAD_MARGIN):

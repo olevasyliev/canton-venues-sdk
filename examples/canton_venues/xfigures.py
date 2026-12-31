@@ -671,13 +671,14 @@ def _left(doc: dict, *keys: str) -> str:
             continue
         if x["missing"] in ("levels", "list"):
             out.append(f"part of {x['name']}")
-        elif x["missing"] in ("markets", "pools_odd"):  # "Kora's gold and Bitcoin books"
-            bases = dict.fromkeys(b for sym in x.get("markets") or () if (b := gaps.base(sym)) in want)
+        elif x["missing"] in ("markets", *gaps.ONE_MARKET):  # "Kora's gold and Bitcoin books"
+            bases = dict.fromkeys(b for b in sorted(gaps.bears_on(x)) if b in want)
             names = list(dict.fromkeys(low(ASSET.get(b, b)) for b in bases))
             # why, where the venue's own answer says it: halted, or nobody bids or offers (31 Dec 2026)
             why = {gaps.state_words((x.get("states") or {}).get(sym)) for sym in x.get("markets") or () if gaps.base(sym) in want}
             why = "" if not why or "" in why else f" ({why.pop() if len(why) == 1 else 'halted or empty'})"
-            out.append(f"{x['name']}'s {gaps.listed(names, 3)} book{'' if len(names) == 1 else 's'}{why}")
+            why = f" ({gaps.LEFT_OUT[x['missing']]})" if x["missing"] in gaps.LEFT_OUT else why  # read, and not used for what it said
+            out.append(f"{x['name']}'s {gaps.listed(names, 3)} {'pool' if x['missing'].startswith('pools') else 'book'}{'' if len(names) == 1 else 's'}{why}")
         elif x["venue"]:
             out.append(f"{x['name']} (halted)" if x.get("halted") else x["name"])
     return gaps.listed(out) if out else ""

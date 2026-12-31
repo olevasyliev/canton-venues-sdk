@@ -2118,6 +2118,11 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
     rows = (s.get("venues") or {}).get("venues") or [] if isinstance(s.get("venues"), dict) else []
     want: dict[tuple, str] = {}
     kept = _kept_books(s["pools"]) if isinstance(s.get("pools"), dict) and _t(s["pools"]) == _t(sm) else {}
+    named: dict[str, set] = {}  # read, and left out for what it said: a gap of its own (``odd`` below), not a book not read
+    for x in sm.get("odd") or []:
+        if gaps.SAID.get(x.get("kind")) in gaps.ONE_MARKET:
+            named.setdefault(x["venue"], set()).update(x.get("names") or ())
+    known = {v: have | named.get(v, set()) for v, have in kept.items()}
     for x in rows:
         v, name = x.get("id"), x.get("name")
         if x.get("status") == "down":
@@ -2135,7 +2140,7 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
                 want[(v, "books")] = f"every market of {name} is halted"
             elif v == "temple" and sm.get("temple_unread"):
                 want[(v, "markets")] = f"some of {name}'s order books were not read"
-            elif _unread_usd(x, kept):
+            elif _unread_usd(x, known):
                 want[(v, "markets")] = f"some of {name}'s order books that trade are in no figure"
     down = {x.get("id") for x in rows if x.get("status") == "down"}
     for x in sm.get("odd") or []:  # what a venue answered that cannot be so (guards.py)
@@ -2147,7 +2152,7 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
                 r.add(f"collector:not_read:{key[0]}:{key[1]}", what, "not said", "named in what the figures leave out",
                       "api/v1/summary.json not_read", **hold)
     for x in said:  # and nothing is called unread that our figures do use (CC's book on Kora, for one tick on 29 Dec 2026)
-        if x.get("missing") == "markets" and (used := set(x.get("markets") or ()) & kept.get(x.get("venue"), set())):
+        if x.get("missing") in ("markets", *gaps.ONE_MARKET) and (used := set(x.get("markets") or ()) & kept.get(x.get("venue"), set())):
             r.add(f"collector:not_read:used:{x['venue']}", f"{x.get('name')}'s {', '.join(sorted(used))}", "said to be not read",
                   "read: it is in this tick's figures", "api/v1/summary.json not_read against pools.json", **hold)
     for name in GAP_FILES:

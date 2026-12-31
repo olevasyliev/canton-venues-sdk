@@ -157,11 +157,14 @@ def test_a_market_that_trades_unread_on_any_book_venue_is_told():
 def test_every_kind_has_words_for_the_site_and_for_the_owner():
     facts = {"volume": {"was": 1e6, "was_t": T0 - 300, "now": 9e6, "counted": 1e6, "counted_t": T0 - 300}, "fee": {"names": ["A/B"], "stated": 0.3, "held": 0.003},
              "pool": {"names": ["CC/A"]}, "list": {"names": ["CC/A", "CC/B"], "gone": 2, "of": 5},
-             "levels": {"now": 5, "was": 50}, "funding": {"names": ["BTC-USD"], "stated": 0.3}}
+             "levels": {"now": 5, "was": 50}, "funding": {"names": ["BTC-USD"], "stated": 0.3},
+             "size": {"names": ["CC/A"], "times": {"CC/A": 1000.0}}, "price": {"names": ["A-USDCx"], "prices": {"A-USDCx": [2.0, 20.0, 2.01]}},
+             "quote": {"names": ["A-trUSD"], "quotes": {"TRUSD": 9.99}}, "still": {"names": ["A-USDCx"], "off": {"A-USDCx": -0.03}},
+             "depth": {"venue": None, "token": "A", "was": 7e5, "now": 900.0}}
     assert {*facts, "route"} == set(gaps.SAID)  # another route's words: test_temple_public_book_2026_12_31.py
     for kind, x in facts.items():
         e = next(e for e in _said([{"venue": "kora", "kind": kind, "since": T0, **x}]) if e["missing"] == gaps.SAID[kind])
-        assert e["text"].startswith("Kora: ") and e["short"] and "—" not in e["text"]
+        assert e["text"].startswith("A: " if kind == "depth" else "Kora: ") and e["short"] and "—" not in e["text"]
         if kind != "volume":  # a message of its own (watchdog.doubts)
             assert "cannot be so" not in watchdog._odd_line({"venue": "kora", "kind": kind, "since": T0, **x})
         xfigures._left({"not_read": [e]}, "A")

@@ -657,9 +657,21 @@ const premOf = (key) => (D.premium?.assets || []).find((a) => a.key === key && a
 const gapsOf = (...what) => ((D.summary || {}).not_read || []).filter((x) => (x.affects || []).some((a) => what.includes(a)));
 const gapBase = (s) => String(s).split(/[-\/:]/)[0].toUpperCase();
 // those that bear on one token: every venue out, a single book only when it trades the token or CC
-// (a pool of CC bears on its other token, not on CC: gaps._tokens)
-const gapToken = (s) => /^CC\//i.test(s) ? String(s).slice(3).split(" ")[0].toUpperCase() : gapBase(s);
-const gapsFor = (key, ...what) => gapsOf(...what).filter((x) => x.missing === "coins" ? (x.markets || []).some((s) => s.toUpperCase() === String(key).toUpperCase()) : ["markets", "pools_odd", "list", "fees", "funding"].includes(x.missing) || (["volume_odd", "route"].includes(x.missing) && (x.markets || []).length) ? (x.markets || []).some((s) => [String(key).toUpperCase(), "CC"].includes(gapToken(s))) : x.missing !== "pairs");
+// (gaps.py's bears_on: a book bears on its base, a pool on either token but CC and the dollar;
+// launched coins on the tokens they are traded against, and no route goes through one)
+const gapTokens = (x) => (x.markets || []).flatMap((s) => {
+  const [a, b] = String(s).split(" ")[0].toUpperCase().split("/");
+  if (!b || ["temple", "kora", "edel", "rocky"].includes(x.venue)) return [gapBase(s)];
+  const two = [a, b].filter((k) => k !== "CC" && k !== "USDCX");
+  return two.length ? two : ["CC"];
+});
+const GAP_BY_MARKET = ["markets", "pools_odd", "pools_size", "books_odd", "books_quote", "books_still", "list", "fees", "funding", "depth_fell"];
+const gapsFor = (key, ...what) => gapsOf(...what).filter((x) => {
+  const at = String(key).toUpperCase(), ms = x.markets || [];
+  if (x.missing === "coins") return ms.some((s) => s.toUpperCase() === at);
+  if (GAP_BY_MARKET.includes(x.missing) || (["volume_odd", "route"].includes(x.missing) && ms.length)) return gapTokens(x).some((k) => k === at || k === "CC");
+  return x.missing !== "pairs";
+});
 const andList = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 // what the figures hold an earlier reading of (``doubt``) is said apart, and what they took from another route of the
 // venue's (``missing`` "route"): neither is left out

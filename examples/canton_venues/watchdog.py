@@ -87,6 +87,7 @@ STALE_S = 30 * 60      # six missed five-minute ticks
 REMIND_S = 6 * 3600    # while still stale, one reminder per six hours
 MINOR_S = 24 * 3600    # a trouble the site runs without is told once it has lasted this long
 ODD_S = 10 * 60        # an answer that cannot be so is told once it has stood three readings
+SETTLES = (":size", ":still", ":depth")  # an "odd:" that ends by itself, or is the market's own doing: nothing to fix here
 MINOR = ("venue:", "source:", "unread:", "odd:", "route:")  # trouble keys the site runs without: told once, no reminders
 ACT = "\nVisitors see this. What to do: open a Canton session so it gets looked at."
 NO_ACT = ("\nNothing for you to do: the site runs without it. No reminders, one message when it is back; "
@@ -188,6 +189,9 @@ def _funding_said(x: dict, names: str) -> str:
 
 
 def _odd_line(x: dict) -> str:
+    if x["kind"] == "depth":  # a token's, over every venue
+        return (f"{html.escape(x.get('name') or x['token'])}'s depth fell {gaps.depth_words(x)} at {_when(x['since'])}, over the venues we read, and has not "
+                "come back. A maker may have taken the quotes away, or a venue renamed the token. The site shows what is there and says so.")
     name, names = _name(x["venue"]), html.escape(", ".join((x.get("names") or [])[:4]))
     what = {
         "fee": lambda: f"it states a fee of {x['stated']:.4%} on {names}, which cannot be right. The last good fee is used",
@@ -195,9 +199,17 @@ def _odd_line(x: dict) -> str:
                             "The site leaves the venue out",
         "funding": lambda: _funding_said(x, names),
         "pool": lambda: f"the price of {names} jumped over three times and no other market agrees. Left out",
-        "list": lambda: f"{x['gone']} of its {x['of']} markets are gone from its list ({names}). It may have moved them "
-                        "to a route we do not read",
+        "list": lambda: f"{x['gone']} of its {x['of']} {'live ' if x.get('live') else ''}markets {'is' if x['gone'] == 1 else 'are'} gone from its list ({names}). It may have "
+                        f"renamed {'it' if x['gone'] == 1 else 'them'}, or moved {'it' if x['gone'] == 1 else 'them'} to a route we do not read",
         "levels": lambda: f"its order books come with {x['now']} levels instead of {x['was']}. Its depth reads low",
+        "size": lambda: f"the size of {names} changed {gaps.size_words(x['times'])} in one reading. Left out. If somebody added or took out "
+                        "liquidity, it is counted again by itself after an hour",
+        "price": lambda: (f"the price of {names} is {gaps.jump_words(x['prices'])}" if len(x["prices"]) == 1 else
+                          f"the prices of {names} are far from their last ones and from the other venues'") + ". Left out until back in line",
+        "quote": lambda: f"{html.escape(next(iter(x['quotes'])))} trades at {gaps.price(next(iter(x['quotes'].values())))} there, which is no "
+                         f"dollar. The books quoted in it ({names}) are left out",
+        "still": lambda: f"{names} {'has' if len(x['names']) == 1 else 'have'} not changed while the price on other venues moved away. "
+                         "Left out until it moves",
     }.get(x["kind"], lambda: "it answered something that cannot be so")()
     return f"{name}, since {_when(x['since'])}: {what}. The site says so."
 
@@ -239,7 +251,7 @@ def _troubles(summary: dict, now_s: float, error_seen: bool) -> dict[str, tuple[
                 out[f"route:{x['venue']}"] = (x["since"], _route_line(x))
             continue
         if x["kind"] != "volume" and now_s - x["since"] > ODD_S:  # a volume in doubt: ``doubts``
-            out[f"odd:{x['venue']}:{x['kind']}"] = (x["since"], _odd_line(x))
+            out[f"odd:{x.get('token') or x['venue']}:{x['kind']}"] = (x["since"], _odd_line(x))
     # a Temple market that trades while we read no book of it (BETH/USDCx, $30M over 11 days from 19 Oct
     # 2026, seen by hand): it is in Temple's volume only, in no price, depth, comparison or exit
     unread = sorted((summary.get("temple_unread") or {}).items())
@@ -423,7 +435,7 @@ def _check_site(summary: dict | None, state: dict, now: datetime,
                 else "{still}reads order books by another route" if all(k.startswith("route:") for k in down)
                 else "is {still}short of data").format(still=still)
         lines = [f"<b>cantonvenues.com {head}</b>"] + [line for _, line in down.values()]
-        return "\n".join(lines) + (NO_ACT if minor and not any(k.startswith("odd:") for k in down) else ACT), {"alerted": now_s, "kind": "venues", "venues": list(down),
+        return "\n".join(lines) + (NO_ACT if minor and not any(k.startswith("odd:") and not k.endswith(SETTLES) for k in down) else ACT), {"alerted": now_s, "kind": "venues", "venues": list(down),
                                   "since": min(since for since, _ in down.values()), **seen}
     last = t if t is not None else state.get("last_t")
     lines = [f"<b>cantonvenues.com {'still not' if still else 'is not'} refreshing</b>"]
