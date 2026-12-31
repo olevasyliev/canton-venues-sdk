@@ -371,17 +371,71 @@ BOOKS = {CC: _book(CC, "0.2", "1234.5", "0.0001"), "cSOL/SBC": _book("cSOL/SBC",
 async def test_the_check_says_the_routes_are_the_same_and_prints_no_book():
     lines: list[str] = []
     ok, line = await tr.compare(Raw(books=BOOKS), rounds=2, pace_s=0, out=lines.append)
-    assert ok and line.startswith("THE SAME: 6 of 6 readings are equal level for level") and "The switch can be turned on" in line
+    assert ok and line == "THE SAME BOOKS: 6 of 6 readings are equal level for level. The switch can be turned on."
     text = "\n".join(lines)
     assert "60/60" in text and "0.1999 / 0.2001" in text  # counts and best prices
     assert "1234.5" not in text and "0.1998" not in text  # no size, no level behind the best
     assert "Every keyed level states the same quantity and available quantity" in text
 
 
-@pytest.mark.parametrize("keyed", [lambda b, n: _cut(b, 50), lambda b, n: _by(b, size=D("0.9")), lambda b, n: _by(b, price=D("1.001"))])
-async def test_the_check_says_when_they_are_not(keyed):
-    ok, line = await tr.compare(Raw(keyed, books=BOOKS), rounds=1, pace_s=0, out=lambda *_: None)
-    assert not ok and line.startswith("NOT THE SAME: 3 of 3") and "Leave the switch off" in line
+@pytest.mark.parametrize(("keyed", "how"), [
+    (lambda b, n: _cut(b, 5), "short"), (lambda b, n: _by(b, size=D("0.4")), "size"), (lambda b, n: _by(b, price=D("1.02")), "price"),
+    (lambda b, n: replace(b, asks=()), "unusable")])
+async def test_the_check_calls_different_what_the_collector_would_act_on(keyed, how):
+    lines: list[str] = []
+    one = lambda b, n: keyed(b, n) if b.symbol == SBC else b  # noqa: E731
+    ok, line = await tr.compare(Raw(one, books=BOOKS), rounds=2, pace_s=0, out=lines.append)
+    assert not ok and line == (f"NOT THE SAME: the collector would act on 2 of 6 readings (SBC/USDC {how} on the keyed route, "
+                               f"SBC/USDC {how} on the keyed route). Leave the switch off.")
+    assert sum(f"DIFFERENT, {how} on the keyed route" in x for x in lines) == 2
+
+
+def _one_more(book, price):
+    """The book with a bid of its own at the top, as two of 121 readings on the server had on 31 Dec 2026."""
+    return replace(book, bids=(BookLevel(D(price), D(1)), *book.bids))
+
+
+async def test_the_check_counts_a_level_apart_for_an_instant_and_still_calls_them_the_same_books():
+    lines: list[str] = []
+    top = lambda b, n: _one_more(b, "59.995") if b.symbol == "cSOL/SBC" and n == 1 else b  # noqa: E731
+    ok, line = await tr.compare(Raw(top, books=BOOKS), rounds=2, pace_s=0, out=lines.append)
+    assert ok and line == ("THE SAME BOOKS: 5 of 6 readings are equal level for level, 1 is 1 level a side apart for an instant (cSOL/SBC), "
+                           "which the collector does not act on. The switch can be turned on.")
+    (said,) = [x for x in lines if x.strip().startswith("apart")]
+    assert said.strip() == ("apart  levels in the keyed book alone: 1 bids, 0 asks; in the public one alone: 0 bids, 0 asks; "
+                            "best prices 59.995 / 60.01 against 59.99 / 60.01")
+    always = lambda b, n: _one_more(b, "59.995") if b.symbol == "cSOL/SBC" else b  # noqa: E731
+    ok, line = await tr.compare(Raw(always, books=BOOKS), rounds=2, pace_s=0, out=lambda *_: None)
+    assert ok and "2 are 1 level a side apart (cSOL/SBC; cSOL/SBC at every reading), which" in line
+
+
+async def test_the_check_looks_twice_as_the_collector_does_before_it_calls_a_book_different():
+    blink = lambda b, n: _cut(b, 5) if b.symbol == CC and n == 0 else b  # noqa: E731
+    ok, line = await tr.compare(Raw(blink, books=BOOKS), rounds=2, pace_s=0, out=lambda *_: None)
+    assert ok and "1 is up to 55 levels a side apart for an instant (CC/USDC)" in line
+
+
+async def test_the_check_does_not_pass_books_that_are_a_little_apart_throughout():
+    ok, line = await tr.compare(Raw(lambda b, n: _by(b, size=D("0.9")), books=BOOKS), rounds=1, pace_s=0, out=lambda *_: None)
+    assert not ok and line.startswith("NOT SETTLED: only 0 of 3 readings are equal")
+
+
+async def test_the_check_says_when_a_book_changed_while_it_was_read():
+    turn = {"n": 0}
+
+    def moving(b, n):
+        turn["n"] += b.symbol == CC
+        return _one_more(b, "0.19995") if b.symbol == CC and turn["n"] >= 2 else b  # an order placed after the first public reading
+    lines: list[str] = []
+    ok, line = await tr.compare(Raw(lambda b, n: _cut(b, 59) if b.symbol == CC else b, moving, books=BOOKS), rounds=1, pace_s=0, out=lines.append)
+    assert ok and "2 of 3 readings are equal level for level, 1 changed while they were read and share 100% of their levels or more" in line
+    assert any("100% of levels, changed meanwhile" in x for x in lines)
+
+
+async def test_the_check_does_not_settle_without_a_public_book():
+    empty = lambda b, n: replace(b, bids=(), asks=()) if b.symbol == CC else b  # noqa: E731
+    ok, line = await tr.compare(Raw(public=empty, books=BOOKS), rounds=1, pace_s=0, out=lambda *_: None)
+    assert not ok and "1 of 3 readings failed on one route (no usable public book)" in line
 
 
 async def test_the_check_does_not_settle_on_failed_or_moving_books():

@@ -343,34 +343,60 @@ def _share(a, b) -> float:
     return sum(k in y and abs(x[k] - y[k]) <= abs(y[k]) * Decimal("1e-9") for k in x) / len(x) if x else 1.0
 
 
+def _best(b) -> str:
+    return f"{b.best_bid.price.normalize():f} / {b.best_ask.price.normalize():f}" if b.mid_price is not None else "a side empty"
+
+
+def _apart(keyed, public) -> tuple[int, str]:
+    """How far two books are from one another: the most levels a side of one that the other has not at that price and size,
+    and the same in words."""
+    x, y = _levels(keyed), _levels(public)
+    only = lambda a, b, side: sum(k[0] == side and not (k in b and abs(v - b[k]) <= abs(b[k]) * Decimal("1e-9")) for k, v in a.items())  # noqa: E731
+    n = {(name, side): only(a, b, side) for name, a, b in (("keyed", x, y), ("public", y, x)) for side in "ba"}
+    return max(n.values()), (f"levels in the keyed book alone: {n['keyed', 'b']} bids, {n['keyed', 'a']} asks; in the public one alone: "
+                             f"{n['public', 'b']} bids, {n['public', 'a']} asks; best prices {_best(keyed)} against {_best(public)}")
+
+
 def verdict(rows: list[dict]) -> tuple[bool, str]:
-    """``rows``: one per reading of a market: ``same`` (the keyed book equals the public one read just before or just after
-    it), ``moved`` (those two public ones differ, so the book changed meanwhile), ``share`` of its levels found in them,
-    ``error``."""
+    """``rows``: one per reading of a market. ``same``: the keyed book equals the public one read just before or just after it.
+    ``off``: how the two differ by the rules the collector acts on (``Routes.judge``), and that alone makes them two books.
+    ``moved``: those two public ones differ, so the book changed meanwhile, with the ``share`` of its levels found in them.
+    What is left differs from a book that stood still, by ``apart`` levels a side, which the collector does not act on: on
+    31 Dec 2026 two readings of 121 had one level at the top that neither public one 0.2 s away held. ``error``: not read."""
     bad = [x for x in rows if x.get("error")]
     read = [x for x in rows if not x.get("error")]
     same = [x for x in read if x["same"]]
-    apart = [x for x in read if not x["same"] and (not x["moved"] or x["share"] < 0.8)]
-    changed = len(read) - len(same) - len(apart)
+    off = [x for x in read if x.get("off")]
+    moved = [x for x in read if not x["same"] and not x.get("off") and x["moved"]]
+    apart = [x for x in read if not x["same"] and not x.get("off") and not x["moved"]]
+    names = lambda xs: ", ".join(sorted({x["symbol"] for x in xs}))  # noqa: E731
     if not read:
         return False, "NOT SETTLED: no book was read by both routes. Leave the switch off."
-    if apart:
-        names = ", ".join(sorted({x["symbol"] for x in apart}))
-        return False, f"NOT THE SAME: {len(apart)} of {len(read)} readings differ ({names}). Leave the switch off."
+    if off:
+        how = ", ".join(f"{x['symbol']} {x['off']}" for x in off[:6])
+        return False, f"NOT THE SAME: the collector would act on {len(off)} of {len(read)} readings ({how}). Leave the switch off."
     if bad:
         return False, (f"NOT SETTLED: {len(bad)} of {len(rows)} readings failed on one route ({', '.join(sorted({x['error'] for x in bad}))}), "
-                       "the others agree. Run it again before the switch is turned on.")
+                       "the collector would act on none of the others. Run it again before the switch is turned on.")
     if len(same) * 2 < len(read):
         return False, (f"NOT SETTLED: only {len(same)} of {len(read)} readings are equal level for level, the others changed while they "
-                       "were read. Run it again with more rounds.")
-    return True, (f"THE SAME: {len(same)} of {len(read)} readings are equal level for level"
-                  + (f", the other {changed} changed while they were read and share {min(x['share'] for x in read if not x['same']):.0%} "
-                     "of their levels or more" if changed else "") + ". The switch can be turned on.")
+                       "were read or are a little apart. Run it again with more rounds.")
+    said = [f"{len(same)} of {len(read)} readings are equal level for level"]
+    if moved:
+        said.append(f"{len(moved)} changed while they were read and share {min(x['share'] for x in moved):.0%} of their levels or more")
+    if apart:
+        n = max(x["apart"] for x in apart)
+        always = {x["symbol"] for x in apart} - {x["symbol"] for x in read if x not in apart}  # not once without it: no instant
+        said.append(f"{len(apart)} {'is' if len(apart) == 1 else 'are'} {'' if n == 1 else 'up to '}{n} level{'' if n == 1 else 's'} a side apart "
+                    + (f"({names(apart)}; {', '.join(sorted(always))} at every reading)" if always else f"for an instant ({names(apart)})")
+                    + ", which the collector does not act on")
+    return True, f"THE SAME BOOKS: {', '.join(said)}. The switch can be turned on."
 
 
 async def compare(temple, rounds: int = 3, pace_s: float = 1.0, out=print) -> tuple[bool, str]:
     """Every live book read public, keyed, public within a second, ``rounds`` times: counts and aggregates only, and the
-    ``verdict``."""
+    ``verdict``. A book that stands still on one route alone (``STILL_S``) does not show in a run this short."""
+    routes = Routes(temple, {}, 600)  # the collector's own rules, with nothing read before (its BOOK_MAX_AGE_S)
     listed = await temple.listed_volumes()
     price = {s: float(p) for s, (_, p) in listed.items() if p}
     usd = lambda q: 1.0 if q.upper() in ("USDC", "USDCX") else price.get(f"{q}/USDC") or price.get(f"{q}/USDCx")  # noqa: E731
@@ -390,14 +416,23 @@ async def compare(temple, rounds: int = 3, pace_s: float = 1.0, out=print) -> tu
                 raw = await temple.keyed_answer(s, 0)
                 after = await temple.public_order_book(s)
                 keyed = temple.keyed_book(raw, s)
+                took = time.monotonic() - began
+                pub = before if _same(keyed, before) or _share(keyed, before) > _share(keyed, after) else after
+                if routes._usable(keyed) and not routes._usable(pub):
+                    row["error"] = "no usable public book"
+                    raise ValueError(row["error"])
+                off = None if _same(keyed, pub) else routes.judge(s, keyed, before) and routes.judge(s, keyed, after)
+                if off:  # the collector acts on what is still there at a second look
+                    await asyncio.sleep(AGAIN_S)
+                    off = routes.judge(s, *await asyncio.gather(temple.order_book(s, 0), temple.public_order_book(s)))
             except Exception as exc:  # noqa: BLE001
-                row["error"] = _reason(exc)
+                row.setdefault("error", _reason(exc))
                 out(f"{n} {s:<16} not read: {row['error']}")
                 await asyncio.sleep(WAIT_S)
                 continue
-            took = time.monotonic() - began
-            pub = before if _same(keyed, before) or _share(keyed, before) > _share(keyed, after) else after
-            row.update(same=_same(keyed, before) or _same(keyed, after), moved=not _same(before, after), share=_share(keyed, pub))
+            far, what = _apart(keyed, pub)
+            row.update(same=_same(keyed, pub), moved=not _same(before, after), share=_share(keyed, pub), apart=far,
+                       off=f"{off[1]} on the {off[0]} route" if off else None)
             for lv in (*raw["orderbook"]["bids"], *(raw["orderbook"].get("asks") or ())):  # which of its two sizes the public one is
                 q, a = lv.get("quantity"), lv.get("available_quantity")
                 if a is not None and q != a:
@@ -411,11 +446,13 @@ async def compare(temple, rounds: int = 3, pace_s: float = 1.0, out=print) -> tu
                     return "?"
                 part = (b.bids, ()) if i == 0 else ((), b.asks)
                 return f"{float(m.book_depth_usd(*part, b.mid_price, Decimal(1))) * k:,.0f}"
-            top = lambda b: f"{b.best_bid.price.normalize():f} / {b.best_ask.price.normalize():f}" if b.mid_price is not None else "a side empty"  # noqa: E731
-            word = "equal" if row["same"] else f"{row['share']:.0%} of levels, changed meanwhile" if row["moved"] else f"DIFFERENT, {row['share']:.0%} of levels"
+            word = ("equal" if row["same"] else f"DIFFERENT, {row['off']}" if off else f"{row['share']:.0%} of levels, changed meanwhile"
+                    if row["moved"] else "apart, see below")
             for name, b, end in (("keyed", keyed, ""), ("public", pub, f"  {word} ({took:.1f} s)")):
                 out(f"{(f'{n} {s}' if name == 'keyed' else ''):<18}{name:>8}{f'{len(b.bids)}/{len(b.asks)}':>16}"
-                    f"{side(b, 0) + ' / ' + side(b, 1):>40}{top(b):>40}{end}")
+                    f"{side(b, 0) + ' / ' + side(b, 1):>40}{_best(b):>40}{end}")
+            if "below" in word:
+                out(f"{'':<18}{'apart':>8}  {what}")
             await asyncio.sleep(max(0.0, pace_s - (time.monotonic() - began)))
     if sizes:
         out("Levels whose two keyed sizes differ, by the one the public route gives: "
