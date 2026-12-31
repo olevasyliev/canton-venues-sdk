@@ -499,6 +499,11 @@ def _tc_swap(st):
     return swap
 
 
+def _side_empty(book) -> str:
+    """What a book with no mid lacks, as gaps.py says it."""
+    return "empty" if book.best_bid is None and book.best_ask is None else "no bids" if book.best_bid is None else "no offers"
+
+
 def _over_books(bs: list[dict]) -> dict:
     """A token's quote on one venue over every book of it there: the price weighted by depth, the depths
     added up, the deepest book named."""
@@ -713,7 +718,7 @@ class Collector:
         self.guards = guards.Guards(load_json(self.state / "guards.json", {}))
         self.temple_two: temple_routes.Routes | None = None  # this tick's reading of Temple by two routes, while that is on
         self.odd: list[dict] = []
-        self.one_sided: set[tuple[str, str]] = set()  # books read this tick with a side empty
+        self.book_states: dict[str, dict[str, str]] = {}  # by venue, the books the venue itself has halted or empty this tick (gaps.build)
         self.unread_elsewhere: dict[str, dict[str, float]] = {}  # the other book venues' markets that trade and we do not read
         # last tick's prices, kept over a restart: token -> venue -> (price, depth), and CC's
         self.seen_at: dict[str, dict[str, tuple[float, float]]] = self.guards.state.get("seen") or {}
@@ -1635,6 +1640,8 @@ class Collector:
                     self._book_unread("temple", symbol)
                     errors.append(f"{symbol}: {type(exc).__name__}: {exc}"[:120])
             if book is None or book.mid_price is None:
+                if book is not None:
+                    self._book_state("temple", symbol, _side_empty(book))
                 return None
             if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
                 self._book_unread("temple", symbol)
@@ -1708,6 +1715,8 @@ class Collector:
         cross = []
         for t, k, q in listed:
             if q in TEMPLE_DOLLARS or k == CC or way.get(q, Decimal(0)) < MIN_MARKET_USD:
+                if q not in TEMPLE_DOLLARS and k != CC and any(have == q for _, have, _ in listed):  # there is such a book, and it is empty,
+                    self._book_state("temple", t.symbol, f"in {t.symbol.partition('/')[2]}")  # too thin or not usable (SBC/USDC, case d1)
                 continue
             if (book := await ask(t.symbol)) is not None:
                 cross.append((t, k, q, book))
@@ -1778,6 +1787,9 @@ class Collector:
         worth = {USDCX: usdcx_usd, **({"USDC": usdcx_usd} if self.usdc_par else {})}
         way: dict[str, Decimal] = {}
         listed = [(mk, m.key(mk.base), m.key(mk.quote)) for mk in markets if mk.is_trading]
+        for mk in markets:
+            if not mk.is_trading:
+                self._book_state(name, mk.symbol, "halted")
         if markets and not listed:  # 30 Dec 2026, 12:01 UTC: Kora halted all nine of its markets and went on
             # answering; the site showed it as priced, with no price of its in anything and nothing said. The
             # venue was read, so its own 24h volume stands; since when: the last time a book of its moved here
@@ -1799,7 +1811,7 @@ class Collector:
                 errors.append(f"{mk.symbol}: {type(exc).__name__}: {exc}"[:120])
                 continue
             if book.mid_price is None:  # a side empty: no market to compare
-                self.one_sided.add((name, mk.symbol))
+                self._book_state(name, mk.symbol, _side_empty(book))
                 continue
             if book.best_bid.price >= book.best_ask.price:  # a crossed book is no market
                 self._book_unread(name, mk.symbol)
@@ -2268,7 +2280,7 @@ class Collector:
         own = {"cantex": cx_volume_usd, "tradecraft": sum(tc_vol.values()) if tc_vol else None,
                "rocky": rocky_spot_vol, **perp_vol}
         temple_live = self._fresh("temple_volume", now, TEMPLE_MAX_AGE_S)
-        temple_usd, temple_beyond, temple_unvalued = self._temple_usd(now)
+        temple_usd, temple_beyond, _ = self._temple_usd(now)
         # its own total, and the markets its settled-volume report leaves out
         own["temple"] = (self.slow["temple_total"] + sum(temple_usd.get(s, 0.0) for s in temple_beyond)
                          if temple_live and self.slow.get("temple_total") is not None else None)
@@ -2293,7 +2305,7 @@ class Collector:
         partial = {**{c: self.clob_missing[c] if own.get(c) is not None else [] for c in CLOB},
                    "tradecraft": (self.slow.get("tc_missing") or []) if own.get("tradecraft") is not None else [],
                    "rocky": self.rocky_unknown if own.get("rocky") is not None else [],
-                   "temple": temple_unvalued if own.get("temple") is not None else [],
+                   "temple": self._temple_unvalued(now)[0] if own.get("temple") is not None else [],
                    "cardiv": self.cardiv_missing if own.get("cardiv") is not None else [],
                    **{v: x if own.get(v) is not None else [] for v, x in self.rp_missing.items()}}
         for v, c in self.counted.items():
@@ -2848,7 +2860,7 @@ class Collector:
         now_ms = now * 1000
         self._pair_fees(now)
         self.stale_feeds, self.pairs_failed, self.sections_failed, self.connect_failed = {}, [], [], set()
-        self.books_unread, self.one_sided = {}, set()
+        self.books_unread, self.book_states = {}, {}
         self.guards.begin(now)
         self.counted = {}
         # A core venue that does not answer is left out of this tick: none of its prices are shown (an
@@ -3929,6 +3941,9 @@ class Collector:
         if symbol not in held:
             held.append(symbol)
 
+    def _book_state(self, venue: str, symbol: str, state: str) -> None:
+        self.book_states.setdefault(venue, {})[symbol] = state
+
     def _gaps(self, venues: dict | None, now: int, read: list | tuple = ()) -> list[dict]:
         """What this tick's figures leave out (gaps.build). With no venue rows this tick, the last list
         stands: the files it goes with keep their last content too."""
@@ -3943,7 +3958,7 @@ class Collector:
         books = {v: list(s) for v, s in self.books_unread.items()}
         unread = self._traded_unread(venues, read)
         self.unread_elsewhere = {v: {s: r(x, 2) for s, x in u.items() if x >= 1000 and s not in books.get(v, ())
-                                     and (v, s) not in self.one_sided}  # we read it, and nobody quotes one side
+                                     and s not in self.book_states.get(v, ())}  # we read it: halted, or nobody quotes one side
                                  for v, u in unread.items() if v not in self.halted}
         # a book asked for and not usable is named with that reason; one we never ask for, as not read by us
         if t := {s: v for s, v in self._temple_unread().items() if s not in books.get("temple", ())}:
@@ -3955,7 +3970,8 @@ class Collector:
         out = gaps.build(venues["venues"], now, since=since,
                          stale={v: t for v, t in self.stale_feeds.items() if ":" not in v},
                          temple_books=self.temple_priced or self.temple_cc_book, books=books, unread=unread,
-                         halted=self.halted, odd=self.odd,
+                         halted=self.halted, odd=self.odd, states=self.book_states, unvalued={"temple": self._temple_unvalued(now)[1]},
+                         priced={v for vs in self.seen_at.values() for v in vs} | {b.venue for b in read},
                          pairs=[p["key"] for p in self.pairs_failed])
         for x in gaps.of(out, "volume"):  # how much is missing, from our own hourly record: its last 24h figure
             slug = next((v["slug"] for v in venue_pages.VENUES if x["venue"] in v["rows"]), None)
@@ -3996,6 +4012,16 @@ class Collector:
         if (c := self.counted.get("temple")) is not None:  # a figure of its in doubt: what is counted (``_judge_volumes``)
             return dict(c["markets"]), sorted(s for s in beyond if s in c["markets"]), sorted({*unvalued, *c["missing"]})
         return usd, sorted(beyond), sorted(unvalued)
+
+    def _temple_unvalued(self, now: int) -> tuple[list[str], list[str]]:
+        """Temple's markets that traded and have no dollar figure of ours: (those its 24h volume here lacks, those that are
+        in it all the same). Its own total holds the markets of its report whatever we can value: with every pair moved
+        to a new dollar token (case T2, 31 Dec 2026) the page said the whole $14.7M "leaves out 8 markets" and reads low."""
+        usd, _, unvalued = self._temple_usd(now)
+        report, doubt = self.slow.get("temple_volume") or {}, (self.counted.get("temple") or {}).get("missing") or ()
+        more = (self.slow.get("temple_total") or 0) - sum(usd.get(s, 0.0) for s in report)
+        whole = {s for s in unvalued if s in report and s not in doubt} if more > max(1.0, 1e-4 * (self.slow.get("temple_total") or 0)) else set()
+        return [s for s in unvalued if s not in whole], sorted(whole)
 
     def _temple_unread(self) -> dict[str, float | None]:
         """Temple's markets that traded in 24h by its own lists (``_temple_usd``) and had no book read this
@@ -4052,8 +4078,10 @@ class Collector:
             "tokens": len(tokens),
             "on_two_venues": sum(len(t["venues_trading"]) > 1 for t in tokens),
             # Temple markets that traded in 24h but whose book we did not read (a quote token with no dollar
-            # book there, or a book that failed): what they traded, in dollars (watchdog.py tells the owner)
-            **({"temple_unread": u} if (u := self._temple_unread()) else {}),
+            # book there, or a book that failed): what they traded, in dollars (watchdog.py tells the owner). Not
+            # one that Temple itself has with a side empty: read, and nothing to do about it
+            **({"temple_unread": u} if (u := {k: x for k, x in self._temple_unread().items() if k not in self.book_states.get("temple", ())})
+               else {}),
             "venues_priced": [v for v in CORE if v not in self.down] + sorted(self.live - set(self.halted) - {"cardiv"}),
             # venues that answer with every market halted, and since when: volume alone (watchdog.py tells the owner)
             **({"halted": dict(self.halted)} if self.halted else {}),

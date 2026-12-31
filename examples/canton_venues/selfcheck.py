@@ -941,9 +941,9 @@ def _kept_books(pools: dict | None) -> dict[str, set]:
 
 
 def _unread_usd(row: dict, kept: dict[str, set]) -> float:
-    """The 24h volume of a book venue's markets whose book is in none of our figures (not Temple's: its own list)."""
+    """The 24h volume of a book venue's markets whose book is in none of our figures."""
     have = kept.get(row.get("id"))
-    if not have or row.get("id") == "temple":
+    if not have:  # Temple's too since 31 Dec 2026: with its SBC/USDC book empty (case d1) the share was right and called wrong
         return 0.0
     return sum(x for k, x in (row.get("markets_24h_usd") or {}).items() if (x or 0) > 0 and k not in have and not _closed(k, have))
 
@@ -2135,8 +2135,8 @@ def _gaps_said(s: dict, sm: dict, r: Result) -> None:
                 want[(v, "books")] = f"every market of {name} is halted"
             elif v == "temple" and sm.get("temple_unread"):
                 want[(v, "markets")] = f"some of {name}'s order books were not read"
-            elif v != "temple" and _unread_usd(x, kept):
-                want[(v, "markets")] = f"some of {name}'s order books that trade are not read"
+            elif _unread_usd(x, kept):
+                want[(v, "markets")] = f"some of {name}'s order books that trade are in no figure"
     down = {x.get("id") for x in rows if x.get("status") == "down"}
     for x in sm.get("odd") or []:  # what a venue answered that cannot be so (guards.py)
         if x.get("kind") in gaps.SAID and x.get("venue") not in down:

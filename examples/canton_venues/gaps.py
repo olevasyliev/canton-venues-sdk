@@ -14,7 +14,8 @@ page, the venue pages and the MCP server. Each entry::
 
 ``missing``: ``all`` (nothing read), ``books`` (its prices, while its volume is read), ``volume`` (its 24h
 volume, while its prices are read), ``volume_part`` (some of its markets have no figure), ``markets`` (some
-books gave no usable prices, or trade and are not read by us at all), ``pairs`` (a comparison that could not be computed, no venue's fault).
+books gave no usable prices, are halted or empty by the venue's own answer, or trade and are not read by us at all; ``states``
+says which of them is what), ``pairs`` (a comparison that could not be computed, no venue's fault).
 ``since`` is null when we do not know since when. The words say what we could not read, never whose fault it is.
 One kind leaves nothing out: ``route``, books read by another route of the venue's than the usual one (temple_routes.py).
 """
@@ -75,6 +76,51 @@ def _many(times: float) -> str:
     return f"{times:,.0f} times up" if times >= 1 else f"{1 / times:,.0f} times down" if times > 0 else "to nothing"
 
 
+def _books_said(name: str, books: dict[str, float | None], states: dict[str, str]) -> list[str]:
+    """The books that traded in 24 hours and are in none of our figures, one sentence a reason (``states``, by market:
+    "halted", "no bids", "no offers", "empty", "in SBC": quoted in a token whose own dollar book there cannot be used), those
+    never asked for last. Until 31 Dec 2026 all of them were "not read by us": Kora's CBTC/trUSD while Kora had it halted
+    (case g2), and nine books of Edel's on the live site with one side empty."""
+    out = []
+    groups: dict[str, list[str]] = {}
+    for k in sorted(books, key=lambda k: -(books[k] or 0)):
+        state = states.get(k) or ""
+        groups.setdefault("empty" if state in EMPTY else state, []).append(k)
+    for state, ks in sorted(groups.items(), key=lambda x: (x[0] == "", x[0])):
+        one, until = len(ks) == 1, " here"
+        n, are = f"{len(ks)} order book{'' if one else 's'}", "is" if one else "are"
+        names = [_market(k) for k in ks]
+        if state == "halted":
+            what, until = f"that traded in the last 24 hours {are} halted by {name} right now", f" here until {'it opens' if one else 'they open'}"
+        elif state == "empty":
+            sides = {states[k] for k in ks}
+            if len(sides) == 1:
+                what = f"that traded in the last 24 hours {are if sides == {'empty'} else 'has' if one else 'have'} {sides.pop()} right now"
+            else:  # which side it is, for each
+                what = "that traded in the last 24 hours are empty on one side or both right now"
+                names = [f"{x}: {states[k]}" for x, k in zip(names, ks, strict=True)]
+            until = " here until there are both bids and offers"
+        elif state:
+            token = state.removeprefix("in ")
+            what = f"trade{'s' if one else ''} against {token}, whose own dollar book on {name} cannot be used right now"
+        else:
+            # 29 Dec 2026: gold read $1.3M a day with Kora's $6.0M in a book we do not read, said on no page but Kora's
+            what = f"that trade{'s' if one else ''} {are} not read by us"
+        usd = [books[k] for k in ks]  # a market we cannot value is in ``volume_missing_markets`` too
+        much = "" if None in usd else f"; {_usd(sum(usd))} in 24 hours"
+        out.append(f"{n} {what} ({listed(names)}{much}), so {'it is' if one else 'they are'} in no price, depth, comparison or "
+                   f"token's volume{until}.")
+    if books and None not in books.values():
+        out.append(f"That volume is in {name}'s own figure and in the total.")
+    return out
+
+
+def state_words(state: str | None) -> str:
+    """A book's state in a few words, "" for one whose reason we do not know."""
+    return f"no dollar price for {state[3:]}" if (state or "").startswith("in ") else state or ""
+
+
+EMPTY = ("no bids", "no offers", "empty")  # what a book with a side empty is called, in ``states``
 SAID = {"volume": "volume_odd", "fee": "fees", "pool": "pools_odd", "list": "list", "levels": "levels", "funding": "funding", "route": "route"}  # guards.py's kind -> ``missing``
 
 
@@ -200,13 +246,17 @@ def _odd(r: dict, found: list[dict], now: int) -> list[dict]:
 def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str, int],
           temple_books: bool = True, books: dict[str, list[str]] | None = None,
           unread: dict[str, dict[str, float]] | None = None, pairs: list[str] | None = None,
-          halted: dict[str, int] | None = None, odd: list[dict] | None = None) -> list[dict]:
+          halted: dict[str, int] | None = None, odd: list[dict] | None = None, states: dict[str, dict[str, str]] | None = None,
+          priced: set[str] | None = None, unvalued: dict[str, list[str]] | None = None) -> list[dict]:
     """The tick's gaps, the widest first. ``rows`` are venues.json's; ``since`` a venue's last good read, or
     since when it is out; ``stale`` summary.json's ``stale_feeds``; ``temple_books`` whether Temple's books
     were read (its row stays up on its volume alone); ``books`` the books that gave no usable prices, by
     venue; ``unread`` the markets that trade by the venue's own report and whose book is in none of our figures,
     with their 24h volume in dollars; ``pairs`` the comparisons that failed; ``halted`` the venues whose every
-    market is halted by the venue itself, and since when; ``odd`` what a venue answered that cannot be so (guards.py)."""
+    market is halted by the venue itself, and since when; ``odd`` what a venue answered that cannot be so (guards.py);
+    ``states`` why a book of ``unread`` is in no figure, where the venue's own answer says it (``_books_said``); ``priced`` the
+    venues with a price in this tick's figures (None: every row that says so); ``unvalued`` the markets whose volume is in
+    the venue's own total while we cannot tell how many dollars of it are theirs."""
     out, books, unread = [], books or {}, unread or {}
     down = {r["id"] for r in rows if r["status"] == "down"}
     for r in rows:
@@ -249,23 +299,22 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
         elif books.get(v) or unread.get(v):
             failed = sorted(books.get(v) or ())
             never = {k: x for k, x in (unread.get(v) or {}).items() if k not in failed}
-            said, them = [], [_market(k) for k in failed]
+            said, them, state = [], [_market(k) for k in failed], {k: x for k, x in ((states or {}).get(v) or {}).items() if k in never}
             if n := len(failed):
                 said.append(f"{n} order book{'' if n == 1 else 's'} gave no usable prices at the last read "
                             f"({listed(them)}), so {'it is' if n == 1 else 'they are'} in no price, depth or "
                             "comparison here.")
-            if n := len(never):
-                # 29 Dec 2026: gold read $1.3M a day with Kora's $6.0M in a book we do not read, said on no page but Kora's
-                most = [_market(k) for k in sorted(never, key=lambda k: -(never[k] or 0))]
-                known = None not in never.values()  # a market we cannot value is in ``volume_missing_markets`` too
-                said.append(f"{n} order book{'' if n == 1 else 's'} that trade{'s' if n == 1 else ''} "
-                            f"{'is' if n == 1 else 'are'} not read by us ({listed(most)}"
-                            f"{f'; {_usd(sum(never.values()))} in 24 hours' if known else ''}), so "
-                            f"{'it is' if n == 1 else 'they are'} in no price, depth, comparison or token's volume here."
-                            f"{f' That volume is in {name}{chr(39)}s own figure and in the total.' if known else ''}")
-                them += most
+            said += _books_said(name, never, state)
+            them += [_market(k) + (f" ({state_words(state[k])})" if k in state else "")
+                     for k in sorted(never, key=lambda k: -(never[k] or 0))]
             out.append(_entry(v, name, "markets", ["prices"], None, f"{name}'s {listed(them, 2)}",
-                              f"{name}: {' '.join(said)}", [*failed, *never]))
+                              f"{name}: {' '.join(said)}", [*failed, *never]) | ({"states": state} if state else {}))
+        if ms := sorted(set((unvalued or {}).get(v) or ()) - set(books.get(v) or ()) - set(unread.get(v) or ())):
+            one = len(ms) == 1
+            out.append(_entry(v, name, "markets", ["prices"], None, f"{name}'s {listed([_market(k) for k in ms], 2)}",
+                              f"{name}: {len(ms)} market{' trades' if one else 's trade'} against a token we have no dollar price of "
+                              f"({listed([_market(k) for k in ms])}). What {'it' if one else 'they'} traded is in {name}'s own 24-hour "
+                              "volume and in no token's volume here.", ms))
         out += _odd(r, [x for x in odd or () if x["venue"] == v], now)
         doubt = next((x for x in odd or () if x["venue"] == v and x["kind"] == "volume"), None)
         if doubt and r.get("volume_24h_usd") is None:
@@ -274,8 +323,9 @@ def build(rows: list[dict], now: int, *, since: dict[str, int], stale: dict[str,
             continue
         if r.get("volume_24h_usd") is None:
             out.append(_entry(v, name, "volume", ["volume"], None, f"{name}'s volume (no figure we can use)",
-                              f"{name}: no 24-hour volume figure we can use right now, so it is not in the volume "
-                              "total. Its prices are read."))
+                              f"{name}: no 24-hour volume figure we can use right now, so it is not in the volume total."
+                              # not of a venue whose volume alone is read (Cardiv, case i2), nor with every pool of it left out (e3b)
+                              + (" Its prices are read." if r["status"] == "priced" and (priced is None or v in priced) else "")))
         elif r.get("volume_partial"):
             unheard = [s for s in r.get("volume_missing_markets") or [] if s not in ((doubt or {}).get("names") or ())]
             if doubt and not unheard:

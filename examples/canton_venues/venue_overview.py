@@ -1153,6 +1153,7 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
     row = ctx["rows"].get(rid) or {}
     # it answers, and has halted every one of its markets (Kora, 30 Dec 2026)
     halted = any(x.get("halted") for x in f.get("own_gaps") or [])
+    states = _states(f)
     no_book = ("its books are not read here" if rid in VOLUME_ONLY else "every market of it is halted" if halted
                else "no book read this tick")
     spot = row.get("kind") != "Perpetuals"
@@ -1241,13 +1242,16 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             read_books = {b["symbol"] for b in books}
             unread = [k for k, v in (row.get("markets_24h_usd") or {}).items()
                       if books and k not in read_books and (_f(v) or 0) > 0 and not m.moved_to(k, read_books)]
+            quiet = [k for k in unread if not states.get(k, "in ").startswith("in ")]  # read: halted, or empty on a side
             dead = [p for p in pools if p.get("since")]
             k1 = (sum(1 for p in pools if not p.get("since") and p["depth1"] >= FLOOR_USD)
                   + sum(1 for b in books if b["depth1"] >= FLOOR_USD))
             n_all = len(pools) + len(books) + len(unread)
             why = ["$1K or more within 1% of mid"]
-            if unread:
-                why.append(f"{len(unread)} book{'' if len(unread) == 1 else 's'} not read")
+            if n_out := len(unread) - len(quiet):
+                why.append(f"{n_out} book{'' if n_out == 1 else 's'} not read")
+            if quiet:
+                why.append(f"{len(quiet)} book{'' if len(quiet) == 1 else 's'} halted or empty on a side")
             if dead:
                 why.append(f"{len(dead)} pool{'' if len(dead) == 1 else 's'} not trading")
             tiles.append(_tile("Markets $1K+ deep", f"{k1}<small>of {n_all}</small>", e("; ".join(why))))
@@ -1386,14 +1390,15 @@ def section(slug: str, f: dict, ctx: dict) -> tuple[str, str]:
             cross = [k for k in others if not m.moved_to(k, read)]
             for k in sorted(others, key=lambda k: -float(mk24[k])):
                 # a closed market's last volume is still in the 24 hours
-                rest_rows.append(_unread_row(k, ctx, tok, float(mk24[k]), now=m.moved_to(k, read)))
+                rest_rows.append(_unread_row(k, ctx, tok, float(mk24[k]), gaps.state_words(states.get(k)) or "book not read", now=m.moved_to(k, read)))
             heading = (f'<h3 class="mh">Markets <span>{len(books)} order book{"" if len(books) == 1 else "s"}, '
                        "deepest first</span></h3>")
             table_head = ("<th class=\"l\">Market</th><th>Mid</th><th class=\"hide-sm\">Spread</th><th>Within 1%</th>"
                           "<th class=\"hide-sm\">Cost of $1K</th><th class=\"hide-sm\">24h volume</th>")
             rest_title = f"{len(rest_rows)} more market{'' if len(rest_rows) == 1 else 's'}"
+            never = [k for k in cross if k not in states]
             rest_sub = "Same measures, one row each." + (
-                f" {e(_names(cross, ctx))}: traded on {e(name)}, its book not read by us." if cross else "")
+                f" {e(_names(never, ctx))}: traded on {e(name)}, its book not read by us." if never else "")
             small = ""
         elif pools:
             big = [p for p in pools if p["liq"] >= FLOOR_USD]
@@ -1599,6 +1604,11 @@ def _book_row(b: dict, ctx: dict, tok: dict, vol: float | None, vol_none: str) -
             f'<td class="hide-sm">{e(money(vol)) if vol is not None else f"<span class=none>{e(vol_none)}</span>"}</td></tr>')
 
 
+def _states(f: dict) -> dict[str, str]:
+    """Why a book of the venue that traded is in no figure, where the venue's own answer says it (gaps.py ``states``)."""
+    return {k: x for g in f.get("own_gaps") or [] for k, x in (g.get("states") or {}).items()}
+
+
 def _unread_row(k: str, ctx: dict, tok: dict, vol: float, why: str = "book not read",
                 now: str | None = None) -> str:
     """A market with volume and no book read; ``now``: the one it was closed for, said once in the row."""
@@ -1673,7 +1683,13 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
                        "in the pool reserves figure; it is out of every price, depth figure and comparison.")
     mk24 = row.get("markets_24h_usd") or {}
     read = {b["symbol"] for b in books}
-    cross = [k for k in mk24 if books and k not in read and (_f(mk24[k]) or 0) > 0 and not m.moved_to(k, read)]
+    states = _states(f)
+    out_all = [k for k in mk24 if books and k not in read and (_f(mk24[k]) or 0) > 0 and not m.moved_to(k, read)]
+    cross = [k for k in out_all if k not in states]
+    if quiet := [k for k in out_all if k in states]:
+        one = len(quiet) == 1
+        said = ", ".join(f"{label(ctx, k)} ({gaps.state_words(states[k])})" for k in quiet)
+        out.append(f"In no depth here right now: {e(said)}. {'Its' if one else 'Their'} 24h volume is in {name}&#x27;s figure.")
     if cross:
         out.append(f"Its {e(_names(cross, ctx))} book{'' if len(cross) == 1 else 's'} {'is' if len(cross) == 1 else 'are'} "
                    "not read: the depth and the depth by token here leave "

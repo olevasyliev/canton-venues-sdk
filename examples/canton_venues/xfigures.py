@@ -674,7 +674,10 @@ def _left(doc: dict, *keys: str) -> str:
         elif x["missing"] in ("markets", "pools_odd"):  # "Kora's gold and Bitcoin books"
             bases = dict.fromkeys(b for sym in x.get("markets") or () if (b := gaps.base(sym)) in want)
             names = list(dict.fromkeys(low(ASSET.get(b, b)) for b in bases))
-            out.append(f"{x['name']}'s {gaps.listed(names, 3)} book{'' if len(names) == 1 else 's'}")
+            # why, where the venue's own answer says it: halted, or nobody bids or offers (31 Dec 2026)
+            why = {gaps.state_words((x.get("states") or {}).get(sym)) for sym in x.get("markets") or () if gaps.base(sym) in want}
+            why = "" if not why or "" in why else f" ({why.pop() if len(why) == 1 else 'halted or empty'})"
+            out.append(f"{x['name']}'s {gaps.listed(names, 3)} book{'' if len(names) == 1 else 's'}{why}")
         elif x["venue"]:
             out.append(f"{x['name']} (halted)" if x.get("halted") else x["name"])
     return gaps.listed(out) if out else ""
@@ -682,8 +685,8 @@ def _left(doc: dict, *keys: str) -> str:
 
 def _not_in(lead: str, left: str) -> str:
     """The post's own sentence on it: "not read" is said of what we could not read, not of a venue that has
-    halted its markets (Kora, 30 Dec 2026)."""
-    return f"\n\n{lead}: {left}." if "(halted)" in left else f"\n\n{lead}, because we could not read them: {left}."
+    halted its markets (Kora, 30 Dec 2026) or of a book with a side empty."""
+    return f"\n\n{lead}: {left}." if "(" in left else f"\n\n{lead}, because we could not read them: {left}."
 
 
 def _when(t: int) -> str:
