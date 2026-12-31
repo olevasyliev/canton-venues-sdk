@@ -221,6 +221,73 @@ def test_a_book_not_read_keeps_the_weight_it_had():
     assert _run(steps)[2]
 
 
+# --- 6. a token's depth, and a new name ---
+
+def _depth(*ticks, read=("temple", "cantex"), out=None):
+    return _run([lambda x, t=t: x.depths({"A": t} if t is not None else {}, set(read), out or {}) for t in ticks])
+
+
+def test_a_token_whose_depth_went_is_noted_from_the_third_reading_until_it_is_back():
+    whole, left = {"temple": 699_100.0, "cantex": 900.0}, {"cantex": 900.0}
+    found = _depth(whole, left, left, left, whole)
+    assert [len(x) for x in found] == [0, 0, 0, 1, 0]
+    e, = gaps.build([], T0 + 900, since={}, stale={}, odd=found[3])
+    assert e["short"] == "A's depth (from $700K to under $1K at 12:05 UTC)" and e["doubt"] and gaps.touching([e], "A")
+    assert not gaps.touching([e], "B") and "—" not in e["text"]
+    assert "A's depth fell from $700K to under $1K at 31 Dec 12:05 UTC" in watchdog._odd_line(found[3][0])
+    assert _depth(whole, None, None, None)[3]  # gone from every list at once
+    assert not any(_depth(whole, left, whole, left, whole))  # quotes taken away for one reading, 135 times in the archive
+
+
+def test_a_depth_that_stays_down_a_day_is_the_depth():
+    found = _run([lambda x, t=t: x.depths({"A": {"temple": t}}, {"temple"}, {}) for t in (700_000.0, *[900.0] * 300)])
+    assert found[287] and not found[290]
+
+
+def test_a_venue_not_read_is_no_fall_of_depth():
+    whole, left = {"temple": 700_000.0, "cantex": 900.0}, {"cantex": 900.0}
+    x, said = g.Guards(None), []
+    for i, (now, read, out) in enumerate([(whole, {"temple", "cantex"}, {}), *[(left, {"cantex"}, {})] * 4,
+                                          *[(left, {"temple", "cantex"}, {"temple": {"A"}})] * 4, *[(left, {"temple", "cantex"}, {})] * 4]):
+        x.begin(T0 + i * 300)
+        x.depths({"A": now}, read, out)
+        said += x.end()
+    assert not said
+
+
+def test_a_halted_or_empty_book_is_said_once_and_not_again_as_depth_that_fell(tmp_path, monkeypatch):
+    kora, seen = _kora(), []
+    markets = kora.reads["markets"]
+    kora.reads["markets"] = [dataclasses.replace(x, is_trading=x.symbol != "CBTC-trUSD") for x in markets]
+    monkeypatch.setattr(g.Guards, "depths", lambda self, tokens, read, out, names=None: seen.append(out))
+    said = _tick(tmp_path, monkeypatch, optional={"kora": kora})["summary"]["not_read"]
+    assert "halted by Kora" in next(x for x in said if x["venue"] == "kora")["text"]
+    assert "CBTC" in seen[0]["kora"] and "CC" not in seen[0]["kora"]
+
+
+def test_books_cut_short_are_said_of_the_venue_not_of_each_token_on_it():
+    """Case T4: Temple's books at five levels a side; every token on it lost its depth, for one reason."""
+    x = g.Guards(None)
+    for i, n in enumerate((50, 5, 5, 5, 5)):
+        x.begin(T0 + i * 300)
+        x.levels("temple", dict.fromkeys("abc", n))
+        x.depths({"A": {"temple": 700_000.0 if n == 50 else 900.0}}, {"temple"} - x.cut(), {}, {"A": "aA"})
+        found = x.end()
+    assert [y["kind"] for y in found] == ["levels"]
+
+
+def test_a_new_name_with_real_depth_is_told_once_and_never_joined_to_an_old_one():
+    x = g.Guards(None)
+    assert x.new_names({"A": 700_000.0, "B": 5.0}) == {}  # the first run knows what is there
+    assert x.new_names({"A": 1.0, "B": 5.0, "C": 99_000.0}) == {}
+    assert x.new_names({"C": 101_000.0}) == {"C": 101_000.0} == x.new_names({"C": 101_000.0})  # until it is out
+    x.name_told("C")
+    assert x.new_names({"C": 101_000.0}) == {}
+    text = listings.token_message("C", 706_350, ["Temple"], ["cSOL"], T0)
+    assert "a new token, C</b>\n$706.4K within 1% of its price on Temple" in text and "cSOL lost over 90% of its depth" in text
+    assert "What to do: look at the venue" in text and "Nothing for you to do" in listings.token_message("C", 2e5, ["Temple"], [], T0)
+
+
 # --- 7. levels and the dollars near the price ---
 
 def _levels(*ticks):

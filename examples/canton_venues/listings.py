@@ -68,6 +68,22 @@ def _money(x: float) -> str:
     return f"${x / 1e6:.2f}M" if x >= 1e6 else f"${x / 1e3:.1f}K" if x >= 1e4 else f"${x:,.0f}"
 
 
+def token_message(symbol: str, usd: float, venues: list[str], fell: list[str], now: int) -> str:
+    """One HTML message for the owner on a token name first seen with real depth. ``fell``: the tokens whose own depth
+    fell away in the last hour, one of which may be what it was called."""
+    sym = escape(symbol)
+    text = (f"<b>cantonvenues.com: a new token, {sym}</b>\n{_money(usd)} within 1% of its price on "
+            f"{escape(' and '.join(venues) or 'pools')}, first seen with that much {datetime.fromtimestamp(now, UTC):%d %b %H:%M} UTC. "
+            f"It is on the site already, under the name the venue gives it: {SITE}/#t/{escape(m.key(symbol))}")
+    if fell:
+        text += (f"\nIn the same hour {escape(', '.join(fell))} lost over 90% of {'its' if len(fell) == 1 else 'their'} depth, so {sym} may "
+                 "be an old token under a new name. The site never joins the two by itself.\nWhat to do: look at the venue. If it "
+                 "is a rename, open a Canton session to join its history.")
+    else:
+        text += "\nNothing for you to do, unless it is an old token under a new name: then open a Canton session."
+    return text
+
+
 def _price(x: float) -> str:
     return f"${x:,.2f}" if x >= 1 else f"${x:.4g}"
 

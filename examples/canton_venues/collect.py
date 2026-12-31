@@ -3191,6 +3191,10 @@ class Collector:
         except Exception:  # noqa: BLE001
             self._section_failed("venues")
             venues = None
+        try:
+            self._judge_depths(tokens)
+        except Exception:  # noqa: BLE001
+            self._section_failed("depths")
         self.odd = self.guards.end()
         if self.odd:
             summary["odd"] = self.odd  # what a venue answered that cannot be so (guards.py; the watchdog tells the owner)
@@ -3378,7 +3382,8 @@ class Collector:
             for name, step in (("alerts", lambda: self._alerts(tokens, premium, scan, now)),
                                ("channel_post", lambda: self._morning(tokens)),
                                ("x_post", lambda: self._x_morning(tokens)),
-                               ("new_pools", lambda: self._new_pools(lp_doc, tokens, now))):
+                               ("new_pools", lambda: self._new_pools(lp_doc, tokens, now)),
+                               ("new_tokens", lambda: self._new_tokens(tokens, now))):
                 if name == "alerts" and self._alerts_wait(now):
                     continue
                 try:
@@ -3506,6 +3511,22 @@ class Collector:
         elif new:  # no owner's chat (a local run): nobody to tell, so nothing waits to be told
             listings.told(state, new, now)
         write_json(path, state)
+
+    async def _new_tokens(self, tokens, now) -> None:
+        """A token name first seen with $100K or more near its price: one message to the owner's chat (31 Dec 2026).
+        Told once the message is out, as ``_new_pools``. Nothing is joined to an older name here: a venue that renames
+        a token looks the same as one that lists another, and only a person can tell them apart."""
+        by = {t["key"]: t for t in tokens}
+        new = self.guards.new_names({k: float(t.get("depth_1pct_usd") or 0) for k, t in by.items()})
+        contact = os.getenv("CONTACT_CHAT_ID")
+        names = {v["id"]: v["name"] for v in VENUES}
+        for k, usd in sorted(new.items()):
+            t = by[k]
+            fell = [by[x]["symbol"] if x in by else x for x in self.guards.fell() if x != k]
+            if not contact or await self._telegram(listings.token_message(
+                    t["symbol"], usd, [names.get(v, v) for v in t["venues"]], fell, now), chat=contact):
+                self.guards.name_told(k)
+        write_json(self.state / "guards.json", self.guards.state)
 
     async def _x_morning(self, tokens) -> None:
         """The X post of the day (xpost.py), sent to the founder's chat for him to post by hand."""
@@ -4088,6 +4109,28 @@ class Collector:
             if v != "temple" and now - last > 600:
                 out[v] = last
         return out
+
+    def _judge_depths(self, tokens: list[dict]) -> None:
+        """Each token's dollars within 1% by venue, CC's among them, against the last tick's (``guards.Guards.depths``)."""
+        by: dict[str, dict[str, float]] = {}
+        for t in tokens:
+            mine = by[t["key"]] = {}
+            for v, x in [*t["venues"].items(), *((x["venue"], x) for x in t.get("other_pools") or [])]:
+                if not x.get("not_trading_since"):
+                    mine[v] = mine.get(v, 0.0) + float(x.get("depth_1pct_usd") or 0)
+        by[CC] = {v: float(d) for v, d in self.cc_depth.items()}
+        read = ({v for v in self.live if v != "temple" and v not in self.halted} | {v for v in CORE if v not in self.down}
+                | ({"temple"} if self.temple_priced or self.temple_cc_book else set()))
+        read -= self.guards.cut()  # its books come short of levels: said of the venue, not of each token on it (case T4)
+        out: dict[str, set[str]] = {}
+        # a book halted or empty that traded is named as that (``_gaps``): one more depth note says it twice (Kora's CBTC, case g2)
+        shut = {v: [s for s in x if self.clob_volume.get(v, {}).get(s)] for v, x in self.book_states.items()}
+        for v, names in [*self.books_unread.items(), *self.guards.books_out().items(), ("temple", self._temple_unread()), *shut.items(),
+                         *((x["venue"], x["names"]) for x in self.guards.found if x["kind"] in ("pool", "size"))]:
+            for n in names:  # a book's token, either token of a pool
+                out.setdefault(v, set()).update([m.key(gaps.base(n))] if v in m.BOOK_TAKER_FEE else
+                                                [m.key(k) for k in n.split(" ")[0].split("/")])
+        self.guards.depths(by, read, out, {t["key"]: t["symbol"] for t in tokens})
 
     def _weigh_lists(self, lp_doc: dict | None, venues: dict | None, perps: list[dict]) -> None:
         """What each name on a venue's list holds now, for the next reading's list to be weighed by

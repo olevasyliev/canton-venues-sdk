@@ -30,6 +30,8 @@ the owner. The figures the venue states are never made up for:
   there; or over half of a venue's rates moved that far at one reading, which is a change of units: shown as unknown.
 - ``levels``: a venue's books at under half of their usual number of levels, or under two thirds of it with under half
   of the dollars near their price, for two readings: its prices stand, its depth is said to read low.
+- ``depth``: a token whose dollars near its price fell by over 90% in one reading, on the venues that were read: said
+  on its page and to the owner once it has lasted ``DEPTH_HOLDS_S`` (31 Dec 2026).
 
 ``python guards.py <state>/market`` replays the last days of our own archive through the same rules and prints what
 they would have said (how the limits were chosen; run it before changing one). ``python guards.py volumes
@@ -97,6 +99,10 @@ BAND = (0.90, 1.10)      # a dollar token books are quoted in: SBC, trUSD and US
 SIZE_STEP = 8.0
 SIZE_MIN_USD = 1000      # the site's own floor for a pool
 GONE_WORTH = 0.10        # Temple's two cSOL books are 13% of its depth and 14% of its volume
+TOKEN_USD = 100_000      # a token's depth worth telling the owner of, new or gone
+DEPTH_FALL = 0.10
+DEPTH_BACK = 0.20
+DEPTH_HOLDS_S = 600      # three readings: of 168 falls four in five were over by then (a maker taking his quotes away)
 OUT = ("price", "quote", "still")  # the findings that leave one order book out, by its market's name
 
 
@@ -112,7 +118,7 @@ class Guards:
 
     def __init__(self, state: dict | None) -> None:
         self.state = state if isinstance(state, dict) else {}
-        for k in ("volume", "fee", "funding", "reserves", "lists", "levels", "since", "size", "price"):
+        for k in ("volume", "fee", "funding", "reserves", "lists", "levels", "since", "size", "price", "depth"):
             self.state.setdefault(k, {})
         self.state.setdefault("fee_changes", [])
         self.state.setdefault("ended", [])
@@ -692,6 +698,61 @@ class Guards:
         held["n"].update(books)
         usual.update(near)
         held["t"] = self.now
+
+    def cut(self) -> set[str]:
+        """The venues whose books come short of levels at this reading, said already or not yet."""
+        return {v for v, x in self.state["levels"].items() if "low" in x}
+
+    # --- a token's depth ---
+
+    def depths(self, tokens: dict[str, dict[str, float]], read: set[str], out: dict[str, set[str]],
+               names: dict[str, str] | None = None) -> None:
+        """``tokens``: token -> {venue: dollars within 1% of its price} this tick; ``read``: the venues read; ``out``: by
+        venue, the tokens with a market there left out and named already; ``names``: a token as it is written. Only what
+        was read both times is compared: a venue that does not answer is a gap of its own. A token renamed at a venue
+        shows here (cSOL to SOL on every Temple market, case T6: cSOL's depth went from $707K to $927 in silence); the
+        new name is never joined to the old by itself."""
+        held = self.state["depth"]
+        for k in sorted({*held, *tokens}):
+            here = {v: d for v, d in tokens.get(k, {}).items() if v in read and k not in out.get(v, ())}
+            x, have = held.setdefault(k, {"by": {}, "t": self.now}), sum(here.values())
+            if k in (names or {}):
+                x["n"] = names[k]
+            if "since" in x:
+                if have < DEPTH_BACK * x["was"] and self.now - x["since"] < DAY:
+                    if self.now - x["since"] >= DEPTH_HOLDS_S:
+                        self.found.append({"venue": None, "kind": "depth", "since": x["since"], "token": k, "name": x.get("n", k),
+                                           "was": x["was"], "now": round(have, 2)})
+                    x["t"] = self.now
+                    continue
+                for y in ("since", "was"):  # back, or a day at the new level: that is its depth now
+                    del x[y]
+            else:
+                was = sum(d for v, (d, t) in x["by"].items()
+                          if v in read and k not in out.get(v, ()) and self.now - t <= FRESH_S)
+                if was >= TOKEN_USD and have < DEPTH_FALL * was:
+                    x.update(since=self.now, was=round(was, 2), t=self.now)
+                    continue
+            x["by"] = {**{v: y for v, y in x["by"].items() if self.now - y[1] <= FRESH_S and v not in here and (
+                v not in read or k in out.get(v, ()))}, **{v: [round(d, 2), self.now] for v, d in here.items()}}
+            if here:
+                x["t"] = self.now
+            elif self.now - x["t"] > DAY:
+                del held[k]
+
+    def new_names(self, tokens: dict[str, float]) -> dict[str, float]:
+        """The tokens never seen before with ``TOKEN_USD`` or more near their price, for one message to the owner; mark
+        them ``name_told``. The first run knows every name already there."""
+        if "names" not in self.state:
+            self.state["names"] = {k: self.now for k in tokens}
+        return {k: d for k, d in tokens.items() if d >= TOKEN_USD and k not in self.state["names"]}
+
+    def name_told(self, k: str) -> None:
+        self.state["names"][k] = self.now
+
+    def fell(self) -> list[str]:
+        """The tokens whose depth fell away within the last hour: one of them may be what a new name was called."""
+        return sorted(k for k, x in self.state["depth"].items() if self.now - x.get("since", 0) < ALONE_S)
 
 
 def with_fee(state, fee: Decimal):
