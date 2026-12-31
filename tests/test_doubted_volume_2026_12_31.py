@@ -24,6 +24,7 @@ import guards as g  # noqa: E402
 import selfcheck  # noqa: E402
 import venue_overview as vo  # noqa: E402
 import watchdog  # noqa: E402
+import weekly  # noqa: E402
 from test_accuracy_batch1 import _tick  # noqa: E402
 from test_kora_trusd_2026_12_29 import VOLUME, _kora  # noqa: E402
 
@@ -437,6 +438,17 @@ def test_a_venue_that_stops_answering_does_not_end_its_doubt():
 
 
 # --- the weekly page ---
+
+def test_the_weekly_page_takes_no_day_from_a_route_in_doubt(monkeypatch):
+    asked = []
+    monkeypatch.setattr(weekly, "own_day", lambda get, slug, t: asked.append(slug) or {"usd": 1.0, "trades": 1})
+    now = T0 - T0 % 86400 + 7 * 3600
+    cache = weekly.fetch_days({"temple": {"1": {"usd": 5.0, "t": 1}}}, {}, now, doubted={"temple"})
+    assert "temple" not in asked and "rocky" in asked and cache["temple"] == {"1": {"usd": 5.0, "t": 1}}
+    asked.clear()
+    weekly.fetch_days({}, {}, now)
+    assert "temple" in asked
+
 
 # --- through the collector ---
 

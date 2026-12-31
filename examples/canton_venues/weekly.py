@@ -63,6 +63,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import gaps
+import guards
 import volume_ledger
 from crosscheck import CANTEX, TEMPLE, http_get, temple_beyond
 from publish_guard import PublishGuard
@@ -205,19 +206,20 @@ def cc_price_day(history: dict, t: int) -> float | None:
     return sum(vals) / len(vals) if len(hours) >= MIN_PRICE_HOURS else None
 
 
-def fetch_days(cache: dict, history: dict, now: int, get=http_get, counts: dict | None = None) -> dict:
+def fetch_days(cache: dict, history: dict, now: int, get=http_get, counts: dict | None = None, doubted=()) -> dict:
     """Read every venue-own day record the period and the one before still lack, and the volume
     ledger's days (``volume_ledger.DAYS``) read before Temple's markets, those its report leaves out
     (30 Dec 2026) and the trade counts were kept. ``cache`` (weekly/days.json, under the web root) gets the volumes; ``counts`` (kept off
     the web root, None to drop them) gets the trade counts (``COUNT_KEYS``), given on request only.
     Each venue and day fails alone: a day that cannot be read is simply not there (and the card
     leaves it out). A re-read keeps a converted dollar figure: Cantex's needs our CC price readings
-    of that day, which history.json keeps for a week only."""
+    of that day, which history.json keeps for a week only. A venue in ``doubted`` (its 24-hour volume cannot be right
+    now, guards.py) is not asked: its days come from the same route, and are read once the doubt is over (31 Dec 2026)."""
     end = now - now % DAY
     for t in range(end - max(BACKFILL_DAYS, volume_ledger.DAYS) * DAY, end, DAY):
         if now < t + DAY + SETTLE_S:
             continue
-        for slug in sorted(OWN_DAY):
+        for slug in sorted(set(OWN_DAY) - set(doubted)):
             have = cache.setdefault(slug, {}).get(str(t))
             final = have is not None and have["t"] >= t + DAY + FINAL_AFTER.get(slug, FINAL_AFTER_S)
             lacks = ((slug == "temple" and "beyond" not in have) if have else True) or (
@@ -946,7 +948,9 @@ def main() -> None:
         counts = json.loads(counts_path.read_text())
     except (OSError, ValueError):
         counts = {}
-    fetch_days(cache, prices, now, counts=counts)
+    if doubted := guards.in_doubt(state):
+        log.warning("weekly: no day read while its 24h volume is in doubt: %s", ", ".join(sorted(doubted)))
+    fetch_days(cache, prices, now, counts=counts, doubted=doubted)
     repair_days(cache, hist, now, market=state / "market")
     _write(cache_path, json.dumps(cache, separators=(",", ":")))
     _write(counts_path, json.dumps(counts, separators=(",", ":")))
