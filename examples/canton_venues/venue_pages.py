@@ -39,6 +39,7 @@ from urllib.parse import quote
 
 import gaps
 import model
+import temple_routes
 import venue_overview
 
 log = logging.getLogger("venues.pages")
@@ -81,8 +82,8 @@ VENUES = [
     {"slug": "canborsa", "name": "Canborsa", "rows": ["canborsa"], "site": "https://canborsa.com",
      "x": "Canborsa_DEX", "x_source": "https://docs.canborsa.com/ecosystem/support-and-official-links"},
 ]
-# Venues whose book figures (depth, spread) are read with our own account key: nobody outside can
-# check them, so the card leaves them out (Temple: TEMPLE_API_KEY; its settled volume needs none).
+# Venues whose book figures (depth, spread) are read with our own account key, so the card leaves them out
+# (Temple: TEMPLE_API_KEY; its settled volume needs none, and since 30 Dec 2026 we know its books do not either).
 KEYED_BOOKS = {"temple"}
 
 # How each row's 24h volume reaches us. Only "usd" is a dollar figure the venue itself publishes;
@@ -2281,8 +2282,7 @@ def _venue_sections(f: dict, head: dict, t: int, parts: list[str], url: str, tit
         # a pool venue's tokens are its CC pairs: its pools of two other tokens are in the Overview, not here
         pairs_only = ("; CC pairs only, its pools of two other tokens are in the Overview"
                       if not ob and f.get("pools") else "")
-        keyed_note = (f" Prices, depth and spread here are from {e(f['name'])}'s order book via our account key, "
-                      "so they cannot be checked without one." if f.get("keyed") else "")
+        keyed_note = temple_routes.tokens_note(e(f["name"])) if f.get("keyed") else ""
         tables = (f'<div class="panel">{_table(hdr, token_rows(tf["rows"]))}</div>' if tf["rows"]
                   else f'<p class="sub">No token has {floor} or more {what} on {e(f["name"])} right now.</p>')
         dead = sorted({x["symbol"] for x in f["tokens"] if x.get("not_trading_since")})

@@ -39,6 +39,7 @@ from decimal import Decimal
 
 import gaps
 import model as m
+import temple_routes
 import volume_ledger
 
 log = logging.getLogger("venues.overview")
@@ -1689,7 +1690,7 @@ def _spot_notes(f: dict, ctx: dict, books: list, pools: list, row: dict, rid: st
     out.append("Left out until measured for every venue: last price and 24h high and low, trade count and users "
                "(a venue&#x27;s own count is shown as its own, not compared), deposits and withdrawals.")
     if f.get("keyed"):
-        out.append(f"Books are read with our {name} account key, so they cannot be checked without one.")
+        out.append(temple_routes.checked(name, f.get("own_gaps")))
     return out
 
 

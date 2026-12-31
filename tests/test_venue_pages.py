@@ -1412,6 +1412,7 @@ def test_a_book_venues_overview(tmp_path):
         assert part in card, part
     assert "taker fee (2.5 bp) in" in ov and "No network fee per trade on Temple: Temple settles" in ov
     assert "Books are read with our Temple account key" in ov
+    assert "anyone can check them" in ov and "cannot be checked" not in ov  # its public route gives the same books (30 Dec 2026)
 
 
 def test_a_cross_book_not_read_is_listed_as_not_read_and_its_depth_called_low(tmp_path):
