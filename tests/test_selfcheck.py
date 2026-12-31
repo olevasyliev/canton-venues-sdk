@@ -602,6 +602,43 @@ def test_held_names_an_open_finding_about_the_same_card(tmp_path):
     assert sc.held(tmp_path, "weekly", None) is None
 
 
+def _state(folder, results) -> None:
+    _, st = sc.evaluate(results, {}, T, env={})
+    (folder / "selfcheck.json").write_text(json.dumps(st))
+
+
+def test_what_is_wrong_with_the_x_draft_is_told_and_holds_no_post(tmp_path, monkeypatch):
+    """31 Dec 2026: the draft's length, filed about the weekly card, would have held the channel's post of 4 Jan."""
+    s = snapshot()
+    monkeypatch.setattr(xpost, "weekly", lambda w, now: None)
+    results = {"coverage": sc.check_coverage(s)}
+    (f,) = [f for f in results["coverage"].findings if f.key.startswith("coverage:posts")]
+    assert f.key == "coverage:posts:x_unbuilt" and f.about == sc.DRAFT and f.source_t == s["weekly"]["t"]
+    (kind, text, told), = [m for m in sc.evaluate(results, {}, T, env={})[0] if m[0] == "new"]
+    assert f.key in told and "The Monday X draft: published cannot be built from this card" in text  # the owner hears of it
+    assert "do not wait for it" in text and "Visitors see this" not in text and "leave this weekly card out" not in text
+    _state(tmp_path, results)
+    assert sc.held(tmp_path, "weekly", s["weekly"]) is None
+    assert "The Monday X draft" in sc.held(tmp_path, sc.DRAFT, s["weekly"])
+
+
+def test_what_is_wrong_with_the_cards_figures_holds_as_before(tmp_path, monkeypatch):
+    monkeypatch.setattr(xpost, "weekly", lambda w, now: None)  # with the draft's own trouble beside it
+    for spoil, key in (
+            (lambda s: s["weekly"]["venues"][4]["daily"].__setitem__(0, 64821.0), "coverage:weekly_day:tradecraft"),
+            (lambda s: s["weekly"].update(venues=[v for v in s["weekly"]["venues"] if v["slug"] != "kora"]), "coverage:weekly:kora"),
+            (lambda s: s["weekly"].update(total_usd=s["weekly"]["total_usd"] * 2), "totals:weekly")):
+        s = snapshot()
+        spoil(s)
+        results = {"totals": sc.check_totals(s), "coverage": sc.check_coverage(s)}
+        found = [f for r in results.values() for f in r.findings if f.about == "weekly"]
+        assert any(f.key.startswith(key) for f in found), (key, [f.key for f in found])
+        text = sc.new_text([vars(f) for r in results.values() for f in r.findings])
+        assert "leave this weekly card out" in text and "Visitors see this" in text
+        _state(tmp_path, results)
+        assert sc.held(tmp_path, "weekly", s["weekly"])
+
+
 def test_the_collector_holds_the_monday_posts_while_a_finding_covers_the_card(tmp_path, monkeypatch):
     mon = datetime(2026, 11, 30, 9, 5, tzinfo=UTC)
     out = tmp_path / "www"
@@ -639,6 +676,14 @@ def test_the_collector_holds_the_monday_posts_while_a_finding_covers_the_card(tm
     assert sent == [] and json.loads((c.state / "channel.json").read_text())["posts"][-1]["sent"] is False
     asyncio.run(c._x_morning([]))
     assert sent[1][0].startswith("Temple (@temple_ny)")  # the next venue's card, not the held week
+    # a finding about the X draft's own words: the channel's post goes out, the draft alone is not of this week
+    sent.clear()
+    (c.state / "selfcheck.json").write_text(json.dumps({"findings": {"coverage:posts:x_unbuilt": {**finding, "about": sc.DRAFT}}}))
+    (c.state / "channel.json").write_text(json.dumps({"date": "2026-11-29", "posts": []}))
+    (c.state / "x.json").unlink()
+    asyncio.run(c._morning([]))
+    asyncio.run(c._x_morning([]))
+    assert sent[0][1].endswith(f"/weekly/2026-11-29/card.png?v={card_doc['t']}") and sent[2][0].startswith("Temple (@temple_ny)")
     # without the finding the week goes out
     sent.clear()
     (c.state / "selfcheck.json").unlink()

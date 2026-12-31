@@ -114,6 +114,12 @@ ABSENCES = {
 
 # === findings ====================================================================================
 
+# what a finding about the weekly X draft's own words is about (31 Dec 2026). The draft is made only while the X
+# posts that make themselves (xauto.py) are off, and then nobody but the owner gets it; filed about "weekly", its
+# length would have held the channel's post and the X cards of 4 Jan 2027, whose figures were right
+DRAFT = "weekly_x_draft"
+
+
 @dataclass
 class Finding:
     key: str                     # stable across runs: what is wrong, never the values
@@ -121,7 +127,7 @@ class Finding:
     published: str
     expected: str
     where: str
-    about: str = ""              # the output a post is built from ("weekly"), for ``held``
+    about: str = ""              # the output a post is built from ("weekly", ``DRAFT``), for ``held``
     source_t: int | None = None  # that output's ``t``
     since: float | None = None   # when it began, when the data itself says (a feed's as-of time)
     hold_s: int = 0              # told only once it has stood this long
@@ -685,7 +691,8 @@ def _weekly_coverage(s: dict, r: Result) -> None:
 def _posts_coverage(s: dict, r: Result) -> None:
     """The weekly card's two Monday posts, rebuilt from the card as the collector builds them (no post
     text is kept on disk): each counted venue among the four largest is named, and every venue left out is
-    named, or counted by the X draft when the names do not fit."""
+    named, or counted by the X draft when the names do not fit. What is wrong with the X draft's own words is
+    about the draft (``DRAFT``), not about the card."""
     w = s.get("weekly")
     if not isinstance(w, dict) or not w.get("slug") or not w.get("venues"):
         r.skip("the weekly card is not there: its posts are not checked", "coverage:posts")
@@ -699,28 +706,28 @@ def _posts_coverage(s: dict, r: Result) -> None:
     post = channel.weekly_post(w, day)
     if x is None:
         r.add("coverage:posts:x_unbuilt", "The Monday X draft", "cannot be built from this card (over 280 characters)",
-              "a draft naming the week's total and its largest venues", where, "weekly", t)
+              "a draft naming the week's total and its largest venues", where, DRAFT, t)
     shown = w["venues"][:ABSENCES["post_top"]]
     for v in w["venues"]:
         r.count("in_posts")
         if v not in shown:
             continue  # ABSENCES["post_top"]
         names = {v.get("name"), xpost.HANDLES.get(v.get("slug", ""))} - {None}
-        for label, text in (("X draft", x.text if x else None), ("channel post", post.html if post else None)):
+        for label, text, about in (("X draft", x.text if x else None, DRAFT), ("channel post", post.html if post else None, "weekly")):
             if text is not None and not any(n in text for n in names):
                 r.add(f"coverage:posts:{label.split()[0].lower()}:{v.get('slug')}", f"{v.get('name')} in the Monday {label}",
                       "not named", f"named with its share ({v.get('name')} is among the four largest venues)",
-                      where, "weekly", t)
+                      where, about, t)
     left = w.get("left_out") or []
     # ABSENCES["x_counts_left_out"]
     draft = x.text if x and f"{xpost.counted_out(len(left))} without" not in x.text else None
     for v in left:
-        for label, text in (("X draft", draft),
-                            ("channel post", post.html if post and ABSENCES["channel_names_left_out"] else None)):
+        for label, text, about in (("X draft", draft, DRAFT),
+                                   ("channel post", post.html if post and ABSENCES["channel_names_left_out"] else None, "weekly")):
             if text is not None and v.get("name") not in text:
                 r.add(f"coverage:posts:{label.split()[0].lower()}_left_out:{v.get('slug')}",
                       f"{v.get('name')} in the Monday {label}", "not named",
-                      "named as not counted, as the card's page names it", where, "weekly", t)
+                      "named as not counted, as the card's page names it", where, about, t)
 
 
 def _markets(pools: dict, exit_view: bool = False) -> dict[str, list[dict]]:
@@ -2199,14 +2206,25 @@ def _ago(seconds: float) -> str:
         else f"{seconds / DAY:.1f} days"
 
 
+# the closing lines of a message about the weekly X draft alone: no visitor sees a draft (31 Dec 2026)
+DRAFT_ONLY = ("The channel's Monday post and the X cards do not use this draft and do not wait for it.",
+              "It is made only while the X posts that make themselves are off; you would then get a venue's card in its "
+              "place. What to do: tell the next Canton session.")
+
+
 def new_text(found: list[dict]) -> str:
     n = len(found)
+    drafts = [f for f in found if f.get("about") == DRAFT]
     head = f"<b>cantonvenues.com self-check: {n} published figure{'s' if n > 1 else ''} wrong or missing</b>"
+    if len(drafts) == n:
+        head = "<b>cantonvenues.com self-check: the weekly X draft is not right</b>"
     lines = [_line(f) for f in found[:MAX_LINES]]
     if n > MAX_LINES:
         lines.append(f"and {n - MAX_LINES} more, listed in selfcheck.json in the state directory.")
     if any(f.get("about") == "weekly" for f in found):
         lines.append("While this stands the Monday posts (the channel's and the X draft) leave this weekly card out.")
+    if len(drafts) == n:
+        return "\n".join([head, *lines, *DRAFT_ONLY])
     return "\n".join([head, *lines]) + ACT
 
 
@@ -2364,9 +2382,10 @@ CROSSCHECK_HOLD_S = 26 * 3600  # until the next daily run says otherwise
 
 
 def held(state_dir: Path, about: str, doc: dict | None) -> str | None:
-    """Why a post built from ``doc`` should wait: an open finding about ``about`` ("weekly") computed
-    on this same file (its ``t``). None to post, and None when the self-check has no record: a
-    missing or broken selfcheck.json holds nothing (the self-check tells its own trouble)."""
+    """Why a post built from ``doc`` should wait: an open finding about ``about`` ("weekly", or ``DRAFT``, the X
+    draft's own words, which hold nothing but that draft) computed on this same file (its ``t``). None to post,
+    and None when the self-check has no record: a missing or broken selfcheck.json holds nothing (the
+    self-check tells its own trouble)."""
     t = _t(doc)
     if t is None:
         return None

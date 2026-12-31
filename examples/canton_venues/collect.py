@@ -3060,14 +3060,16 @@ class Collector:
             return
         await self._telegram(post.html, post.photo)
 
-    def _weekly_card(self, post: str) -> dict | None:
+    def _weekly_card(self, post: str, *also: str) -> dict | None:
         """weekly.json for a Monday post, or None while a self-check finding about this same card stands
-        (selfcheck.held, 30 Nov 2026: the 23-29 Nov card left Kora out and nothing stopped its posts).
+        (selfcheck.held, 30 Nov 2026: the 23-29 Nov card left Kora out and nothing stopped its posts), or one
+        about what ``also`` names (the X draft's own words hold the X draft alone, selfcheck.DRAFT).
         Held, the channel says nothing that day and the X draft is the next venue's card."""
         w = load_json(self.api / "weekly.json", None)
-        if why := selfcheck.held(self.state, "weekly", w):
-            log.warning("%s: the weekly card is held, a self-check finding stands: %s", post, why)
-            return None
+        for about in ("weekly", *also):
+            if why := selfcheck.held(self.state, about, w):
+                log.warning("%s: the weekly card is held, a self-check finding stands: %s", post, why)
+                return None
         return w
 
     async def _new_pools(self, lp_doc, tokens, now) -> None:
@@ -3104,7 +3106,7 @@ class Collector:
         kind = xpost.SCHEDULE[now.weekday()]
         post = None
         try:
-            src = {"now": now, "weekly": self._weekly_card("x post") if kind == "weekly" else None,
+            src = {"now": now, "weekly": self._weekly_card("x post", selfcheck.DRAFT) if kind == "weekly" else None,
                    "published": load_json(self.out / "venues" / "published.json", {}),
                    "card_v": {p.parent.name: int(p.stat().st_mtime) for p in (self.out / "venues").glob("*/card.png")},
                    "samples": channel.read_exec(self.state / "exec", t), "history": self.history, "tokens": tokens}
