@@ -96,6 +96,9 @@ ABSENCES = {
     "post_top": 4,
     # the channel's post names every left-out venue, as the X draft does (since 29 Dec 2026)
     "channel_names_left_out": True,
+    # the X draft names every left-out venue while the names fit in 280 characters, else says how many they
+    # are (xpost.counted_out, 31 Dec 2026)
+    "x_counts_left_out": True,
     # a venue with no volume reading at all (venues.json volume null, no midnight reading: OneSwap
     # until 30 Dec 2026) has no row in the ledger or on the card, and no line saying so
     "no_volume": "publishes no volume",
@@ -681,8 +684,8 @@ def _weekly_coverage(s: dict, r: Result) -> None:
 
 def _posts_coverage(s: dict, r: Result) -> None:
     """The weekly card's two Monday posts, rebuilt from the card as the collector builds them (no post
-    text is kept on disk): each counted venue among the four largest is named, and the X draft names
-    every venue left out."""
+    text is kept on disk): each counted venue among the four largest is named, and every venue left out is
+    named, or counted by the X draft when the names do not fit."""
     w = s.get("weekly")
     if not isinstance(w, dict) or not w.get("slug") or not w.get("venues"):
         r.skip("the weekly card is not there: its posts are not checked", "coverage:posts")
@@ -708,8 +711,11 @@ def _posts_coverage(s: dict, r: Result) -> None:
                 r.add(f"coverage:posts:{label.split()[0].lower()}:{v.get('slug')}", f"{v.get('name')} in the Monday {label}",
                       "not named", f"named with its share ({v.get('name')} is among the four largest venues)",
                       where, "weekly", t)
-    for v in w.get("left_out") or []:
-        for label, text in (("X draft", x.text if x else None),
+    left = w.get("left_out") or []
+    # ABSENCES["x_counts_left_out"]
+    draft = x.text if x and f"{xpost.counted_out(len(left))} without" not in x.text else None
+    for v in left:
+        for label, text in (("X draft", draft),
                             ("channel post", post.html if post and ABSENCES["channel_names_left_out"] else None)):
             if text is not None and v.get("name") not in text:
                 r.add(f"coverage:posts:{label.split()[0].lower()}_left_out:{v.get('slug')}",

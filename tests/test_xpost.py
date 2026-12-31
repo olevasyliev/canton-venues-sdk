@@ -191,3 +191,59 @@ def test_a_left_out_venue_big_enough_to_move_the_shares_is_named_with_what_it_di
     text = xpost.weekly(w, MON).text
     line = next(x for x in text.splitlines() if x.startswith("Not counted"))
     assert "Kora (" in line and " on 6 of 7 days)" in line and "Edel (" not in line and "Edel" in line
+
+
+# 31 Dec 2026: five venues not counted made the text 283 characters, and there was no draft at all
+JAN4 = datetime(2027, 1, 4, 9, 5, tzinfo=UTC)
+FIVE = ["Rocky", "OneSwap", "Pool Party", "Supanova", "Cardiv"]
+EIGHT = [f"Exchange number {n} of Canton" for n in ("one", "two", "three", "four", "five", "six", "seven", "eight")]
+
+
+def _january(names: list[str], known: float = 0.0) -> dict:
+    """The card of 4 January 2027 with these venues not counted, each with ``known`` dollars on 6 of 7 days."""
+    shown = [("temple", "Temple", "57.8%"), ("kora", "Kora", "32.7%"), ("edel", "Edel", "4.3%"), ("cantex", "Cantex", "3.1%"),
+             ("tradecraft", "Tradecraft", "2.1%")]
+    return {"slug": "2027-01-03", "t": 9, "range": "28 Dec 2026 to 3 Jan 2027", "total_usd": 209_700_000, "change": 0.039,
+            "venues": [{"slug": s, "name": n} for s, n, _ in shown], "shares_shown": [x for *_, x in shown],
+            "left_out": [{"slug": n.lower(), "name": n, "known_usd": known, "known_days": 6 if known else 0} for n in names]}
+
+
+JAN_TOP = ("Spot volume on Canton venues, 28 Dec 2026 to 3 Jan: $209.7M, up 3.9% on the same venues the week before.\n\n"
+           "@temple_ny 57.8%, @Kora_Protocol 32.7%, @edeldotfinance 4.3%, @cantex_io 3.1%.\n\n")
+
+
+def test_five_names_too_many_become_a_count_and_the_draft_is_still_made():
+    text = xpost.weekly(_january(FIVE), JAN4).text
+    assert text == JAN_TOP + "Not counted: 5 venues without a full week of daily figures."
+    named = JAN_TOP + f"Not counted: {', '.join(FIVE)}, without a full week of daily figures."
+    assert xpost.x_len(named) > 280 >= xpost.x_len(text)
+
+
+def test_eight_long_names_become_a_count():
+    post = xpost.weekly(_january(EIGHT, known=20e6), JAN4)
+    assert post.text == JAN_TOP + "Not counted: 8 venues without a full week of daily figures." and xpost.x_len(post.text) <= 280
+
+
+def test_the_amounts_go_before_the_names_do():
+    text = xpost.weekly(_january(["Rocky", "OneSwap"], known=20e6), JAN4).text  # each a tenth of the week
+    assert text == JAN_TOP + "Not counted: Rocky, OneSwap, without a full week of daily figures."
+
+
+def test_a_draft_that_fits_reads_as_it_always_did():
+    assert xpost.weekly(_january(["Rocky", "Cardiv"]), JAN4).text == (
+        JAN_TOP + "Not counted: Rocky, Cardiv, without a full week of daily figures.")
+    assert xpost.weekly(_january(["Rocky"], known=20e6), JAN4).text == (
+        JAN_TOP + "Not counted: Rocky ($20.0M on 6 of 7 days), without a full week of daily figures.")
+    assert xpost.weekly(_january([]), JAN4).text == JAN_TOP.strip()
+    assert xpost.weekly(WEEK, MON).text == (
+        "Spot volume on Canton venues, 2 to 8 Nov: $142.8M, down 5.3% on the same venues the week before.\n\n"
+        "@temple_ny 90.0%, @cantex_io 8.2%, @Rocky_exchange 1.1%, @TradecraftFi 0.7%.\n\n"
+        "Not counted: Pool Party, without a full week of daily figures.")
+    assert xpost.counted_out(1) == "Not counted: 1 venue"
+
+
+def test_the_total_and_the_shares_are_never_cut_for_room():
+    w = _january(FIVE)
+    for v in w["venues"]:  # four names no draft has room for
+        v.update(slug="", name=v["name"] * 12)
+    assert xpost.weekly(w, JAN4) is None

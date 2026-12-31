@@ -76,7 +76,8 @@ def tag(key: str, name: str | None = None) -> str:
 
 
 def weekly(w: dict | None, now: datetime) -> XPost | None:
-    """The seven days that closed at midnight on Sunday (Monday's post); None for a held card."""
+    """The seven days that closed at midnight on Sunday (Monday's post); None for a held card. The venues not
+    counted are named while they fit (``_not_counted``)."""
     if not w or w.get("slug") != (now.date() - timedelta(days=1)).isoformat():
         return None
     when = w["range"].removesuffix(f" {now.year}")
@@ -84,15 +85,34 @@ def weekly(w: dict | None, now: datetime) -> XPost | None:
     if w.get("change") is not None:
         line += f", {'up' if w['change'] >= 0 else 'down'} {abs(w['change']) * 100:.1f}% on the same venues the week before"
     shares = [f"{tag(v.get('slug', ''), v['name'])} {s}" for v, s in zip(w["venues"], w.get("shares_shown") or [])]
-    # a venue that would have moved the shares is named with what it did on the days it has
-    big = 0.05 * (w.get("total_usd") or 0)
-    out = [x["name"] + (f" ({money(x['known_usd'])} on {x['known_days']} of 7 days)" if (x.get("known_usd") or 0) >= big > 0
-                        else "") for x in w.get("left_out") or []]
-    tail = [f"\nNot counted: {', '.join(out)}, without a full week of daily figures."] if out else []
-    text = _join([line + ".", ""], [", ".join(shares[:4]) + "."] if shares else [], tail)
+    for tail in _not_counted(w):
+        text = _join([line + ".", ""], [", ".join(shares[:4]) + "."] if shares else [], tail)
+        if _fits(text):
+            break
     reply = f"Every venue by day, and how each figure is read: {SHORT_SITE}/weekly/{w['slug']}/"
     photo = f"{SITE}/weekly/{w['slug']}/card.png?v={w['t']}"
     return XPost("weekly", text, reply, photo) if _fits(text, reply) else None
+
+
+def _not_counted(w: dict) -> list[list[str]]:
+    """The draft's last line, who is not in the total, the fullest wording first; the week, its total and the
+    shares above it are never cut for it. 31 Dec 2026: with five venues to name (Rocky, OneSwap, Pool Party,
+    Supanova, Cardiv) the text came to 283 of X's 280 characters, and there was no draft at all."""
+    left = w.get("left_out") or []
+    if not left:
+        return [[]]
+    # a venue that would have moved the shares is named with what it did on the days it has
+    big = 0.05 * (w.get("total_usd") or 0)
+    did = [f" ({money(x['known_usd'])} on {x['known_days']} of 7 days)" if (x.get("known_usd") or 0) >= big > 0 else "" for x in left]
+    end = "without a full week of daily figures."
+    return [[f"\nNot counted: {', '.join(x['name'] + d for x, d in zip(left, did))}, {end}"],
+            [f"\nNot counted: {', '.join(x['name'] for x in left)}, {end}"],
+            [f"\n{counted_out(len(left))} {end}"]]
+
+
+def counted_out(n: int) -> str:
+    """How the weekly draft says who is not in it when their names do not fit (the self-check reads it too)."""
+    return f"Not counted: {n} venue{'' if n == 1 else 's'}"
 
 
 def venue(published: dict, turn: int, card_v: dict[str, int],

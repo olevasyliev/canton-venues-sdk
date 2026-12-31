@@ -287,6 +287,18 @@ def test_the_monday_posts_name_the_four_largest_venues_and_the_x_draft_the_left_
     assert not [k for k in keys(sc.check_coverage(s)) if k.endswith(":tradecraft")]
 
 
+def test_the_x_draft_may_count_the_venues_left_out_when_their_names_do_not_fit():
+    """31 Dec 2026: five names made the draft 283 characters; it says how many they are, and that is no finding."""
+    s = snapshot()
+    s["weekly"]["change"] = 0.039
+    names = ["Rocky", "OneSwap", "Pool Party", "Supanova", "Cardiv"]
+    s["weekly"]["left_out"] = [{"slug": n.lower().replace(" ", "-"), "name": n, "why": "no daily figure for 29 Nov",
+                                "known_days": 0, "known_usd": 0} for n in names + ["Venue Six With A Long Name"]]
+    day = datetime.fromisoformat(s["weekly"]["slug"]).replace(tzinfo=UTC) + sc.timedelta(days=1)
+    assert "Not counted: 6 venues without" in xpost.weekly(s["weekly"], day).text
+    assert not [k for k in keys(sc.check_coverage(s)) if k.startswith("coverage:posts")]
+
+
 def test_every_venue_with_a_market_is_in_best_execution_tokens_pools_and_exit():
     s = snapshot()
     pair = s["execution"]["pairs"][0]
