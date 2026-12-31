@@ -91,6 +91,20 @@ def readings(hist: dict, slug: str, column: str = "spot_volume") -> dict[int, fl
     return out
 
 
+def first_read(hist: dict, slug: str) -> int | None:
+    """When our hourly samples first hold a spot volume of the venue: the day a venue we add is read from, before any
+    day of it has closed. None for one never read (its samples start when the file does, its volume when it is read)."""
+    h = hist.get("hourly") or {}
+    col = ((h.get("venues") or {}).get(slug) or {}).get("spot_volume") or []
+    return next((int(x) for x, v in zip(h.get("t") or [], col, strict=False) if v is not None), None)
+
+
+def last_read(hist: dict, slug: str) -> int | None:
+    h = hist.get("hourly") or {}
+    col = ((h.get("venues") or {}).get(slug) or {}).get("spot_volume") or []
+    return next((int(x) for x, v in zip(reversed(h.get("t") or []), reversed(col), strict=False) if v is not None), None)
+
+
 def outside_broken(slug: str, t: int) -> bool:
     """Whether the outside record of the day from ``t`` is no figure for this venue (``OUTSIDE_BROKEN``)."""
     return slug in OUTSIDE_BROKEN and t >= OUTSIDE_BROKEN[slug]
@@ -167,7 +181,8 @@ def venue_days(hist: dict, cache: dict, slug: str, days: list[int]) -> list[dict
 
 def build(hist: dict, cache: dict, now: int, venues: list[dict]) -> dict:
     """volume.json: ``hist`` is venue_history.json, ``cache`` weekly/days.json (the venues' own day
-    records), ``venues`` the venue pages' list (those with any spot record are kept)."""
+    records), ``venues`` the venue pages' list (those with any spot record are kept, and those whose spot volume
+    was read in these days or since)."""
     end = now - now % DAY
     days = [end - (DAYS - n) * DAY for n in range(DAYS)]
     known = set(hist.get("daily") or {}) | set(cache) | set((hist.get("hourly") or {}).get("venues") or {})
@@ -176,7 +191,9 @@ def build(hist: dict, cache: dict, now: int, venues: list[dict]) -> dict:
         if v["slug"] not in known:
             continue
         rows = venue_days(hist, cache, v["slug"], days)
-        if not any(r["usd"] is not None for r in rows):
+        # a venue read for less than a day has no closed day yet and is named as missing from each one all the same
+        # (OneSwap, Supanova and Cardiv on 30 Dec 2026: in no total, and nothing here said so)
+        if not any(r["usd"] is not None for r in rows) and (last_read(hist, v["slug"]) or 0) < days[0]:
             continue
         out_venues.append({"slug": v["slug"], "name": v["name"], "own_record": OWN_SOURCE.get(v["slug"]),
                            **({"note": NOTES[v["slug"]]} if v["slug"] in NOTES else {}), "days": rows})
@@ -193,7 +210,8 @@ def build(hist: dict, cache: dict, now: int, venues: list[dict]) -> dict:
                        "daily record; for Kora and Edel their own daily candles stand only where our reading is "
                        "missing or over 10% short; a day marked still had no trade; figures lists every record the day has and check says whether they "
                        f"agree within {int(AGREE * 100)}%. A venue with no record for a day is missing that "
-                       "day, never estimated. Perpetuals are not counted; OneSwap's days start on 30 Dec 2026, when we first read its volume."),
+                       "day, never estimated. Perpetuals are not counted; the days of OneSwap, Supanova and Cardiv start on 30 Dec 2026, when we first "
+                       "read their volume. by_day's missing names the venues listed here that have no figure for the day."),
             "on_request": ON_REQUEST}
 
 

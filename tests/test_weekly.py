@@ -60,7 +60,7 @@ def test_total_shares_scope_and_week_on_week_from_full_data():
     prev = sum(sum(LLAMA[s] * (1 + 0.01 * n) for s in LLAMA) for n in range(0, 7))
     assert abs(w["change"] - (w["total"] / prev - 1)) < 1e-9 and wk.change_text(w).startswith("+")
     # Tradecraft has six days: left out, named, never filled in
-    assert [x["slug"] for x in w["left_out"]] == ["tradecraft"] and "30 Sep" in w["left_out"][0]["why"]
+    assert [x["slug"] for x in w["left_out"]] == ["tradecraft"] and "starts on 1 Oct, so it has no full week yet" in w["left_out"][0]["why"]
 
 
 def test_a_missing_day_or_a_zero_leaves_the_venue_out_and_drops_the_canton_claim():

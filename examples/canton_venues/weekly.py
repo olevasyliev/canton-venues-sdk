@@ -498,14 +498,15 @@ def week(hist: dict, now: int, days_cache: dict | None = None) -> dict | None:
     before = [t - DAYS * DAY for t in days]
     # a venue whose only record is our midnight reading of its 24-hour counter (Kora) counts too
     known = set((hist.get("daily") or {})) | set(days_cache or {}) | {
-        v["slug"] for v in VENUES if volume_ledger.readings(hist, v["slug"])}
+        v["slug"] for v in VENUES if volume_ledger.first_read(hist, v["slug"]) is not None}  # from the first hour it is read, before
+    # any day of it has closed (OneSwap, Supanova and Cardiv were in no week and named in none on 30 Dec 2026)
     # 30 Nov 2026: the 00:20 run can come before the collector's first hourly sample after midnight, and
     # a venue counted from our reading (Kora) then lacked its last day and went out as "Not counted" on
     # a card the 06:20 run only replaces if it runs. While that sample can still come, the card waits.
     window = volume_ledger.READING_WINDOW_S
     reading_due = now < end + window and not any(
         end <= x < end + window for x in (hist.get("hourly") or {}).get("t") or [])
-    venues, left_out, pending = [], [], []
+    venues, left_out, pending, joined = [], [], [], []
     for v in VENUES:
         if v["slug"] not in known:
             continue
@@ -519,12 +520,17 @@ def week(hist: dict, now: int, days_cache: dict | None = None) -> dict | None:
         if missing == [days[-1]] and reading_due and set(volume_ledger.readings(hist, v["slug"])) & set(days):
             pending.append({"slug": v["slug"], "name": v["name"], "days": missing})
             continue
+        since = min([*figs, *([x - x % DAY] if (x := volume_ledger.first_read(hist, v["slug"])) else [])], default=None)
         if missing:
-            left_out.append({"slug": v["slug"], "name": v["name"], "why": f"no daily figure for {_days_text(missing)}",
+            new = since is not None and since > start  # a venue we have just begun to read, not one that missed days
+            left_out.append({"slug": v["slug"], "name": v["name"], "why": f"our record of its volume starts on {_date(since, False)}, so it has no full week yet"
+                             if new else f"no daily figure for {_days_text(missing)}", **({"since": _iso(since)[:10]} if new else {}),
                              "known_days": DAYS - len(missing),
                              "known_usd": round(sum(figs[t][0] for t in days if t in figs), 2)})
             continue
         prev = [figs.get(t) for t in before]
+        if since > before[0]:  # its first full week: the week before was without it, by our reading and not by its trading
+            joined.append(v["slug"])
         venues.append({"slug": v["slug"], "name": v["name"],
                        "daily": [figs[t][0] for t in days], "src": [figs[t][1] for t in days],
                        "total": sum(figs[t][0] for t in days), "still": [t for t in days if figs[t][0] == 0],
@@ -540,7 +546,7 @@ def week(hist: dict, now: int, days_cache: dict | None = None) -> dict | None:
     return {"start": start, "end": end, "slug": datetime.fromtimestamp(end - DAY, UTC).strftime("%Y-%m-%d"),
             "range": date_range(start, end), "days": days, "by_day": by_day, "total": total,
             "prev_total": prev_total, "change": total / prev_total - 1 if prev_total else None,
-            "venues": venues, "left_out": left_out, "pending": pending,
+            "venues": venues, "left_out": left_out, "pending": pending, "joined": [v for v in venues if v["slug"] in joined and len(joined) < len(venues)],
             "scope": "canton" if on_canton(hist, days, {v["slug"] for v in venues}) else "read",
             "sources": sorted({s for v in venues for s in v["src"]})}
 
@@ -759,6 +765,9 @@ def notes(w: dict) -> list[str]:
     else:
         out.append("Not every DEX on the public list of Canton DEX volume has a full week here, so this is the "
                    "volume among the Canton venues we read, not all of Canton.")
+    if new := w.get("joined"):
+        out.append(f"{gaps.listed([v['name'] for v in new], 9)} {'is' if len(new) == 1 else 'are'} counted for the first time "
+                   f"({usd(sum(v['total'] for v in new))}): the seven days before this period are without {'it' if len(new) == 1 else 'them'}.")
     for x in w["left_out"]:
         out.append(f"Not in the total: {x['name']}, {x['why']}"
                    + (f" ({known_text(x)})" if known_text(x) else "")
@@ -856,6 +865,8 @@ def _api(w: dict, t: int) -> dict:
                         "daily_source": v["src"], **({"still_days": v["still"]} if v["still"] else {})}
                        for v in w["venues"]],
             "left_out": w["left_out"], "notes": notes(w), "small_print": small_print(w),
+            # venues in the total for the first time: a step in it that is our reading, not the market's
+            **({"joined": [{"slug": v["slug"], "name": v["name"], "total_usd": round(v["total"], 2)} for v in w["joined"]]} if w["joined"] else {}),
             "shares_shown": shares(w)}
 
 

@@ -87,7 +87,7 @@
     {
       "name": "weekly",
       "url": "https://cantonvenues.com/api/v1/weekly.json",
-      "about": "the rolling last-7-days volume card by venue and day"
+      "about": "the rolling last-7-days volume card by venue and day; left_out names the venues not in the total and why (since: the first day of a venue we have just begun to read), joined those counted for the first time"
     },
     {
       "name": "exit",

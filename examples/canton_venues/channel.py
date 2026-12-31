@@ -179,6 +179,9 @@ def weekly_post(w: dict | None, now: datetime) -> Post | None:
     parts = [html.escape(f"{v['name']} {s}") for v, s in zip(w["venues"], shown)][:4]
     if parts:
         lines.append(", ".join(parts))
+    if new := w.get("joined"):  # the first post that counts them: the total grew by them, not by trading
+        lines.append(html.escape(f"Counted for the first time: {gaps.listed([v['name'] for v in new], 6)}, "
+                                 f"{money(sum(v['total_usd'] for v in new))} of the total."))
     if w.get("left_out"):  # named here too, not only on the page: a share of the rest is not a share of Canton
         out = [v["name"] + (f" ({money(v['known_usd'])} on {v['known_days']} of 7 days)" if v.get("known_usd") else "")
                for v in w["left_out"]]

@@ -17,11 +17,13 @@ Text is plain, under X's 280-character limit as X counts it, venues tagged by th
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import channel
+import gaps
 from channel import SITE, money, signed
 
 SEND_HOUR_UTC = channel.SEND_HOUR_UTC
@@ -85,13 +87,23 @@ def weekly(w: dict | None, now: datetime) -> XPost | None:
     if w.get("change") is not None:
         line += f", {'up' if w['change'] >= 0 else 'down'} {abs(w['change']) * 100:.1f}% on the same venues the week before"
     shares = [f"{tag(v.get('slug', ''), v['name'])} {s}" for v, s in zip(w["venues"], w.get("shares_shown") or [])]
-    for tail in _not_counted(w):
-        text = _join([line + ".", ""], [", ".join(shares[:4]) + "."] if shares else [], tail)
+    for new, tail in itertools.product(_joined(w), _not_counted(w)):
+        text = _join([line + ".", ""], [", ".join(shares[:4]) + "."] if shares else [], new + tail)
         if _fits(text):
             break
     reply = f"Every venue by day, and how each figure is read: {SHORT_SITE}/weekly/{w['slug']}/"
     photo = f"{SITE}/weekly/{w['slug']}/card.png?v={w['t']}"
     return XPost("weekly", text, reply, photo) if _fits(text, reply) else None
+
+
+def _joined(w: dict) -> list[list[str]]:
+    """The venues counted for the first time (weekly.week), by name, else their number: the total grew by them, not by trading."""
+    new = w.get("joined") or []
+    if not new:
+        return [[]]
+    did = money(sum(x["total_usd"] for x in new))
+    return [[f"\nCounted for the first time: {gaps.listed([x['name'] for x in new], 9)} ({did})."],
+            [f"\n{len(new)} venue{'' if len(new) == 1 else 's'} counted for the first time ({did})."]]
 
 
 def _not_counted(w: dict) -> list[list[str]]:
